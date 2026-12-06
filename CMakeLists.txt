@@ -158,12 +158,15 @@ set(YOUKNOW_DSP_HEADERS
     Source/DSP/YouKnowPresets.h
     Source/DSP/YouKnowSysEx.h)
 
+add_subdirectory(External/ProtocodusDSP)
+
 add_library(YouKnowDSP STATIC
     ${YOUKNOW_DSP_SOURCES}
     ${YOUKNOW_DSP_HEADERS})
 
 target_include_directories(YouKnowDSP
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+target_link_libraries(YouKnowDSP PUBLIC Protocodus::DSP)
 target_compile_features(YouKnowDSP PUBLIC cxx_std_20)
 set_target_properties(YouKnowDSP PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -527,6 +530,7 @@ if(YOUKNOW_BUILD_TOOLS)
     target_include_directories(YouKnowDSPWorkAudit
         PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source"
         PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Tools")
+    target_link_libraries(YouKnowDSPWorkAudit PUBLIC Protocodus::DSP)
     target_compile_features(YouKnowDSPWorkAudit PUBLIC cxx_std_20)
     target_compile_definitions(YouKnowDSPWorkAudit
         PRIVATE YOUKNOW_WORK_AUDIT=1)
@@ -706,6 +710,7 @@ if(BUILD_TESTING)
         Source/DSP/YouKnowPanel.cpp Source/DSP/YouKnowPresets.cpp)
     add_library(YouKnowDSPCxx17 STATIC ${YOUKNOW_EMBEDDED_DSP_SOURCES})
     target_include_directories(YouKnowDSPCxx17 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_link_libraries(YouKnowDSPCxx17 PUBLIC Protocodus::DSP)
     target_compile_definitions(YouKnowDSPCxx17 PUBLIC YOUKNOW_EMBEDDED_TARGET=1)
     set_target_properties(YouKnowDSPCxx17 PROPERTIES CXX_STANDARD 17)
     if(NOT MSVC)

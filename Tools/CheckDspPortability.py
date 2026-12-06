@@ -99,7 +99,8 @@ int main() {
 }
 '''.replace("    PARAMETER_CHECKS", checks)
     common = [args.cxx, "-Wall", "-Wextra", "-Wpedantic", "-Werror",
-              "-pedantic-errors", "-I", str(source)]
+              "-pedantic-errors", "-I", str(source),
+              "-I", str(root / "External" / "ProtocodusDSP" / "Source")]
     if sys.platform == "darwin":
         # Xcode builds hand over the toolchain's raw clang++, which finds the
         # standard headers only through an SDK sysroot.

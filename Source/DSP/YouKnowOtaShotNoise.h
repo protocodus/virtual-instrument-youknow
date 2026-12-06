@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 #include "YouKnowCompatibility.h"
 
 // The sampler's rare branch stays out of line on every compiler.
@@ -164,15 +166,15 @@ struct OtaShotNoise {
                     // draw) the last proposal is returned to bound the work.
                     double excess=0;
                     for(int proposal=0;proposal<8;++proposal) {
-                        excess=-std::log(uniform())/tailStart;
-                        if(-2*std::log(uniform())>=excess*excess) break;
+                        excess=-protocodus::dsp::math::Log(uniform())/tailStart;
+                        if(-2*protocodus::dsp::math::Log(uniform())>=excess*excess) break;
                     }
                     return u<0 ? -(tailStart+excess) : tailStart+excess;
                 }
                 // The wedge between this layer's core and its edge.
                 const double x=u*z.edge[layer];
                 if(z.density[layer]+uniform()*(z.density[layer+1]-z.density[layer])
-                        <std::exp(-.5*x*x))
+                        <protocodus::dsp::math::Exp(-.5*x*x))
                     return x;
             }
             // Marsaglia & Bray, SIAM Review6(3),1964,pp260-264:
@@ -184,13 +186,15 @@ struct OtaShotNoise {
             for(int attempt=0;attempt<4;++attempt) {
                 const double a=2*uniform()-1,b=2*uniform()-1,s=a*a+b*b;
                 if(s>0&&s<1) {
-                    const double scale=std::sqrt(-2*std::log(s)/s);
+                    const double scale=protocodus::dsp::math::Sqrt(-2*protocodus::dsp::math::Log(s)/s);
                     spare=b*scale;hasSpare=true;return a*scale;
                 }
             }
-            const double r=std::sqrt(-2*std::log(uniform()));
+            const double r=protocodus::dsp::math::Sqrt(-2*protocodus::dsp::math::Log(uniform()));
             const double phase=2*numbers::pi*uniform();
-            spare=r*std::sin(phase);hasSpare=true;return r*std::cos(phase);
+            double sp = 0.0, cp = 0.0;
+            protocodus::dsp::math::SinCos(phase, sp, cp);
+            spare=r*sp;hasSpare=true;return r*cp;
         }
     };
     [[nodiscard]] static Matrix multiply(const Matrix&a,const Matrix&b) noexcept {

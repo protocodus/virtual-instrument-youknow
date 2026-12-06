@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ProtocodusDSP/Math/Builtins.h"
+
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -20,79 +22,21 @@ namespace youknow
 // inlines __builtin_sqrt; Clang still lowers it to that libm call while errno
 // is observable, so it needs the elementwise builtin, which has no errno.
 // Either way the result is the same correctly rounded root.
-[[nodiscard]] inline double inlineSqrt(double value) noexcept
-{
-#if defined(__clang__) && defined(__has_builtin)
-#if __has_builtin(__builtin_elementwise_sqrt)
-    return __builtin_elementwise_sqrt(value);
-#else
-    return __builtin_sqrt(value);
-#endif
-#elif defined(__GNUC__)
-    return __builtin_sqrt(value);
-#else
-    return std::sqrt(value);
-#endif
-}
+[[nodiscard]] inline double inlineSqrt(double value) noexcept { return protocodus::dsp::math::Sqrt(value); }
 
-[[nodiscard]] inline float inlineSqrt(float value) noexcept
-{
-#if defined(__clang__) && defined(__has_builtin)
-#if __has_builtin(__builtin_elementwise_sqrt)
-    return __builtin_elementwise_sqrt(value);
-#else
-    return __builtin_sqrtf(value);
-#endif
-#elif defined(__GNUC__)
-    return __builtin_sqrtf(value);
-#else
-    return std::sqrt(value);
-#endif
-}
+[[nodiscard]] inline float inlineSqrt(float value) noexcept { return protocodus::dsp::math::Sqrt(value); }
 
-[[nodiscard]] inline double inlineAbs(double value) noexcept
-{
-#if defined(__clang__) || defined(__GNUC__)
-    return __builtin_fabs(value);
-#else
-    return std::abs(value);
-#endif
-}
+[[nodiscard]] inline double inlineAbs(double value) noexcept { return protocodus::dsp::math::Abs(value); }
 
-[[nodiscard]] inline float inlineAbs(float value) noexcept
-{
-#if defined(__clang__) || defined(__GNUC__)
-    return __builtin_fabsf(value);
-#else
-    return std::abs(value);
-#endif
-}
+[[nodiscard]] inline float inlineAbs(float value) noexcept { return protocodus::dsp::math::Abs(value); }
 
-[[nodiscard]] inline double inlineFloor(double value) noexcept
-{
-#if defined(__clang__) || defined(__GNUC__)
-    return __builtin_floor(value);
-#else
-    return std::floor(value);
-#endif
-}
+[[nodiscard]] inline double inlineFloor(double value) noexcept { return protocodus::dsp::math::Floor(value); }
 
-[[nodiscard]] inline float inlineFloor(float value) noexcept
-{
-#if defined(__clang__) || defined(__GNUC__)
-    return __builtin_floorf(value);
-#else
-    return std::floor(value);
-#endif
-}
+[[nodiscard]] inline float inlineFloor(float value) noexcept { return protocodus::dsp::math::Floor(value); }
 
 [[nodiscard]] inline double inlineCopysign(double magnitude, double sign) noexcept
 {
-#if defined(__clang__) || defined(__GNUC__)
-    return __builtin_copysign(magnitude, sign);
-#else
-    return std::copysign(magnitude, sign);
-#endif
+    return protocodus::dsp::math::Copysign(magnitude, sign);
 }
 
 [[nodiscard]] inline float inlineCopysign(float magnitude, float sign) noexcept

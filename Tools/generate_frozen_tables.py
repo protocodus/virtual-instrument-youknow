@@ -47,7 +47,9 @@ with tempfile.TemporaryDirectory(prefix="youknow-frozen-") as temporary:
             defines = (["-DYOUKNOW_EMBEDDED_TARGET", "-DYOUKNOW_VERIFY_FROZEN_TABLES"]
                        if embedded else [])
             subprocess.run([args.cxx, "-std=c++20", "-O2", "-ffunction-sections",
-                            "-fdata-sections", *defines,
+                            "-fdata-sections",
+                            "-I", str(root / "External" / "ProtocodusDSP" / "Source"),
+                            *defines,
                             str(root / f"Tools/GenerateFrozen{name}Tables.cpp"),
                             "-Wl,--gc-sections", "-o", str(executable)], check=True)
             subprocess.run([str(executable), str(output)], check=True)
