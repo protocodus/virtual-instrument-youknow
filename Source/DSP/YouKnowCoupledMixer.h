@@ -1,8 +1,9 @@
 #pragma once
 
+#include "ProtocodusDSP/Math/Builtins.h"
+
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include "YouKnowCompatibility.h"
 
 #include "YouKnowSubLevel.h"
@@ -77,7 +78,7 @@ public:
             return sourceOhms >= 1.0 && sourceOhms <= 1.0e9
                 && loadOhms >= 1.0 && loadOhms <= 1.0e9
                 && sourceScale > 0.0 && sourceScale <= 100.0
-                && std::abs(sourceBiasVolts) <= 30.0
+                && protocodus::dsp::math::Abs(sourceBiasVolts) <= 30.0
                 && diodeDropVolts >= 0.0 && diodeDropVolts <= 2.0
                 && collectorOnVolts >= 0.0 && collectorOnVolts <= 2.0
                 && diodeSlopeVolts >= 0.0 && diodeSlopeVolts <= 0.2

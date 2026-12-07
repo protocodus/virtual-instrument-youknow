@@ -1,8 +1,6 @@
 #pragma once
 
-#include <algorithm>
-#include <cmath>
-#include "YouKnowCompatibility.h"
+#include "ProtocodusDSP/Filters/OnePole.h"
 
 namespace youknow
 {
@@ -25,43 +23,37 @@ namespace youknow
 // Consequently beta=2/wm^2-1/(1-cos(wm)), alpha=beta+2/wc^2.
 // This is a minimum-phase magnitude approximation, not an exact capacitor
 // trajectory/phase model. No extra physical pole or user-facing EQ is added.
+//
+// Delegates to protocodus::dsp::filters::VicanekOnePole while retaining direct
+// `previousInput` / `difference` layout and float I/O:
+// y=x+d, d=(b0-1)*(x-x_previous)-a1*d_previous. Unlike a transposed direct
+// form, stored values remain actual signal history when VOLUME changes the
+// coefficients. Constant input stays exactly constant, and no small
+// difference of near-unity gains is evaluated per sample. The correction has
+// zero DC and no added sample delay.
 struct OutputJackLowPass
 {
-    struct Coefficients
-    {
-        double a1 {};
-        double correction {};
-    };
+    using Coefficients = protocodus::dsp::filters::VicanekOnePole::Coefficients;
 
     [[nodiscard]] static Coefficients coefficients(double cornerHz,
                                                     double sampleRate) noexcept
     {
-        const double wm = std::min(0.9 * numbers::pi,
-                                   2.0 * numbers::pi * 20000.0 / sampleRate);
-        const double beta = 2.0 / (wm * wm) - 1.0 / (1.0 - std::cos(wm));
-        const double wc = 2.0 * numbers::pi * cornerHz / sampleRate;
-        const double alpha = beta + 2.0 / (wc * wc);
-        const auto root = [](double value) {
-            return -value / (1.0 + value + inlineSqrt(1.0 + 2.0 * value));
-        };
-        const double a1 = root(alpha);
-        const double b = root(beta);
-        return { a1, (a1 - b) / (1.0 + b) };
+        return protocodus::dsp::filters::VicanekOnePole::DesignLowPass(
+            cornerHz, sampleRate);
     }
 
     void reset() noexcept { previousInput = difference = 0.0; }
 
     [[nodiscard]] float process(float input, const Coefficients& c) noexcept
     {
-        // y=x+d, d=(b0-1)*(x-x_previous)-a1*d_previous. Unlike a
-        // transposed direct form, stored values remain actual signal history
-        // when VOLUME changes the coefficients. Constant input stays exactly
-        // constant, and no small difference of near-unity gains is evaluated
-        // per sample. The correction has zero DC and no added sample delay.
-        difference = c.correction * (static_cast<double>(input) - previousInput)
-                   - c.a1 * difference;
-        previousInput = input;
-        return static_cast<float>(static_cast<double>(input) + difference);
+        protocodus::dsp::filters::VicanekOnePole filter {
+            c, previousInput, difference
+        };
+        const float out = static_cast<float>(
+            filter.Process(static_cast<double>(input)));
+        previousInput = filter.previousInput;
+        difference = filter.difference;
+        return out;
     }
 
     double previousInput {};

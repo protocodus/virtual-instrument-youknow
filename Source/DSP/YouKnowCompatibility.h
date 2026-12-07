@@ -1,10 +1,10 @@
 #pragma once
 
 #include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/Simd.h"
 
 #include <array>
 #include <cstddef>
-#include <cstring>
 #include <type_traits>
 #include <utility>
 
@@ -12,7 +12,6 @@
 #include <bit>
 #include <span>
 #endif
-#include <cmath>
 
 namespace youknow
 {
@@ -41,79 +40,60 @@ namespace youknow
 
 [[nodiscard]] inline float inlineCopysign(float magnitude, float sign) noexcept
 {
-#if defined(__clang__) || defined(__GNUC__)
-    return __builtin_copysignf(magnitude, sign);
-#else
-    return std::copysign(magnitude, sign);
-#endif
+    return protocodus::dsp::math::Copysign(magnitude, sign);
 }
 
 // Portable two-lane IEEE-754 double vector compatible with native ARM64,
 // x86_64 and Reason Rack Extension phdsp64/phdsp32 (__BIGGEST_ALIGNMENT__ == 8).
-// Wrap the vector in a packed struct aligned to 8 rather than a typedef: SDK
-// Clang 15.0.7 drops a typedef's lowered alignment across references/pointers
-// and emits aligned x86_64 SSE loads/stores (movapd) that fault on 8-aligned
-// heap members.
-#if defined(__clang__) || defined(__GNUC__)
+// ProtocodusDSP's Double2 wraps the vector in a packed struct aligned to 8
+// rather than a typedef: SDK Clang 15.0.7 drops a typedef's lowered alignment
+// across references/pointers and emits aligned x86_64 SSE loads/stores
+// (movapd) that fault on 8-aligned heap members.
+#if defined(PROTOCODUSDSP_VECTOR_LANES)
 #define YOUKNOW_HAS_DOUBLE2_SIMD 1
-struct Double2
-{
-    typedef double Lanes __attribute__((__vector_size__(16)));
-    Lanes v;
-    [[nodiscard]] double operator[](int lane) const noexcept { return v[lane]; }
-    [[nodiscard]] Double2 operator+(Double2 o) const noexcept { return { v + o.v }; }
-    [[nodiscard]] Double2 operator-(Double2 o) const noexcept { return { v - o.v }; }
-    [[nodiscard]] Double2 operator*(Double2 o) const noexcept { return { v * o.v }; }
-    [[nodiscard]] Double2 operator/(Double2 o) const noexcept { return { v / o.v }; }
-    [[nodiscard]] Double2 operator-() const noexcept { return { -v }; }
-    Double2& operator+=(Double2 o) noexcept { v += o.v; return *this; }
-    Double2& operator-=(Double2 o) noexcept { v -= o.v; return *this; }
-    Double2& operator*=(Double2 o) noexcept { v *= o.v; return *this; }
-    Double2& operator/=(Double2 o) noexcept { v /= o.v; return *this; }
-} __attribute__((__packed__, __aligned__(8)));
+using Double2 = protocodus::dsp::math::Double2;
 static_assert(sizeof(Double2) == 16 && alignof(Double2) == 8,
               "unaligned 128-bit SIMD vector");
 [[nodiscard]] inline Double2 double2Pack(double low, double high) noexcept
 {
-    return Double2 { { low, high } };
+    return Double2::Of(low, high);
 }
 [[nodiscard]] inline Double2 double2Splat(double value) noexcept
 {
-    return Double2 { { value, value } };
+    return Double2::Splat(value);
 }
-// __builtin_memcpy, not std::memcpy: the Rack toolchain compiles with
-// -fno-builtin, which turns std::memcpy into a real call into the C library
-// for every load and store. The builtin stays a fixed 16-byte copy, lowered to
-// one unaligned vector move. The bytes are the same.
+// Double2::Load/Store use __builtin_memcpy, not std::memcpy: the Rack
+// toolchain compiles with -fno-builtin, which turns std::memcpy into a real
+// call into the C library for every load and store. The builtin stays a fixed
+// 16-byte copy, lowered to one unaligned vector move. The bytes are the same.
 [[nodiscard]] inline Double2 double2Load(const double* ptr) noexcept
 {
-    Double2 out;
-    __builtin_memcpy(&out, ptr, sizeof(out));
-    return out;
+    return Double2::Load(ptr);
 }
 inline void double2Store(double* ptr, Double2 value) noexcept
 {
-    __builtin_memcpy(ptr, &value, sizeof(value));
+    value.Store(ptr);
 }
 [[nodiscard]] inline double double2Low(Double2 value) noexcept
 {
-    return value.v[0];
+    return value[0];
 }
 [[nodiscard]] inline double double2High(Double2 value) noexcept
 {
-    return value.v[1];
+    return value[1];
 }
-// Keep multiply-add / multiply-subtract inside a single built-in vector
-// expression on .v so statement-local FP contraction (-ffp-contract=on on
-// native ARM64, -ffp-contract=off on phdsp64/SSE2) matches scalar double to
-// 0 ULP; C++ operator* + operator+ boundaries suppress contraction.
+// MulAdd / MulSub keep multiply-add / multiply-subtract inside a single
+// built-in vector expression on .v so statement-local FP contraction
+// (-ffp-contract=on on native ARM64, -ffp-contract=off on phdsp64/SSE2)
+// matches scalar double to 0 ULP; C++ operator* + operator+ boundaries
+// suppress contraction.
 [[nodiscard]] inline Double2 double2MulAdd(Double2 addend, Double2 a, Double2 b) noexcept
 {
-    return Double2 { addend.v + a.v * b.v };
+    return protocodus::dsp::math::MulAdd(addend, a, b);
 }
 [[nodiscard]] inline Double2 double2MulSub(Double2 minuend, Double2 a, Double2 b) noexcept
 {
-    return Double2 { minuend.v - a.v * b.v };
+    return protocodus::dsp::math::MulSub(minuend, a, b);
 }
 #endif
 
@@ -186,12 +166,9 @@ To bitCast(const From& value) noexcept
     static_assert(sizeof(To) == sizeof(From));
     static_assert(std::is_trivially_copyable_v<To> && std::is_trivially_copyable_v<From>);
     To result;
-    // As in double2Load: under -fno-builtin std::memcpy is a library call.
-#if defined(__clang__) || defined(__GNUC__)
-    __builtin_memcpy(&result, &value, sizeof(result));
-#else
-    std::memcpy(&result, &value, sizeof(result));
-#endif
+    // As in Double2::Load: under -fno-builtin std::memcpy is a library call;
+    // MemCopy lowers to __builtin_memcpy.
+    protocodus::dsp::math::MemCopy(&result, &value, sizeof(result));
     return result;
 }
 #endif

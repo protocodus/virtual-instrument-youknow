@@ -53,6 +53,15 @@ see [local listening renders](#local-listening-renders).
 
 ## Version history
 
+### 1.4.12 — 2026-12-07 — Shared ProtocodusDSP math
+
+- Adopted `ProtocodusDSP` v0.24.0 (`Math/Builtins.h`, `Math/Simd.h`,
+  `Math/Complex.h`, `Math/FastMath.h`, `Filters/OnePole.h` `VicanekOnePole`,
+  `Filters/DelayLine.h` `InterpolateLagrange3`, `Oscillators/Blep.h`
+  `PolyBlep4`, `Circuits/StateSpaceCircuit.h` `MatrixExpPade13`, and
+  `Oversampling/LinearPhaseHalfband.h` `KaiserHalfband2xN`); IR3109, MN3009,
+  and 8049 circuit models are unchanged. Output changes at the ULP level only.
+
 ### 1.4.11 — 2026-11-17 — Less CPU in Reason, the same sound
 
 - About 36 % less CPU in the Rack Extension, with every render bit-identical
@@ -2295,11 +2304,11 @@ void state-restore API has no result for the wrapper to forward. Native
 Windows/Linux CI, actual DAW sessions, and signed installer installation and
 upgrade checks still need to pass for the release candidate being sold.
 
-Local builds default to `1.4.11-build.1`. To identify a local build, pass
+Local builds default to `1.4.12-build.1`. To identify a local build, pass
 `-DYOUKNOW_BUILD_NUMBER=42` (or a two-part number such as `42.2`) when configuring
 CMake. CI automatically uses the workflow's `GITHUB_RUN_NUMBER`; the configured
-number is saved in the build directory. The current host version is `1.4.11`,
-and its signed-release tag would be `v1.4.11`. Archive names and the
+number is saved in the build directory. The current host version is `1.4.12`,
+and its signed-release tag would be `v1.4.12`. Archive names and the
 About box include the build number; macOS bundle and installer build metadata
 carry it too.
 
@@ -2335,7 +2344,7 @@ tree, a dated release-history entry and a matching `v<version>` tag
 at HEAD. It validates prerequisites before a fresh universal build, then
 signs, notarizes and staples the installer. The installer includes the MIT
 license and dependency notices and requires macOS 11 or later. Version
-1.4.11 development packages remain distinct from a signed production release.
+1.4.12 development packages remain distinct from a signed production release.
 
 ### Local listening renders
 

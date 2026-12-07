@@ -2,11 +2,13 @@
 #include "YouKnowCompatibility.h"
 #include "YouKnowFinite.h"
 
+#include "ProtocodusDSP/Circuits/StateSpaceCircuit.h"
+#include "ProtocodusDSP/Filters/DelayLine.h"
+#include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Oscillators/Blep.h"
+
 #include <algorithm>
 #include <cmath>
-#if !defined(YOUKNOW_EMBEDDED_TARGET)
-#include <complex>
-#endif
 #include <limits>
 #include <type_traits>
 
@@ -305,21 +307,6 @@ FixedMatrix<Size> matrixIdentity() noexcept
 }
 
 template <std::size_t Size>
-FixedMatrix<Size> matrixMultiply(const FixedMatrix<Size>& left,
-                                 const FixedMatrix<Size>& right) noexcept
-{
-    FixedMatrix<Size> result {};
-    for (std::size_t row = 0; row < Size; ++row)
-        for (std::size_t inner = 0; inner < Size; ++inner)
-        {
-            const double value = left[row][inner];
-            for (std::size_t column = 0; column < Size; ++column)
-                result[row][column] += value * right[inner][column];
-        }
-    return result;
-}
-
-template <std::size_t Size>
 FixedMatrix<Size> matrixLinearCombination(
     const FixedMatrix<Size>& left, double leftScale,
     const FixedMatrix<Size>& right, double rightScale) noexcept
@@ -383,63 +370,14 @@ bool matrixSolve(FixedMatrix<Size> left, FixedMatrix<Size> right,
 // matrix is dimensionless (one numerical interval), keeping its norm bounded
 // even though the analog state coordinates are expressed in volts.
 template <std::size_t Size>
-FixedMatrix<Size> matrixExponential(FixedMatrix<Size> matrix) noexcept
+FixedMatrix<Size> matrixExponential(const FixedMatrix<Size>& matrix) noexcept
 {
-    constexpr std::array<double, 14> b {
-        64764752532480000.0, 32382376266240000.0,
-        7771770303897600.0, 1187353796428800.0,
-        129060195264000.0, 10559470521600.0,
-        670442572800.0, 33522128640.0, 1323241920.0,
-        40840800.0, 960960.0, 16380.0, 182.0, 1.0
-    };
-    constexpr double theta13 = 5.371920351148152;
-
-    double norm = 0.0;
-    for (std::size_t column = 0; column < Size; ++column)
-    {
-        double sum = 0.0;
-        for (std::size_t row = 0; row < Size; ++row)
-            sum += std::abs(matrix[row][column]);
-        norm = std::max(norm, sum);
-    }
-    int squarings = 0;
-    if (norm > theta13)
-        squarings = std::max(0, static_cast<int>(
-            std::ceil(std::log2(norm / theta13))));
-    const double scale = std::ldexp(1.0, -squarings);
-    for (auto& row : matrix)
-        for (double& value : row)
-            value *= scale;
-
-    const auto identity = matrixIdentity<Size>();
-    const auto a2 = matrixMultiply(matrix, matrix);
-    const auto a4 = matrixMultiply(a2, a2);
-    const auto a6 = matrixMultiply(a4, a2);
-
-    auto innerU = matrixLinearCombination(a6, b[13], a4, b[11]);
-    innerU = matrixLinearCombination(innerU, 1.0, a2, b[9]);
-    innerU = matrixMultiply(a6, innerU);
-    innerU = matrixLinearCombination(innerU, 1.0, a6, b[7]);
-    innerU = matrixLinearCombination(innerU, 1.0, a4, b[5]);
-    innerU = matrixLinearCombination(innerU, 1.0, a2, b[3]);
-    innerU = matrixLinearCombination(innerU, 1.0, identity, b[1]);
-    const auto u = matrixMultiply(matrix, innerU);
-
-    auto innerV = matrixLinearCombination(a6, b[12], a4, b[10]);
-    innerV = matrixLinearCombination(innerV, 1.0, a2, b[8]);
-    auto v = matrixMultiply(a6, innerV);
-    v = matrixLinearCombination(v, 1.0, a6, b[6]);
-    v = matrixLinearCombination(v, 1.0, a4, b[4]);
-    v = matrixLinearCombination(v, 1.0, a2, b[2]);
-    v = matrixLinearCombination(v, 1.0, identity, b[0]);
-
-    const auto denominator = matrixLinearCombination(v, 1.0, u, -1.0);
-    const auto numerator = matrixLinearCombination(v, 1.0, u, 1.0);
+    static_assert(sizeof(FixedMatrix<Size>) == Size * Size * sizeof(double),
+                  "FixedMatrix rows must be tightly packed");
+    protocodus::dsp::circuits::MatrixExpPade13<Size> pade;
     FixedMatrix<Size> result {};
-    if (!matrixSolve(denominator, numerator, result))
-        return identity;
-    for (int step = 0; step < squarings; ++step)
-        result = matrixMultiply(result, result);
+    if (!pade.Compute(&matrix[0][0], &result[0][0]))
+        return matrixIdentity<Size>();
     return result;
 }
 
@@ -1868,22 +1806,20 @@ float Chorus::interpolateBbdInput(float current, float previous,
         || !finiteValue(ageInSamples))
         return 0.0f;
 
-    const double age = std::clamp(ageInSamples, 0.0, 1.0);
-    const double t = -age;
-    const double l0 = (t + 1.0) * (t + 2.0) * (t + 3.0) / 6.0;
-    const double l1 = -t * (t + 2.0) * (t + 3.0) / 2.0;
-    const double l2 = t * (t + 1.0) * (t + 3.0) / 2.0;
-    const double l3 = -t * (t + 1.0) * (t + 2.0) / 6.0;
-    const double interpolated = l0 * static_cast<double>(current)
-                              + l1 * static_cast<double>(previous)
-                              + l2 * static_cast<double>(previous2)
-                              + l3 * static_cast<double>(previous3);
+    const double age = protocodus::dsp::math::Clamp(ageInSamples, 0.0, 1.0);
+    const double interpolated = protocodus::dsp::filters::InterpolateLagrange3(
+        static_cast<double>(previous3),
+        static_cast<double>(previous2),
+        static_cast<double>(previous),
+        static_cast<double>(current),
+        2.0 - age);
     if (!finiteValue(interpolated))
         return 0.0f;
 
     constexpr double maximum =
         static_cast<double>(std::numeric_limits<float>::max());
-    return static_cast<float>(std::clamp(interpolated, -maximum, maximum));
+    return static_cast<float>(
+        protocodus::dsp::math::Clamp(interpolated, -maximum, maximum));
 }
 
 double Chorus::bbdPolyBlepResidual(double distanceInSamples) noexcept
@@ -1893,18 +1829,7 @@ double Chorus::bbdPolyBlepResidual(double distanceInSamples) noexcept
     // two numerical samples on either side of a discontinuity. Distances in
     // this model are always non-negative; handling NaN and negative test input
     // as zero keeps this pure helper defensive without extending the curve.
-    if (!(distanceInSamples >= 0.0) || distanceInSamples >= 2.0)
-        return 0.0;
-
-    const double d = distanceInSamples;
-    if (d < 1.0)
-    {
-        return ((((0.125 * d - 1.0 / 3.0) * d - 0.25) * d + 1.0)
-                 * d - 0.5);
-    }
-
-    return ((((-1.0 / 24.0 * d + 1.0 / 3.0) * d - 11.0 / 12.0)
-             * d + 1.0) * d - 1.0 / 3.0);
+    return protocodus::dsp::oscillators::PolyBlep4(distanceInSamples);
 }
 
 float Chorus::onePoleG(float cutoffHz, float sampleRate) noexcept
@@ -2877,19 +2802,20 @@ NoiseMomentTable makeNoiseMoments(ChorusSupportProfile profile) noexcept
     {
         const double f=20.0+(k+.5)*(20000.0-20.0)/quadrature;
         frequency[k]=f;
-        std::array<std::array<std::complex<double>,7>,6> matrix{};
-        for(int i=0;i<6;++i){for(int j=0;j<6;++j)matrix[i][j]=-a[i][j];matrix[i][i]+=std::complex<double>(0,2*pi*f);matrix[i][6]=b[i];}
+        using Complex = protocodus::dsp::math::Complex;
+        std::array<std::array<Complex,7>,6> matrix{};
+        for(int i=0;i<6;++i){for(int j=0;j<6;++j)matrix[i][j]=-a[i][j];matrix[i][i]+=Complex(0,2*pi*f);matrix[i][6]=b[i];}
         for(int j=0;j<6;++j)
         {
-            int pivot=j;for(int i=j+1;i<6;++i)if(std::norm(matrix[i][j])>std::norm(matrix[pivot][j]))pivot=i;
+            int pivot=j;for(int i=j+1;i<6;++i)if(protocodus::dsp::math::Norm(matrix[i][j])>protocodus::dsp::math::Norm(matrix[pivot][j]))pivot=i;
             std::swap(matrix[j],matrix[pivot]);const auto divisor=matrix[j][j];
             for(int k2=j;k2<7;++k2)matrix[j][k2]/=divisor;
             for(int i=0;i<6;++i)if(i!=j){const auto scale=matrix[i][j];for(int k2=j;k2<7;++k2)matrix[i][k2]-=scale*matrix[j][k2];}
         }
-        std::complex<double> output=direct;for(int i=0;i<6;++i)output+=readout[i]*matrix[i][6];
+        Complex output=direct;for(int i=0;i<6;++i)output+=readout[i]*matrix[i][6];
         const double f2=f*f;
         const double ra=12194.0*12194.0*f2*f2/((f2+20.6*20.6)*std::sqrt((f2+107.7*107.7)*(f2+737.9*737.9))*(f2+12194.0*12194.0));
-        weightedPower[k]=std::norm(output)*std::pow(ra/.79434639,2);
+        weightedPower[k]=protocodus::dsp::math::Norm(output)*std::pow(ra/.79434639,2);
     }
     NoiseMomentTable result{};
     for(std::size_t i=0;i<result.size();++i)

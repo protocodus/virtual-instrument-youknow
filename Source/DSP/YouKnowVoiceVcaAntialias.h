@@ -1,8 +1,9 @@
 #pragma once
 
-#include <algorithm>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <array>
-#include <cmath>
 #include <type_traits>
 #include "YouKnowCompatibility.h"
 
@@ -66,28 +67,19 @@ struct VoiceVcaAntialias
         if (k.factor == 1) return k;
         k.taps = delaySamples * k.factor + 1;
         const int centre = (k.taps - 1) / 2;
-        const auto i0 = [](double x) noexcept {
-            double sum = 1, term = 1;
-            for (int n = 1; n < 64; ++n)
-            {
-                const double r = x / (2 * n);
-                term *= r * r;
-                sum += term;
-                if (term < 1e-18 * sum) break;
-            }
-            return sum;
-        };
         constexpr double beta = 7.85726;
-        const double denominator = i0(beta);
+        const double denominator = protocodus::dsp::math::BesselI0(beta);
         std::array<double, maximumTaps> h {};
         for (int tap = 0; tap <= centre; ++tap)
         {
             const int offset = tap - centre;
             const double x = numbers::pi * offset / k.factor;
             const double ideal = offset == 0 ? 1.0
-                : offset % k.factor == 0 ? 0.0 : std::sin(x) / x;
+                : offset % k.factor == 0 ? 0.0 : protocodus::dsp::math::Sin(x) / x;
             const double t = static_cast<double>(offset) / centre;
-            const double window = i0(beta * std::sqrt(std::max(0.0, 1 - t * t)))
+            const double window = protocodus::dsp::math::BesselI0(
+                    beta * protocodus::dsp::math::Sqrt(
+                        protocodus::dsp::math::Max(0.0, 1.0 - t * t)))
                 / denominator;
             h[static_cast<std::size_t>(tap)] = ideal * window;
             h[static_cast<std::size_t>(k.taps - 1 - tap)] = ideal * window;

@@ -109,7 +109,7 @@ void testAnalog()
             {
                 const auto expected=reference(volume,load,frequency);
                 const auto response=phones.analogResponse(frequency);
-                const C actual{response.real(),response.imag()};
+                const C actual{response.Real(),response.Imag()};
                 const auto error=double(std::abs(actual-expected.signal)/std::max(1e-18L,std::abs(expected.signal)));
                 worstSignal=std::max(worstSignal,error);
                 require(error<2e-9,"PHONES signal gain/phase differs from full MNA");
@@ -120,7 +120,7 @@ void testAnalog()
                     require(noiseError<2e-9,"PHONES noise differs from individual-resistor MNA");
                     const auto z=Phones::analogOutputImpedance(frequency);
                     const auto zi=reference(volume,load,frequency,true).impedance;
-                    const auto ze=double(std::abs(C{z.real(),z.imag()}-zi)/std::abs(zi));
+                    const auto ze=double(std::abs(C{z.Real(),z.Imag()}-zi)/std::abs(zi));
                     worstImpedance=std::max(worstImpedance,ze);
                     require(ze<2e-9,"PHONES output impedance differs from independent current injection");
                 }
@@ -210,7 +210,7 @@ void testFiniteAmplifier()
                 {
                     const auto expected=reference(volume,load,f,false,true);
                     const auto analog=p.analogResponse(f);
-                    require(std::abs(C{analog.real(),analog.imag()}-expected.signal)
+                    require(std::abs(C{analog.Real(),analog.Imag()}-expected.signal)
                         <2e-9L*std::max(1e-16L,std::abs(expected.signal)),
                         "finite amplifier response differs from independent open-loop nodal constraint");
                     require(std::abs(p.analogNoisePsd(f,298.15)/double(expected.noise)-1)<2e-9,

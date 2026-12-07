@@ -1,6 +1,7 @@
 #pragma once
 
-#include <cmath>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 
 namespace youknow
 {
@@ -48,9 +49,9 @@ struct CommonVcaControlNoise
         const double interval = 1.0/rate;
         const double variance = boltzmann*referenceKelvin
             *(lowResistance-highResistance)/timeConstant;
-        return {std::exp(-interval/timeConstant),
-            std::sqrt(2*boltzmann*referenceKelvin*highResistance*rate),
-            std::sqrt(variance*-std::expm1(-2*interval/timeConstant))};
+        return {protocodus::dsp::math::Exp(-interval/timeConstant),
+            protocodus::dsp::math::Sqrt(2*boltzmann*referenceKelvin*highResistance*rate),
+            protocodus::dsp::math::Sqrt(variance*-protocodus::dsp::math::Expm1(-2*interval/timeConstant))};
     }
     void reset() noexcept { slowVolts = 0; }
     [[nodiscard]] double process(const Coefficients& c, double thermalRmsScale,

@@ -1,8 +1,9 @@
 #pragma once
 
-#include <algorithm>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <array>
-#include <cmath>
 
 namespace youknow
 {
@@ -40,12 +41,12 @@ public:
         {
             const double u = static_cast<double>(index) / tableSteps;
             const double v = (u - knee) * scale;
-            double y = v > 1.0 ? v - std::log(v) : std::exp(v);
+            double y = v > 1.0 ? v - protocodus::dsp::math::Log(v) : protocodus::dsp::math::Exp(v);
             for (int iteration = 0; iteration < 12; ++iteration)
             {
-                const double delta = (y + std::log(y) - v) * y / (y + 1.0);
+                const double delta = (y + protocodus::dsp::math::Log(y) - v) * y / (y + 1.0);
                 y -= delta;
-                if (std::abs(delta) <= 1.0e-15 * y)
+                if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y)
                     break;
             }
             const double current = y * thermalVolts / (inputOhms + emitterOhms);
@@ -97,13 +98,13 @@ public:
     {
         const double dt = seconds / steps;
         const auto derivative = [this](double u, double target) {
-            const double position = std::clamp(u, 0.0, 1.0) * tableSteps;
-            const auto index = static_cast<std::size_t>(std::min(
+            const double position = protocodus::dsp::math::Clamp(u, 0.0, 1.0) * tableSteps;
+            const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(
                 static_cast<int>(position), tableSteps - 1));
             const double slope = differential_[index]
                 + (position - static_cast<double>(index))
                     * (differential_[index + 1] - differential_[index]);
-            return (std::clamp(target, 0.0, 1.0) - u)
+            return (protocodus::dsp::math::Clamp(target, 0.0, 1.0) - u)
                 / (inputOhms * capacitanceFarads * slope);
         };
         for (int step = 0; step < steps; ++step)
@@ -113,7 +114,7 @@ public:
             const double b = derivative(control + dt * a * 0.5, drive(t + dt * 0.5));
             const double c = derivative(control + dt * b * 0.5, drive(t + dt * 0.5));
             const double d = derivative(control + dt * c, drive(t + dt));
-            control = std::clamp(control + dt * (a + 2.0 * b + 2.0 * c + d) / 6.0,
+            control = protocodus::dsp::math::Clamp(control + dt * (a + 2.0 * b + 2.0 * c + d) / 6.0,
                                  0.0, 1.0);
         }
         return control;
@@ -122,13 +123,13 @@ public:
 private:
     [[nodiscard]] double advanceRk4(double control, double target, double seconds) const noexcept
     {
-        const double u0 = std::clamp(control, 0.0, 1.0);
-        target = std::clamp(target, 0.0, 1.0);
-        if (std::abs(target - u0) < 1.0e-14)
+        const double u0 = protocodus::dsp::math::Clamp(control, 0.0, 1.0);
+        target = protocodus::dsp::math::Clamp(target, 0.0, 1.0);
+        if (protocodus::dsp::math::Abs(target - u0) < 1.0e-14)
             return target;
         const auto derivative = [this,target](double u) {
-            const double position=std::clamp(u,0.0,1.0)*tableSteps;
-            const auto index=static_cast<std::size_t>(std::min(static_cast<int>(position),tableSteps-1));
+            const double position=protocodus::dsp::math::Clamp(u,0.0,1.0)*tableSteps;
+            const auto index=static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(position),tableSteps-1));
             const double slope=differential_[index]+(position-static_cast<double>(index))
                 *(differential_[index+1]-differential_[index]);
             return (target-u)/(inputOhms*capacitanceFarads*slope);
@@ -137,15 +138,15 @@ private:
         const double b=derivative(u0+seconds*a*0.5);
         const double c=derivative(u0+seconds*b*0.5);
         const double d=derivative(u0+seconds*c);
-        return std::clamp(u0+seconds*(a+2.0*b+2.0*c+d)/6.0,
-                          std::min(u0,target),std::max(u0,target));
+        return protocodus::dsp::math::Clamp(u0+seconds*(a+2.0*b+2.0*c+d)/6.0,
+                          protocodus::dsp::math::Min(u0,target),protocodus::dsp::math::Max(u0,target));
     }
 
     struct Sample { double value; double slope; };
     [[nodiscard]] Sample interpolate(double control) const noexcept
     {
-        const double position = std::clamp(control, 0.0, 1.0) * tableSteps;
-        const auto index = static_cast<std::size_t>(std::min(static_cast<int>(position), tableSteps - 1));
+        const double position = protocodus::dsp::math::Clamp(control, 0.0, 1.0) * tableSteps;
+        const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(position), tableSteps - 1));
         const double difference = charge_[index + 1] - charge_[index];
         return { charge_[index] + (position - static_cast<double>(index)) * difference,
                  difference * tableSteps };

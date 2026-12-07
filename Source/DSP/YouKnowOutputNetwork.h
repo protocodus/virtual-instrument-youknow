@@ -2,10 +2,11 @@
 
 #include "YouKnowOutputJack.h"
 
-#include <algorithm>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <array>
-#include <cmath>
-#include <complex>
 #include "YouKnowCompatibility.h"
 #include "YouKnowFinite.h"
 
@@ -99,7 +100,7 @@ public:
     [[nodiscard]] bool setVolume(double position) noexcept
     {
         if (!finiteValue(position)) return false;
-        position = std::clamp(position, 0.0, 1.0);
+        position = protocodus::dsp::math::Clamp(position, 0.0, 1.0);
         if (position != volume_)
         {
             volume_ = position;
@@ -192,9 +193,9 @@ public:
 
     // Common-mode mono voltage response: both sources driven equally. A
     // single driven side contributes half this response at the mono jack.
-    [[nodiscard]] std::complex<double> analogResponse(double frequencyHz) const noexcept
+    [[nodiscard]] protocodus::dsp::math::Complex analogResponse(double frequencyHz) const noexcept
     {
-        const std::complex<double> s { 0.0, twoPi * frequencyHz };
+        const protocodus::dsp::math::Complex s { 0.0, twoPi * frequencyHz };
         const double low = twoPi * coefficients_.lowPoleHz;
         const double high = twoPi * coefficients_.highPoleHz;
         return coefficients_.passbandGain * (s / (s + low)) * (high / (s + high));
@@ -307,14 +308,14 @@ private:
         const double determinant = gaa * (gjj + load) - gaj * gaj;
         const double sum = gaa / couplingFarads + (gjj + load) / capacitance;
         const double product = determinant / (couplingFarads * capacitance);
-        const double high = 0.5 * (sum + inlineSqrt(std::max(0.0, sum * sum - 4.0 * product)));
+        const double high = 0.5 * (sum + inlineSqrt(protocodus::dsp::math::Max(0.0, sum * sum - 4.0 * product)));
         const double low = product / high; // avoids subtracting nearly equal roots
         const double noiseZero = inlineSqrt(gaa * (gaa * gjj - gaj * gaj) / gjj)
                                / couplingFarads;
         coefficients_ = { low / twoPi, high / twoPi, -gaj / (capacitance * high),
                           noiseZero / low, inlineSqrt(4.0 * boltzmann * gjj)
                               / (capacitance * high) };
-        lowG_ = std::tan(numbers::pi * coefficients_.lowPoleHz / sampleRate_);
+        lowG_ = protocodus::dsp::math::Tan(numbers::pi * coefficients_.lowPoleHz / sampleRate_);
         jackCoefficients_ = OutputJackLowPass::coefficients(coefficients_.highPoleHz, sampleRate_);
         refreshNoiseScale();
     }

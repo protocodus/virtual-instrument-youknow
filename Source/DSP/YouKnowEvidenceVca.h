@@ -1,8 +1,9 @@
 #pragma once
 
-#include <algorithm>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <array>
-#include <cmath>
 
 // advance() sits on every voice slot's interval path. Its settled check must
 // not cost it the inlining the bare integrator gets.
@@ -65,29 +66,29 @@ public:
         // Set the fixed input divider to the actual service current and
         // TP19=2.4Vpeak -> TP8=3Vpeak, preserving the bare-pair tanh law.
         const double sustainCurrent = collectorAmps(4064.0 / 4095.0);
-        headroom_ = 2.4 / std::atanh(3.0 / (outputLoadOhms * sustainCurrent));
-        serviceGain_ = 3.0 / (headroom_ * std::tanh(2.4 / headroom_)
+        headroom_ = 2.4 / protocodus::dsp::math::Atanh(3.0 / (outputLoadOhms * sustainCurrent));
+        serviceGain_ = 3.0 / (headroom_ * protocodus::dsp::math::Tanh(2.4 / headroom_)
                             * gain(4064.0f / 4095.0f));
     }
 
     [[nodiscard]] double emitterAmps(double control) const noexcept
     {
-        const double supply = standoffVolts + std::clamp(control, 0.0, 1.0) * span_;
-        const double logIs = std::log(referenceCollectorAmps * (1 + 1 / beta))
+        const double supply = standoffVolts + protocodus::dsp::math::Clamp(control, 0.0, 1.0) * span_;
+        const double logIs = protocodus::dsp::math::Log(referenceCollectorAmps * (1 + 1 / beta))
                            - referenceVbe_ / thermalVolts_;
         // Solve voltage-domain KCL in logarithmic current. Bounded work runs
         // only at construction/calibration; the callback uses gain_'s lerp.
-        double logarithm = std::log(std::max(supply / (inputOhms + emitterOhms), 1e-30));
+        double logarithm = protocodus::dsp::math::Log(protocodus::dsp::math::Max(supply / (inputOhms + emitterOhms), 1e-30));
         for (int iteration = 0; iteration < 24; ++iteration)
         {
-            const double current = std::exp(logarithm);
+            const double current = protocodus::dsp::math::Exp(logarithm);
             const double residual = (inputOhms + emitterOhms) * current
                 + thermalVolts_ * (logarithm - logIs) - supply;
             const double step = residual / ((inputOhms + emitterOhms) * current + thermalVolts_);
             logarithm -= step;
-            if (std::abs(step) < 1e-14) break;
+            if (protocodus::dsp::math::Abs(step) < 1e-14) break;
         }
-        return std::exp(logarithm);
+        return protocodus::dsp::math::Exp(logarithm);
     }
     [[nodiscard]] double collectorAmps(double control) const noexcept
     {
@@ -97,14 +98,14 @@ public:
     {
         // Retain the existing declared off-current/voice-retirement policy.
         if (!(control > .001f)) return 0;
-        const double position = std::clamp(static_cast<double>(control), 0.0, 1.0) * tableSteps;
-        const auto index = static_cast<std::size_t>(std::min(static_cast<int>(position), tableSteps - 1));
+        const double position = protocodus::dsp::math::Clamp(static_cast<double>(control), 0.0, 1.0) * tableSteps;
+        const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(position), tableSteps - 1));
         return gain_[index] + static_cast<float>(position - index) * (gain_[index + 1] - gain_[index]);
     }
     [[nodiscard]] double turnOnVolts() const noexcept
     {
         const double emitterReference = referenceCollectorAmps * (1 + 1 / beta);
-        return referenceVbe_ - thermalVolts_ * std::log(
+        return referenceVbe_ - thermalVolts_ * protocodus::dsp::math::Log(
             emitterReference * (inputOhms + emitterOhms) / thermalVolts_) - standoffVolts;
     }
     [[nodiscard]] double headroomVolts() const noexcept { return headroom_; }
@@ -184,7 +185,7 @@ public:
                 * ((temperature + 273.15) / 298.15);
             const double vbe = EvidenceVcaCalibration::referenceVbe
                 + EvidenceVcaCalibration::referenceVbeVoltsPerCelsius * (temperature - 25);
-            const double logIs = std::log(emitterReference) - vbe / thermal;
+            const double logIs = protocodus::dsp::math::Log(emitterReference) - vbe / thermal;
             for (int index = 0; index <= tableSteps; ++index)
             {
                 const double control = static_cast<double>(index) / tableSteps;
@@ -203,7 +204,7 @@ public:
                 const auto derivative = [&](double current, double resistance) noexcept {
                     return static_cast<float>(-(EvidenceVcaCalibration::referenceVbeVoltsPerCelsius
                         + EvidenceVcaCalibration::thermalVolts / 298.15
-                            * std::log(current / emitterReference))
+                            * protocodus::dsp::math::Log(current / emitterReference))
                         / (resistance + thermal / current));
                 };
                 row.capacitorTemperatureSlope[static_cast<std::size_t>(index)] = derivative(
@@ -240,7 +241,7 @@ public:
                                         CurrentCache* cache = nullptr) const noexcept
     {
         if (!(seconds > 0.0)) return charge;
-        const double dt = seconds / std::max(steps, 1);
+        const double dt = seconds / protocodus::dsp::math::Max(steps, 1);
         // The four RK stages are one serial chain. Multiplying by these fixed
         // reciprocals instead of dividing by the RC products keeps divider
         // latency off that chain; the results differ only in final-bit
@@ -248,17 +249,17 @@ public:
         constexpr double inverseInputTime =
             1.0 / (EvidenceVcaCalibration::inputOhms * capacitanceFarads);
         const auto derivative = [&](double q, double target) noexcept {
-            return (std::clamp(target, 0.0, 1.0) - q) * inverseInputTime
+            return (protocodus::dsp::math::Clamp(target, 0.0, 1.0) - q) * inverseInputTime
                 - emitterAmpsAtCharge(q, celsius, cache) * inverseSpanCapacitance_;
         };
-        for (int step = 0; step < std::max(steps, 1); ++step)
+        for (int step = 0; step < protocodus::dsp::math::Max(steps, 1); ++step)
         {
             const double t = step * dt;
             const double a = derivative(charge, drive(t));
             const double b = derivative(charge + .5 * dt * a, drive(t + .5 * dt));
             const double c = derivative(charge + .5 * dt * b, drive(t + .5 * dt));
             const double d = derivative(charge + dt * c, drive(t + dt));
-            charge = std::clamp(charge + dt * (a + 2*b + 2*c + d) * (1.0 / 6.0),
+            charge = protocodus::dsp::math::Clamp(charge + dt * (a + 2*b + 2*c + d) * (1.0 / 6.0),
                                 minimumCharge, maximumCharge);
         }
         return charge;
@@ -267,7 +268,7 @@ public:
                                  double celsius, CurrentCache* cache = nullptr) const noexcept
     {
         const auto same = [](double a, double b) noexcept {
-            return a == b && std::signbit(a) == std::signbit(b);
+            return a == b && (protocodus::dsp::math::BitsOf(a) >> 63) == (protocodus::dsp::math::BitsOf(b) >> 63);
         };
         if (cache && cache->settled && same(charge, cache->settledCharge)
             && same(target, cache->settledTarget) && same(seconds, cache->settledSeconds)
@@ -293,7 +294,7 @@ private:
                                          double celsius, CurrentCache* cache) const noexcept
     {
         const double thermal = EvidenceVcaCalibration::thermalVolts
-            * ((std::clamp(celsius, 25.0, 64.0) + 273.15) / 298.15);
+            * ((protocodus::dsp::math::Clamp(celsius, 25.0, 64.0) + 273.15) / 298.15);
         const int steps = charge < .08 && target > charge
             && seconds * (target - charge)
                 / (EvidenceVcaCalibration::inputOhms * capacitanceFarads)
@@ -303,26 +304,26 @@ private:
     }
     static double solveEmitter(double supply, double series, double thermal, double logIs) noexcept
     {
-        double logarithm = std::log(std::max(supply / series, 1e-30));
+        double logarithm = protocodus::dsp::math::Log(protocodus::dsp::math::Max(supply / series, 1e-30));
         for (int iteration = 0; iteration < 24; ++iteration)
         {
-            const double current = std::exp(logarithm);
+            const double current = protocodus::dsp::math::Exp(logarithm);
             const double step = (series * current + thermal * (logarithm - logIs) - supply)
                 / (series * current + thermal);
             logarithm -= step;
-            if (std::abs(step) < 1e-14) break;
+            if (protocodus::dsp::math::Abs(step) < 1e-14) break;
         }
-        return std::exp(logarithm);
+        return protocodus::dsp::math::Exp(logarithm);
     }
     [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double sampleCached(double charge, double celsius,
                                                                 CurrentCache& cache) const noexcept
     {
         constexpr double inverseChargeSpan = 1.0 / (maximumCharge - minimumCharge);
         const double normalized = (charge - minimumCharge) * inverseChargeSpan;
-        const double position = std::clamp(normalized, 0.0, 1.0) * tableSteps;
+        const double position = protocodus::dsp::math::Clamp(normalized, 0.0, 1.0) * tableSteps;
         // Convert the cell through int, not size_t: the same value, without the
         // unsigned-to-double sequence on the RK stages' serial chain.
-        const int cell = std::min(static_cast<int>(position), tableSteps - 1);
+        const int cell = protocodus::dsp::math::Min(static_cast<int>(position), tableSteps - 1);
         const auto index = static_cast<std::size_t>(cell);
         if (!cache.valid || cache.index != index || cache.celsius != celsius || cache.span != span_)
             refreshCache(index, celsius, cache);
@@ -336,9 +337,9 @@ private:
     }
     void refreshCache(std::size_t index, double celsius, CurrentCache& cache) const noexcept
     {
-        const double temperature = std::clamp(celsius,
+        const double temperature = protocodus::dsp::math::Clamp(celsius,
             static_cast<double>(minimumCelsius), static_cast<double>(maximumCelsius)) - minimumCelsius;
-        const auto low = static_cast<std::size_t>(std::min(static_cast<int>(temperature),
+        const auto low = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(temperature),
             maximumCelsius - minimumCelsius - 1));
         const double fraction = temperature - low;
         const auto knot = [&](std::size_t at) {
@@ -356,15 +357,15 @@ private:
     }
     [[nodiscard]] double sample(double coordinate, double celsius, bool capacitor) const noexcept
     {
-        const double temperature = std::clamp(celsius,
+        const double temperature = protocodus::dsp::math::Clamp(celsius,
             static_cast<double>(minimumCelsius), static_cast<double>(maximumCelsius)) - minimumCelsius;
-        const auto low = static_cast<std::size_t>(std::min(static_cast<int>(temperature),
+        const auto low = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(temperature),
             maximumCelsius - minimumCelsius - 1));
         const double fraction = temperature - low;
         const double normalized = capacitor
             ? (coordinate - minimumCharge) / (maximumCharge - minimumCharge) : coordinate;
-        const double position = std::clamp(normalized, 0.0, 1.0) * tableSteps;
-        const auto index = static_cast<std::size_t>(std::min(static_cast<int>(position), tableSteps - 1));
+        const double position = protocodus::dsp::math::Clamp(normalized, 0.0, 1.0) * tableSteps;
+        const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(position), tableSteps - 1));
         const auto at = [&](const Row& row) noexcept {
             const auto& values = capacitor ? row.capacitor : row.control;
             return values[index] + (position - index) * (values[index + 1] - values[index]);

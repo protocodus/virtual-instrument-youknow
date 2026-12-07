@@ -1,8 +1,9 @@
 #pragma once
 
-#include <algorithm>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include "YouKnowCompatibility.h"
 
@@ -56,7 +57,7 @@ public:
         double referenceDropVolts) noexcept
     {
         const double scale = resistanceOhms * referenceAmps / slopeVolts;
-        return { resistanceOhms, slopeVolts, referenceDropVolts, std::log(scale) };
+        return { resistanceOhms, slopeVolts, referenceDropVolts, protocodus::dsp::math::Log(scale) };
     }
 
     [[nodiscard]] static double forwardCurrent(double voltage,
@@ -66,10 +67,10 @@ public:
             + (voltage - coefficients.referenceDropVolts) / coefficients.slopeVolts;
         if (z < -740.0)
             return 0.0;
-        double y = z > 1.0 ? z - std::log(z) : std::exp(z);
+        double y = z > 1.0 ? z - protocodus::dsp::math::Log(z) : protocodus::dsp::math::Exp(z);
         for (int iteration = 0; iteration < 12; ++iteration)
         {
-            const double delta = (y + std::log(y) - z) * y / (y + 1.0);
+            const double delta = (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
             y -= delta;
             if (inlineAbs(delta) <= 1.0e-14 * y)
                 break;
@@ -91,15 +92,15 @@ public:
         if (control >= 1.0)
             return 1.0;
         const double scale = referenceSeriesSpanVolts / junctionSlopeVolts;
-        const double z = std::log(scale)
+        const double z = protocodus::dsp::math::Log(scale)
             + (fullScaleVolts * (control - 1.0) + referenceSeriesSpanVolts)
                 / junctionSlopeVolts;
-        double y = z > 1.0 ? z - std::log(z) : std::exp(z);
+        double y = z > 1.0 ? z - protocodus::dsp::math::Log(z) : protocodus::dsp::math::Exp(z);
         for (int iteration = 0; iteration < 12; ++iteration)
         {
-            const double delta = (y + std::log(y) - z) * y / (y + 1.0);
+            const double delta = (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
             y -= delta;
-            if (std::abs(delta) <= 1.0e-15 * y)
+            if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y)
                 break;
         }
         return y / scale;

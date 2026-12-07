@@ -1,9 +1,9 @@
 #pragma once
 
+#include "ProtocodusDSP/Math/Builtins.h"
 #include "YouKnowFinite.h"
-#include <algorithm>
 #include <array>
-#include <cmath>
+#include <utility>
 
 namespace youknow
 {
@@ -45,7 +45,8 @@ public:
         const double fastTau = resistance * (47e-9 * 10e-9 / (47e-9 + 10e-9));
         intervalSeconds_ = 1.0 / rate;
         switchWindowSeconds_ = 10.0 * fastTau;
-        switchSteps_ = std::clamp(static_cast<int>(std::ceil(10.0 / (rate * fastTau))), 1, 4096);
+        switchSteps_ = protocodus::dsp::math::Clamp(
+            static_cast<int>(protocodus::dsp::math::Ceil(10.0 / (rate * fastTau))), 1, 4096);
         for (int mode = 0; mode != 4; ++mode)
         {
             ordinary_[mode] = makeKernel(mode, resistance, 1.0 / rate);
@@ -74,7 +75,7 @@ public:
     template <typename Clip>
     double process(double input, int mode, Clip clip) noexcept
     {
-        mode = std::clamp(mode, 0, 3); // panel order: Boost, One, Two, Three
+        mode = protocodus::dsp::math::Clamp(mode, 0, 3); // panel order: Boost, One, Two, Three
         double output = 0;
         if (mode != previousMode_)
         {
@@ -92,7 +93,7 @@ public:
             for (int i = 0; i != switchSteps_; ++i)
                 output += step(input, switching_[mode], clip);
             output /= switchSteps_;
-            switchRemainingSeconds_ = std::max(0.0,
+            switchRemainingSeconds_ = protocodus::dsp::math::Max(0.0,
                 switchRemainingSeconds_ - intervalSeconds_);
         }
         else
@@ -157,7 +158,7 @@ private:
         {
             int pivot = c;
             for (int row = c + 1; row != nodes; ++row)
-                if (std::abs(a[row][c]) > std::abs(a[pivot][c])) pivot = row;
+                if (protocodus::dsp::math::Abs(a[row][c]) > protocodus::dsp::math::Abs(a[pivot][c])) pivot = row;
             std::swap(a[c], a[pivot]);
             const double diagonal = a[c][c];
             for (int col = c; col != columns; ++col) a[c][col] /= diagonal;
@@ -205,7 +206,7 @@ private:
         const double leak = k.feedbackLeak * leakScale_, drive = k.feedbackDrive * driveScale_;
         double c6 = (feedbackVoltage_ + drive * n) / (1 + leak);
         double out = clip(n + c6);
-        if (std::abs(out - n - c6) > 1e-6 * std::max(1.0, std::abs(n + c6)))
+        if (protocodus::dsp::math::Abs(out - n - c6) > 1e-6 * protocodus::dsp::math::Max(1.0, protocodus::dsp::math::Abs(n + c6)))
         {
             // Include the feedback capacitor's changed current when IC4b
             // approaches the existing amplifier swing policy. This fixed

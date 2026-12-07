@@ -165,7 +165,7 @@ void testExactReduction()
                         const auto mna = reference(c, volume, frequency, 298.15);
                         const Complex wanted = mna.leftInput + mna.rightInput;
                         const auto got = network.analogResponse(frequency);
-                        const Complex actual {got.real(), got.imag()};
+                        const Complex actual {got.Real(), got.Imag()};
                         const double signalError = static_cast<double>(std::abs(actual - wanted)
                             / std::max(1e-16L, std::abs(wanted)));
                         const double noiseError = std::abs(network.analogNoisePsd(frequency, 298.15)
@@ -486,7 +486,7 @@ void testCableSizingAndEngineGuards()
             "nominal cable configuration rejected");
     // Compare the entire coupled network, not R64*C alone. Each stereo jack
     // receives its own cable; mono retains both internal 1nF and one cable.
-    const auto magnitude = [](const Network& n) { return std::abs(n.analogResponse(20000)); };
+    const auto magnitude = [](const Network& n) { return protocodus::dsp::math::Abs(n.analogResponse(20000)); };
     require(magnitude(reference) > magnitude(shortCable)
                 && magnitude(shortCable) > magnitude(longCable)
                 && magnitude(mono) > magnitude(longCable),

@@ -1,8 +1,8 @@
 #pragma once
 
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 #include "YouKnowFinite.h"
-#include <algorithm>
-#include <cmath>
 
 namespace youknow
 {
@@ -37,10 +37,10 @@ public:
             // finite; these are NOT component tolerances or suggested values.
             return finiteValue(onResistanceOhms)
                 && onResistanceOhms >= 1.0 && onResistanceOhms <= 1.0e9
-                && finiteValue(inputBiasAmps) && std::abs(inputBiasAmps) <= 1.0e-6
-                && finiteValue(offLeakageAmps) && std::abs(offLeakageAmps) <= 1.0e-6
+                && finiteValue(inputBiasAmps) && protocodus::dsp::math::Abs(inputBiasAmps) <= 1.0e-6
+                && finiteValue(offLeakageAmps) && protocodus::dsp::math::Abs(offLeakageAmps) <= 1.0e-6
                 && finiteValue(turnOffChargeCoulombs)
-                && std::abs(turnOffChargeCoulombs) <= 1.0e-9;
+                && protocodus::dsp::math::Abs(turnOffChargeCoulombs) <= 1.0e-9;
         }
     };
 
@@ -52,7 +52,7 @@ public:
         double constant {}, exponential {}, slope {}, tau { 1.0 };
         [[nodiscard]] double at(double seconds) const noexcept
         {
-            return constant + exponential * std::exp(-seconds / tau)
+            return constant + exponential * protocodus::dsp::math::Exp(-seconds / tau)
                  + slope * seconds;
         }
 
@@ -61,20 +61,20 @@ public:
         [[nodiscard]] double throughOnePole(double initial, double seconds,
                                              double poleSeconds) const noexcept
         {
-            const double decay = std::exp(-seconds / poleSeconds);
+            const double decay = protocodus::dsp::math::Exp(-seconds / poleSeconds);
             double transfer;
-            if (std::abs(tau - poleSeconds) <= 1.0e-8 * poleSeconds)
+            if (protocodus::dsp::math::Abs(tau - poleSeconds) <= 1.0e-8 * poleSeconds)
                 transfer = seconds / poleSeconds * decay;
             else if (tau < poleSeconds)
-                transfer = decay * std::expm1(seconds * (1.0 / poleSeconds - 1.0 / tau))
+                transfer = decay * protocodus::dsp::math::Expm1(seconds * (1.0 / poleSeconds - 1.0 / tau))
                          / (1.0 - poleSeconds / tau);
             else
-                transfer = -std::exp(-seconds / tau)
-                         * std::expm1(seconds * (1.0 / tau - 1.0 / poleSeconds))
+                transfer = -protocodus::dsp::math::Exp(-seconds / tau)
+                         * protocodus::dsp::math::Expm1(seconds * (1.0 / tau - 1.0 / poleSeconds))
                          / (1.0 - poleSeconds / tau);
             return constant + (initial - constant) * decay
                 + exponential * transfer
-                + slope * (seconds + poleSeconds * std::expm1(-seconds / poleSeconds));
+                + slope * (seconds + poleSeconds * protocodus::dsp::math::Expm1(-seconds / poleSeconds));
         }
     };
 

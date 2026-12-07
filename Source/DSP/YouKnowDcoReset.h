@@ -1,8 +1,7 @@
 #pragma once
 
+#include "ProtocodusDSP/Math/FastMath.h"
 #include "YouKnowFinite.h"
-#include <algorithm>
-#include <cmath>
 #include <limits>
 
 namespace youknow
@@ -34,14 +33,14 @@ struct DcoResetCircuit
     [[nodiscard]] static double voltage(double start, double asymptote,
                                         double tau, double seconds) noexcept
     {
-        return start + (asymptote - start) * -std::expm1(-seconds / tau);
+        return start + (asymptote - start) * -protocodus::dsp::math::Expm1(-seconds / tau);
     }
 
     [[nodiscard]] static double integral(double start, double asymptote,
                                          double tau, double seconds) noexcept
     {
         return asymptote * seconds
-             + (start - asymptote) * tau * -std::expm1(-seconds / tau);
+             + (start - asymptote) * tau * -protocodus::dsp::math::Expm1(-seconds / tau);
     }
 
     // Centroid of exp(-t/tau) over [0,seconds]. Used to integrate a linear
@@ -51,7 +50,7 @@ struct DcoResetCircuit
         const double x = seconds / tau;
         if (x < 1e-3)
             return seconds * (0.5 - x / 12.0 + x * x * x / 720.0);
-        return x > 50.0 ? tau : tau - seconds / std::expm1(x);
+        return x > 50.0 ? tau : tau - seconds / protocodus::dsp::math::Expm1(x);
     }
 };
 }

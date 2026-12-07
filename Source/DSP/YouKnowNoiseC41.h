@@ -1,7 +1,7 @@
 #pragma once
 
-#include <algorithm>
-#include <cmath>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 #include "YouKnowCompatibility.h"
 
 namespace youknow
@@ -43,15 +43,16 @@ struct NoiseC41LowPass
     [[nodiscard]] static Coefficients coefficients(double sampleRate) noexcept
     {
         const double wc = 1.0 / (resistanceOhms * capacitanceFarads * sampleRate);
-        const double p = std::exp(-wc);
-        const double sum = -std::expm1(-wc);
+        const double p = protocodus::dsp::math::Exp(-wc);
+        const double sum = -protocodus::dsp::math::Expm1(-wc);
         const double a = 2.0 * p / (sum * sum);
-        const double wm = std::min(0.9 * numbers::pi,
+        const double wm = protocodus::dsp::math::Min(0.9 * numbers::pi,
                                    2.0 * numbers::pi * 20000.0 / sampleRate);
-        const double phi = 2.0 * std::pow(std::sin(0.5 * wm), 2.0);
+        const double s = protocodus::dsp::math::Sin(0.5 * wm);
+        const double phi = 2.0 * s * s;
         const double magnitudeSquared = 1.0 / (1.0 + (wm / wc) * (wm / wc));
         const double b = (magnitudeSquared * (1.0 + a * phi) - 1.0) / phi;
-        const double root = inlineSqrt(std::max(0.0, 1.0 + 2.0 * b));
+        const double root = inlineSqrt(protocodus::dsp::math::Max(0.0, 1.0 + 2.0 * b));
         const double current = 0.5 * sum * (1.0 + root);
         return {p, current, sum - current};
     }

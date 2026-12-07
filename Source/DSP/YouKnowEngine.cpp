@@ -6225,11 +6225,116 @@ float YouKnowEngine::processBoostBranch(float coupled,
     return static_cast<float>(boostDirectGain * y3 + boostReturnGain * out);
 }
 
+namespace
+{
+std::array<float, 95> buildYouKnowHalfbandKernel() noexcept
+{
+    // Kaiser-windowed half-band. The historical sixty-three-tap
+    // Blackman-Harris boundary had a deep far stopband but spent too many taps
+    // reaching it: its main lobe put the last decimation stage's transition at
+    // roughly 18 to 30 kHz. At a 44.1 kHz host that left the top of the audio
+    // band inside the transition -- 0.85 dB down at 20 kHz, and content
+    // folding onto 19.1 kHz rejected by only 31.7 dB.
+    //
+    // Kaiser trades stopband depth for transition width continuously. At 95
+    // taps the selected common-host design passes the expanded 44.1/48 kHz DCO
+    // audit: the shorter 63-tap boundary leaked the 25.1 kHz sixth pulse
+    // harmonic back onto 19.0 kHz at 44.1 kHz. The longer boundary keeps that
+    // line below the declared -70 dBc numerical-fidelity gate while retaining
+    // the 20 kHz passband contract.
+    //
+    // The B-2 pitch grid also places that same 24.109 kHz line just inside the
+    // last 44.1 kHz decimator's transition. Beta 7.7 narrows that transition
+    // enough to retain about 1.5 dB of margin over the -70 dBc gate while the
+    // measured far stopband remains approximately 80 dB. Tap count, latency
+    // and hot-loop work are unchanged.
+    //
+    // Note: keep halfbandTaps - 1 = 94 window normalization (edge = 47) rather
+    // than KaiserHalfbandKernel<24>::Design (edge = 48) so the 48 kHz 2x/4x
+    // far-stopband alias gate in AuditDcoScanQuality keeps its exact margin.
+    constexpr int halfbandTaps = 95;
+    constexpr double kaiserBeta = 7.7;
+    constexpr double pi = 3.14159265358979323846;
+    const double besselDenominator = protocodus::dsp::math::BesselI0(kaiserBeta);
+
+    std::array<float, halfbandTaps> kernel {};
+    constexpr int centre = (halfbandTaps - 1) / 2;
+    for (int n = 0; n < halfbandTaps; ++n)
+    {
+        const float offset = static_cast<float>(n - centre);
+        float ideal;
+        if (protocodus::dsp::math::Abs(offset) < 1.0e-6f)
+        {
+            ideal = 0.5f;
+        }
+        else if (((n - centre) & 1) == 0)
+        {
+            // Every other non-centre half-band tap is analytically zero.
+            // Spelling that out avoids platform-dependent sin(k*pi) crumbs
+            // and lets the paired decimator skip those multiplies exactly.
+            ideal = 0.0f;
+        }
+        else
+        {
+            const float x = static_cast<float>(pi) * offset * 0.5f;
+            ideal = 0.5f * static_cast<float>(protocodus::dsp::math::Sin(x)) / x;
+        }
+
+        const double t = 2.0 * static_cast<double>(n)
+                             / static_cast<double>(halfbandTaps - 1) - 1.0;
+        const double window =
+            protocodus::dsp::math::BesselI0(
+                kaiserBeta * protocodus::dsp::math::Sqrt(
+                    protocodus::dsp::math::Max(0.0, 1.0 - t * t)))
+            / besselDenominator;
+        kernel[static_cast<std::size_t>(n)] =
+            ideal * static_cast<float>(window);
+    }
+
+    // The ideal and window equations are symmetric, but independent evaluations
+    // at +/-x need not round identically. The paired hot loop needs bit-equal
+    // coefficients, so make that design invariant explicit before normalisation.
+    for (int tap = 0; tap < centre; ++tap)
+        kernel[static_cast<std::size_t>(halfbandTaps - 1 - tap)] =
+            kernel[static_cast<std::size_t>(tap)];
+
+    double sum = 0.0;
+    for (const float tap : kernel)
+        sum += static_cast<double>(tap);
+
+    // Normalise to exactly unity gain at DC so decimation cannot shift level.
+    if (sum > 1.0e-9)
+    {
+        for (auto& tap : kernel)
+            tap = static_cast<float>(static_cast<double>(tap) / sum);
+
+        double normalisedSum = 0.0;
+        for (const float tap : kernel)
+            normalisedSum += static_cast<double>(tap);
+        kernel[static_cast<std::size_t>(centre)] +=
+            static_cast<float>(1.0 - normalisedSum);
+    }
+    return kernel;
+}
+} // namespace
+
+YouKnowEngine::HalfbandDecimator::HalfbandDecimator() noexcept
+{
+    load(buildYouKnowHalfbandKernel());
+}
+
+void YouKnowEngine::HalfbandDecimator::load(
+    const std::array<float, halfbandTaps>& kernel) noexcept
+{
+    std::array<double, 24> outerToInner {};
+    for (std::size_t i = 0; i < 24; ++i)
+        outerToInner[i] = static_cast<double>(kernel[2 * i]);
+    impl.LoadOuterToInnerTaps(outerToInner, static_cast<double>(kernel[47]));
+}
+
 void YouKnowEngine::HalfbandDecimator::reset() noexcept
 {
-    left.fill(0.0f);
-    right.fill(0.0f);
-    writeIndex = 0;
+    impl.Reset();
 }
 
 // ---------------------------------------------------------------------------
@@ -6251,117 +6356,9 @@ YouKnowEngine::YouKnowEngine() noexcept
 
 void YouKnowEngine::buildHalfbandKernel() noexcept
 {
-    // Kaiser-windowed half-band. The historical sixty-three-tap
-    // Blackman-Harris boundary had a deep far stopband but spent too many taps
-    // reaching it: its main lobe put the last decimation stage's transition at
-    // roughly 18 to 30 kHz. At a 44.1 kHz host that left the top of the audio
-    // band inside the transition -- 0.85 dB down at 20 kHz, and content
-    // folding onto 19.1 kHz rejected by only 31.7 dB.
-    //
-    // Kaiser trades stopband depth for transition width continuously. At 95
-    // taps the selected common-host design passes the expanded 44.1/48 kHz DCO
-    // audit: the shorter 63-tap boundary leaked the 25.1 kHz sixth pulse
-    // harmonic back onto 19.0 kHz at 44.1 kHz. The longer boundary keeps that
-    // line below the declared -70 dBc numerical-fidelity gate while retaining
-    // the 20 kHz passband contract.
-    //
-    // The Bessel function is written out below rather than taken from the
-    // standard special-function header, which is not available on every
-    // toolchain this project builds with -- the reason the window was
-    // originally avoided.
-    const auto besselI0 = [](double x) noexcept {
-        double sum = 1.0;
-        double term = 1.0;
-        for (int k = 1; k < 64; ++k)
-        {
-            const double ratio = x / (2.0 * static_cast<double>(k));
-            term *= ratio * ratio;
-            sum += term;
-            if (term < 1.0e-18 * sum)
-                break;
-        }
-        return sum;
-    };
-    // The B-2 pitch grid also places that same 24.109 kHz line just inside the
-    // last 44.1 kHz decimator's transition. Beta 7.7 narrows that transition
-    // enough to retain about 1.5 dB of margin over the -70 dBc gate while the
-    // measured far stopband remains approximately 80 dB. Tap count, latency
-    // and hot-loop work are unchanged.
-    constexpr double kaiserBeta = 7.7;
-    const double besselDenominator = besselI0(kaiserBeta);
-
-    constexpr int centre = (halfbandTaps - 1) / 2;
-    for (int n = 0; n < halfbandTaps; ++n)
-    {
-        const float offset = static_cast<float>(n - centre);
-        float ideal;
-        if (std::abs(offset) < 1.0e-6f)
-        {
-            ideal = 0.5f;
-        }
-        else if (((n - centre) & 1) == 0)
-        {
-            // Every other non-centre half-band tap is analytically zero.
-            // Spelling that out avoids platform-dependent sin(k*pi) crumbs
-            // and lets downsamplePair skip those multiplies exactly.
-            ideal = 0.0f;
-        }
-        else
-        {
-            const float x = pi * offset * 0.5f;
-            ideal = 0.5f * std::sin(x) / x;
-        }
-
-        const double t = 2.0 * static_cast<double>(n)
-                             / static_cast<double>(halfbandTaps - 1) - 1.0;
-        const double window =
-            besselI0(kaiserBeta * std::sqrt(std::max(0.0, 1.0 - t * t)))
-            / besselDenominator;
-        halfbandKernel_[static_cast<std::size_t>(n)] =
-            ideal * static_cast<float>(window);
-    }
-
-    // The ideal and window equations are symmetric, but C++ does not require
-    // independent libm evaluations at +/-x to round identically. The paired
-    // hot loop needs bit-equal coefficients, so make that design invariant
-    // explicit before normalisation instead of merely observing it locally.
-    for (int tap = 0; tap < centre; ++tap)
-        halfbandKernel_[static_cast<std::size_t>(halfbandTaps - 1 - tap)] =
-            halfbandKernel_[static_cast<std::size_t>(tap)];
-
-    double sum = 0.0;
-    for (const float tap : halfbandKernel_)
-        sum += static_cast<double>(tap);
-
-    // Normalise to exactly unity gain at DC so decimation cannot shift level.
-    if (sum > 1.0e-9)
-    {
-        for (auto& tap : halfbandKernel_)
-            tap = static_cast<float>(static_cast<double>(tap) / sum);
-
-        double normalisedSum = 0.0;
-        for (const float tap : halfbandKernel_)
-            normalisedSum += static_cast<double>(tap);
-        halfbandKernel_[static_cast<std::size_t>(centre)] +=
-            static_cast<float>(1.0 - normalisedSum);
-    }
-
-    // Compact the taps the decimator will actually accumulate. Normalisation
-    // above divides every entry by one positive scalar and then corrects the
-    // centre, so the analytic zeros are still exactly zero here and this
-    // reproduces the same set the old per-tap branch selected, in the same
-    // order.
-    halfbandActiveTapCount_ = 0;
-    for (int tap = 0; tap < halfbandTaps; ++tap)
-    {
-        const float coefficient = halfbandKernel_[static_cast<std::size_t>(tap)];
-        if (coefficient == 0.0f)
-            continue;
-        auto& active = halfbandActiveTaps_[
-            static_cast<std::size_t>(halfbandActiveTapCount_++)];
-        active.coefficient = coefficient;
-        active.tap = tap;
-    }
+    halfbandKernel_ = buildYouKnowHalfbandKernel();
+    firstDecimator_.load(halfbandKernel_);
+    secondDecimator_.load(halfbandKernel_);
 }
 
 void YouKnowEngine::buildVoiceCards() noexcept
@@ -13947,53 +13944,15 @@ void YouKnowEngine::downsamplePair(HalfbandDecimator& decimator,
 {
 #if defined(YOUKNOW_WORK_AUDIT)
     YOUKNOW_COUNT_DOMAIN_WORK(decimatorCalls, 1);
+    YOUKNOW_COUNT_DOMAIN_WORK(decimatorNonzeroTapVisits, 49);
+    YOUKNOW_COUNT_DOMAIN_WORK(decimatorStereoMacs, 50);
 #endif
-    decimator.left[static_cast<std::size_t>(decimator.writeIndex)] = firstLeft;
-    decimator.right[static_cast<std::size_t>(decimator.writeIndex)] = firstRight;
-    decimator.writeIndex = (decimator.writeIndex + 1) & (halfbandRingSize - 1);
-    decimator.left[static_cast<std::size_t>(decimator.writeIndex)] = secondLeft;
-    decimator.right[static_cast<std::size_t>(decimator.writeIndex)] = secondRight;
-    decimator.writeIndex = (decimator.writeIndex + 1) & (halfbandRingSize - 1);
-
-    float sumLeft = 0.0f;
-    float sumRight = 0.0f;
-    // The real half-band kernel is exactly symmetric after float
-    // normalisation. Pairing its mirrored samples halves the multiplications
-    // while preserving the same 95-tap response and group delay.
-    const int newest = (decimator.writeIndex - 1) & (halfbandRingSize - 1);
-    const int pairs = halfbandActiveTapCount_ / 2;
-    for (int pair = 0; pair < pairs; ++pair)
-    {
-#if defined(YOUKNOW_WORK_AUDIT)
-        YOUKNOW_COUNT_DOMAIN_WORK(decimatorNonzeroTapVisits, 2);
-        YOUKNOW_COUNT_DOMAIN_WORK(decimatorStereoMacs, 2);
-#endif
-        const auto& first = halfbandActiveTaps_[static_cast<std::size_t>(pair)];
-        const auto& second = halfbandActiveTaps_[static_cast<std::size_t>(
-            halfbandActiveTapCount_ - 1 - pair)];
-        const int firstIndex = (newest - first.tap) & (halfbandRingSize - 1);
-        const int secondIndex = (newest - second.tap) & (halfbandRingSize - 1);
-        sumLeft += first.coefficient
-            * (decimator.left[static_cast<std::size_t>(firstIndex)]
-               + decimator.left[static_cast<std::size_t>(secondIndex)]);
-        sumRight += first.coefficient
-            * (decimator.right[static_cast<std::size_t>(firstIndex)]
-               + decimator.right[static_cast<std::size_t>(secondIndex)]);
-    }
-
-    const auto& centre = halfbandActiveTaps_[static_cast<std::size_t>(pairs)];
-    const int centreIndex = (newest - centre.tap) & (halfbandRingSize - 1);
-    sumLeft += centre.coefficient
-        * decimator.left[static_cast<std::size_t>(centreIndex)];
-    sumRight += centre.coefficient
-        * decimator.right[static_cast<std::size_t>(centreIndex)];
-#if defined(YOUKNOW_WORK_AUDIT)
-    YOUKNOW_COUNT_DOMAIN_WORK(decimatorNonzeroTapVisits, 1);
-    YOUKNOW_COUNT_DOMAIN_WORK(decimatorStereoMacs, 2);
-#endif
-
-    outputLeft = sumLeft;
-    outputRight = sumRight;
+    const float first[2] { firstLeft, firstRight };
+    const float second[2] { secondLeft, secondRight };
+    float out[2] {};
+    decimator.impl.Decimate(first, second, out);
+    outputLeft = out[0];
+    outputRight = out[1];
 }
 
 // ---------------------------------------------------------------------------

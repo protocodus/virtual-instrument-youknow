@@ -2,10 +2,11 @@
 
 #include "YouKnowOutputJack.h"
 
-#include <algorithm>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <array>
-#include <cmath>
-#include <complex>
 #include <limits>
 #include "YouKnowCompatibility.h"
 #include "YouKnowFinite.h"
@@ -74,7 +75,7 @@ public:
         sampleRate_ = sampleRate;
         loadOhms_ = loadOhms;
         amplifierPole_ = OutputJackLowPass::coefficients(amplifierCornerHz,sampleRate_);
-        intrinsicNoiseRateScale_ = std::sqrt(intrinsicInputNoisePsd*0.5*sampleRate_)*amplifierGain;
+        intrinsicNoiseRateScale_ = protocodus::dsp::math::Sqrt(intrinsicInputNoisePsd*0.5*sampleRate_)*amplifierGain;
         rebuild();
         return true;
     }
@@ -87,7 +88,7 @@ public:
     [[nodiscard]] bool setVolume(double position) noexcept
     {
         if (!finiteValue(position)) return false;
-        position = std::clamp(position, 0.0, 1.0);
+        position = protocodus::dsp::math::Clamp(position, 0.0, 1.0);
         if (position != volume_) { volume_ = position; rebuild(); }
         return true;
     }
@@ -176,8 +177,8 @@ public:
                                                    channels_[1].amplifierOutput);
             const Double2 stepDelta = target - ampOutPrev;
             const Double2 clampedStep = double2Pack(
-                std::clamp(double2Low(stepDelta), -maximumStep, maximumStep),
-                std::clamp(double2High(stepDelta), -maximumStep, maximumStep));
+                protocodus::dsp::math::Clamp(double2Low(stepDelta), -maximumStep, maximumStep),
+                protocodus::dsp::math::Clamp(double2High(stepDelta), -maximumStep, maximumStep));
             ampOutNext = ampOutPrev + clampedStep;
             mixed = double2MulAdd(
                 ampOutNext, double2Pack(oun0, oun1), double2Splat(outputNoiseScale_)) * outDiv;
@@ -212,9 +213,9 @@ public:
     [[nodiscard]] const Coefficients& coefficients() const noexcept { return coefficients_; }
     [[nodiscard]] double loadOhms() const noexcept { return loadOhms_; }
     [[nodiscard]] double volume() const noexcept { return volume_; }
-    [[nodiscard]] std::complex<double> analogResponse(double frequencyHz) const noexcept
+    [[nodiscard]] protocodus::dsp::math::Complex analogResponse(double frequencyHz) const noexcept
     {
-        const std::complex<double> s {0, twoPi * frequencyHz};
+        const protocodus::dsp::math::Complex s {0, twoPi * frequencyHz};
         const auto response = coefficients_.passbandGain * s / (s + twoPi * coefficients_.inputPoleHz)
              * s / (s + twoPi * coefficients_.headphonePoleHz);
         return amplifierDynamics_ ? response/(1.0+s/(twoPi*amplifierCornerHz)) : response;
@@ -225,7 +226,7 @@ public:
         const double p = twoPi * coefficients_.inputPoleHz;
         const double q = twoPi * coefficients_.headphonePoleHz;
         const double z = p * coefficients_.noiseLowGain;
-        const double legacy = temperatureKelvin * std::pow(coefficients_.noiseDensityPerRootKelvin,2)
+        const double legacy = temperatureKelvin * coefficients_.noiseDensityPerRootKelvin * coefficients_.noiseDensityPerRootKelvin
                             * (w*w + z*z)/(w*w + p*p);
         const double device = intrinsicNoise_ && temperatureKelvin>0
             ? intrinsicInputNoisePsd*amplifierGain*amplifierGain*outputDivider_*outputDivider_ : 0;
@@ -238,7 +239,7 @@ public:
     }
     // Looking back into the PHONES jack with the ideal IC7 source grounded.
     // This excludes the declared headphone itself and never shorts L to R.
-    [[nodiscard]] static std::complex<double> analogOutputImpedance(double frequencyHz) noexcept
+    [[nodiscard]] static protocodus::dsp::math::Complex analogOutputImpedance(double frequencyHz) noexcept
     {
         return {220.0, frequencyHz > 0 ? -1.0/(twoPi*frequencyHz*47e-6)
                                       : -std::numeric_limits<double>::infinity()};
@@ -287,8 +288,8 @@ private:
             lower/(upper+lower)*(100000.0/101000.0)*amplifierGain*outputDivider,
             inlineSqrt(noiseDc/noiseHf),
             inlineSqrt(4*1.380649e-23*noiseHf)*outputDivider};
-        inputG_ = std::tan(numbers::pi*inputPole/sampleRate_);
-        headphoneG_ = std::tan(numbers::pi*headphonePole/sampleRate_);
+        inputG_ = protocodus::dsp::math::Tan(numbers::pi*inputPole/sampleRate_);
+        headphoneG_ = protocodus::dsp::math::Tan(numbers::pi*headphonePole/sampleRate_);
         amplifierNoiseLowGain_ = inlineSqrt((noiseDc-220)/(noiseHf-220));
         noiseScale_ = coefficients_.noiseDensityPerRootKelvin
                     * inlineSqrt(0.5*sampleRate_*temperature_)*noiseAmount_;
@@ -299,7 +300,7 @@ private:
         const double scale = inlineSqrt(0.5*sampleRate_*temperature_)*noiseAmount_;
         outputNoiseScale_ = inlineSqrt(4*1.380649e-23*220)*scale;
         const double total = coefficients_.noiseDensityPerRootKelvin/outputDivider_;
-        amplifierNoiseScale_ = inlineSqrt(std::max(0.0,total*total-4*1.380649e-23*220))*scale;
+        amplifierNoiseScale_ = inlineSqrt(protocodus::dsp::math::Max(0.0,total*total-4*1.380649e-23*220))*scale;
         // Device density stays at its measured25C coordinate, unlike Johnson
         // noise. Zero-K suppression is only an exact-silence diagnostic policy.
         intrinsicNoiseScale_ = temperature_>0
@@ -338,7 +339,7 @@ private:
             // C26/220ohm/load attenuation. This bounds sampled secant slopes,
             // not unresolved intra-frame slewing/THD or an oversampled diode
             // law. No rail clipping is invented from absolute maxima.
-            state.amplifierOutput += std::clamp(target-state.amplifierOutput,-maximumStep,maximumStep);
+            state.amplifierOutput += protocodus::dsp::math::Clamp(target-state.amplifierOutput,-maximumStep,maximumStep);
             mixed = (state.amplifierOutput+outputUnitNoise*outputNoiseScale_)*outputDivider_;
         }
         else

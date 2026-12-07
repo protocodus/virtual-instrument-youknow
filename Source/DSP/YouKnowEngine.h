@@ -31,6 +31,8 @@
 #include "YouKnowDcoReset.h"
 #include "YouKnowOriginalPerformance.h"
 
+#include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
+
 #include <array>
 #include "YouKnowCompatibility.h"
 #include <cmath>
@@ -2437,7 +2439,6 @@ private:
 
     static constexpr double minimumHqProcessingRate = 176400.0;
     static constexpr int halfbandTaps = 95;
-    static constexpr int halfbandRingSize = 128;
     static constexpr int latencyPadRingSize = 128;
 
     // --- Modelled hardware constants ---------------------------------------
@@ -3394,12 +3395,19 @@ private:
                       float highGain) noexcept;
     };
 
+    // The half-band kernel is analytically zero at every even non-centre tap,
+    // so 46 of its 95 entries contribute nothing. KaiserHalfband2xN<24, float, 2>
+    // stores only the 24 symmetric odd-offset pairs + centre in a mirrored ring
+    // and accumulates mirrored sample pairs without per-tap branches or wrap masks.
     struct HalfbandDecimator
     {
-        std::array<float, halfbandRingSize> left {};
-        std::array<float, halfbandRingSize> right {};
-        int writeIndex { 0 };
+        using Impl = protocodus::dsp::oversampling::KaiserHalfband2xN<24, float, 2>;
+        static_assert(Impl::kTaps == halfbandTaps, "halfband tap count mismatch");
 
+        Impl impl {};
+
+        HalfbandDecimator() noexcept;
+        void load(const std::array<float, halfbandTaps>& kernel) noexcept;
         void reset() noexcept;
     };
 
@@ -4460,24 +4468,6 @@ private:
     HalfbandDecimator firstDecimator_ {};
     HalfbandDecimator secondDecimator_ {};
     std::array<float, halfbandTaps> halfbandKernel_ {};
-    // The half-band kernel is analytically zero at every even non-centre tap,
-    // so 46 of its 95 entries contribute nothing. `downsamplePair` used to walk
-    // all 95 and skip those with a per-tap branch, paying 95 loads and 95
-    // compares to perform 49 stereo multiply-accumulates. The active taps are
-    // compacted here once, at the same point the kernel is built, so the hot
-    // loop visits only the 49 that matter.
-    //
-    // The retained coefficients are exactly symmetric after float
-    // normalisation. downsamplePair therefore accumulates mirrored samples as
-    // pairs: the transfer and group delay are unchanged, while float addition
-    // is associated differently from the original ascending-tap loop.
-    struct HalfbandActiveTap
-    {
-        float coefficient { 0.0f };
-        int tap { 0 };   // ordinal in the full kernel, for the ring offset
-    };
-    std::array<HalfbandActiveTap, halfbandTaps> halfbandActiveTaps_ {};
-    int halfbandActiveTapCount_ { 0 };
     std::array<float, latencyPadRingSize> latencyPadLeft_ {};
     std::array<float, latencyPadRingSize> latencyPadRight_ {};
     int latencyPadWriteIndex_ { 0 };
