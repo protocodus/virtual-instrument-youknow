@@ -4,11 +4,12 @@
 
 #include "ProtocodusDSP/Circuits/StateSpaceCircuit.h"
 #include "ProtocodusDSP/Filters/DelayLine.h"
+#include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Oscillators/Blep.h"
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include <type_traits>
 
@@ -93,7 +94,7 @@ double bbdTransferBase(double normalised) noexcept
     return 1.0
          + static_cast<double>(bbdSaturationCurvature)
                * normalised * normalised
-         + std::pow(normalised,
+         + protocodus::dsp::math::Pow(normalised,
                     static_cast<double>(bbdSaturationExponent));
 }
 #endif
@@ -130,7 +131,7 @@ const std::array<BbdTransferHermiteNode,
             / static_cast<double>(bbdTransferHermiteIntervals);
         const double squared = normalised * normalised;
         const double base = bbdTransferBase(normalised);
-        const double denominator = std::pow(base, 1.0 / exponent);
+        const double denominator = protocodus::dsp::math::Pow(base, 1.0 / exponent);
         result[index].value = normalised / denominator;
         result[index].slope =
             (1.0 + static_cast<double>(bbdSaturationCurvature)
@@ -161,8 +162,8 @@ const std::array<BbdTransferHermiteNode,
             / static_cast<double>(bbdTransferHermiteIntervals);
         const double squared = normalised * normalised;
         const double base = 1.0 + curvature * squared
-            + std::pow(normalised, exponent);
-        const double denominator = std::pow(base, 1.0 / exponent);
+            + protocodus::dsp::math::Pow(normalised, exponent);
+        const double denominator = protocodus::dsp::math::Pow(base, 1.0 / exponent);
         result[index].value = normalised / denominator;
         result[index].slope = (1.0 + curvature * (1.0 - 2.0 / exponent) * squared)
             / (base * denominator);
@@ -326,10 +327,10 @@ bool matrixSolve(FixedMatrix<Size> left, FixedMatrix<Size> right,
     for (std::size_t pivot = 0; pivot < Size; ++pivot)
     {
         std::size_t best = pivot;
-        double bestMagnitude = std::abs(left[pivot][pivot]);
+        double bestMagnitude = protocodus::dsp::math::Abs(left[pivot][pivot]);
         for (std::size_t row = pivot + 1; row < Size; ++row)
         {
-            const double magnitude = std::abs(left[row][pivot]);
+            const double magnitude = protocodus::dsp::math::Abs(left[row][pivot]);
             if (magnitude > bestMagnitude)
             {
                 best = row;
@@ -511,10 +512,10 @@ FiniteSupportCircuit finiteSupportCircuit(
             // this does not assert a different physical transistor capacitance.
             const double corner = index < 2
                 ? 1.0 / (2.0 * pi * 22000.0
-                         * std::sqrt(820e-12 * (680e-12 + followerCmuFarads)))
+                         * protocodus::dsp::math::Sqrt(820e-12 * (680e-12 + followerCmuFarads)))
                 : index < 4
                     ? 1.0 / (2.0 * pi * 22000.0
-                             * std::sqrt(1.8e-9 * (270e-12 + followerCmuFarads)))
+                             * protocodus::dsp::math::Sqrt(1.8e-9 * (270e-12 + followerCmuFarads)))
                     : index == 4
                         ? 1.0 / (2.0 * pi * (100000.0 + followerBiasSourceOhms)
                                  * 100e-9)
@@ -522,7 +523,7 @@ FiniteSupportCircuit finiteSupportCircuit(
             // Match the legacy below-Nyquist anchor clamp, including 8 kHz.
             const double angle = pi * std::min(corner, 0.45 * inputWarpRate)
                                / inputWarpRate;
-            farads *= angle / std::tan(angle);
+            farads *= angle / protocodus::dsp::math::Tan(angle);
         }
         capacitance[index] = farads;
     };
@@ -1194,7 +1195,7 @@ bool followerResidualCurrent(
         }
         else
         {
-            exponentialMinusOne = std::expm1(y);
+            exponentialMinusOne = protocodus::dsp::math::Expm1(y);
             remainder = exponentialMinusOne - y;
         }
         const double scale = collectorScale[port];
@@ -1563,8 +1564,8 @@ std::array<double, 2> powMinusHalfHissExponentPair(
                  expTable[expIdxB] * powCenters[manIdxB] * pB };
 #endif
     }
-    return { std::pow(clockA, -0.5 * Chorus::hissClockExponent),
-             std::pow(clockB, -0.5 * Chorus::hissClockExponent) };
+    return { protocodus::dsp::math::Pow(clockA, -0.5 * Chorus::hissClockExponent),
+             protocodus::dsp::math::Pow(clockB, -0.5 * Chorus::hissClockExponent) };
 }
 
 } // namespace
@@ -1744,21 +1745,21 @@ float Chorus::bbdTransfer(float input) noexcept
     // audio. The double-power fallback beyond four rails lets even an extreme
     // finite float approach the rail instead of overflowing an intermediate
     // power and folding back to zero.
-    const double normalised = std::abs(static_cast<double>(input))
+    const double normalised = protocodus::dsp::math::Abs(static_cast<double>(input))
                             / static_cast<double>(bbdSaturationLevel);
     if (normalised < bbdTransferHermiteLimit)
-        return std::copysign(static_cast<float>(
+        return protocodus::dsp::math::Copysign(static_cast<float>(
             static_cast<double>(bbdSaturationLevel)
                 * interpolatedBbdTransfer(normalised)), input);
     const double inverse = 1.0 / normalised;
     const double exponent = static_cast<double>(bbdSaturationExponent);
-    const double correction = std::pow(
+    const double correction = protocodus::dsp::math::Pow(
         1.0
             + static_cast<double>(bbdSaturationCurvature)
-                  * std::pow(inverse, exponent - 2.0)
-            + std::pow(inverse, exponent),
+                  * protocodus::dsp::math::Pow(inverse, exponent - 2.0)
+            + protocodus::dsp::math::Pow(inverse, exponent),
         1.0 / exponent);
-    return std::copysign(static_cast<float>(
+    return protocodus::dsp::math::Copysign(static_cast<float>(
         static_cast<double>(bbdSaturationLevel) / correction), input);
 }
 
@@ -1766,19 +1767,19 @@ float Chorus::bbdServicedBiasTransfer(float input) noexcept
 {
     if (!finiteValue(input))
         return 0.0f;
-    const double normalised = std::abs(static_cast<double>(input))
+    const double normalised = protocodus::dsp::math::Abs(static_cast<double>(input))
                             / static_cast<double>(bbdSaturationLevel);
     if (normalised < bbdTransferHermiteLimit)
-        return std::copysign(static_cast<float>(
+        return protocodus::dsp::math::Copysign(static_cast<float>(
             static_cast<double>(bbdSaturationLevel)
                 * interpolatedBbdTransfer(normalised, bbdServicedBiasHermiteTable)), input);
     const double inverse = 1.0 / normalised;
     const double exponent = static_cast<double>(bbdSaturationExponent);
-    const double correction = std::pow(
+    const double correction = protocodus::dsp::math::Pow(
         1.0 + static_cast<double>(bbdServicedBiasCurvature)
-                  * std::pow(inverse, exponent - 2.0)
-            + std::pow(inverse, exponent), 1.0 / exponent);
-    return std::copysign(static_cast<float>(
+                  * protocodus::dsp::math::Pow(inverse, exponent - 2.0)
+            + protocodus::dsp::math::Pow(inverse, exponent), 1.0 / exponent);
+    return protocodus::dsp::math::Copysign(static_cast<float>(
         static_cast<double>(bbdSaturationLevel) / correction), input);
 }
 
@@ -1845,7 +1846,9 @@ float Chorus::onePoleG(float cutoffHz, float sampleRate) noexcept
     // necessarily Nyquist-limited; the exact output transition owns the
     // higher tap/reconstruction poles at every rate.
     const float limited = std::clamp(cutoffHz, 0.1f, sampleRate * 0.45f);
-    const float g = std::tan(3.14159265358979324f * limited / sampleRate);
+    const float g = static_cast<float>(
+        protocodus::dsp::math::Tan(3.14159265358979324 * static_cast<double>(limited)
+                                   / static_cast<double>(sampleRate)));
     return g / (1.0f + g);
 }
 
@@ -1879,17 +1882,18 @@ float Chorus::sallenKeyQ(float feedbackFarads, float shuntFarads) noexcept
 {
     if (shuntFarads <= 0.0f)
         return 0.5f;
-    return 0.5f * std::sqrt(feedbackFarads / shuntFarads);
+    return 0.5f * protocodus::dsp::math::Sqrt(feedbackFarads / shuntFarads);
 }
 
 Chorus::BiquadCoefficients Chorus::sallenKeyCoefficients(float cutoffHz, float q,
                                                          float sampleRate) noexcept
 {
     const float limited = std::clamp(cutoffHz, 20.0f, sampleRate * 0.45f);
-    BiquadCoefficients coefficients;
-    coefficients.g = std::tan(3.14159265358979324f * limited / sampleRate);
-    coefficients.k = 1.0f / std::max(q, 0.05f);
-    return coefficients;
+    const float g = static_cast<float>(
+        protocodus::dsp::math::Tan(3.14159265358979324 * static_cast<double>(limited)
+                                   / static_cast<double>(sampleRate)));
+    const float k = 1.0f / std::max(q, 0.05f);
+    return BiquadCoefficients::FromPrewarped(g, k);
 }
 
 // Zavalishin's topology-preserving state-variable form, lowpass output. The
@@ -1899,17 +1903,8 @@ Chorus::BiquadCoefficients Chorus::sallenKeyCoefficients(float cutoffHz, float q
 float Chorus::biquadStep(BiquadState& state, float input,
                          const BiquadCoefficients& coefficients) noexcept
 {
-    const float g = coefficients.g;
-    const float k = coefficients.k;
-    // `k` is the form's own damping term, which is already 1/Q -- doubling it
-    // here would halve every section's Q and darken the whole chain.
-    const float highPass = (input - (k + g) * state.s1 - state.s2)
-                         / (1.0f + g * (g + k));
-    const float bandPass = g * highPass + state.s1;
-    state.s1 = g * highPass + bandPass;
-    const float lowPass = g * bandPass + state.s2;
-    state.s2 = g * bandPass + lowPass;
-    return lowPass;
+    return coefficients.Process(
+        input, state.s1, state.s2, [](float sample) noexcept { return sample; }).low;
 }
 
 Chorus::SupportChain Chorus::supportChainFor(
@@ -2155,7 +2150,7 @@ float Chorus::advanceInputSupport(float input, bool prepareCapture) noexcept
     // corrupt sample instead of turning it into a long full-scale BBD burst.
     constexpr float maximumSupportInput = 64.0f;
     const float supportInput = finiteValue(input)
-            && std::abs(input) <= maximumSupportInput
+            && protocodus::dsp::math::Abs(input) <= maximumSupportInput
         ? input : 0.0f;
     auto& capture = inputSupport_.captureInterval;
     capture.enabled = false;
@@ -2233,7 +2228,7 @@ float Chorus::advanceInputSupport(float input, bool prepareCapture) noexcept
                 static_cast<double>(std::numeric_limits<float>::max()) / 16.0;
             bool finite = true;
             for (double value : coordinates)
-                finite = finite && std::abs(value) <= maximum;
+                finite = finite && protocodus::dsp::math::Abs(value) <= maximum;
             capture.initialOutput = coordinates[5];
             capture.finalOutput = inputSupport_.exactState[5];
             double endpoint = 0.0;
@@ -2249,15 +2244,15 @@ float Chorus::advanceInputSupport(float input, bool prepareCapture) noexcept
                            * coordinates[coordinate];
                 capture.outputByPower[power] = value;
                 endpoint += value;
-                finite = finite && std::abs(value) <= maximum;
+                finite = finite && protocodus::dsp::math::Abs(value) <= maximum;
             }
             // Pure numerical correction: preserves start derivatives through
             // 10, cancels the leading omitted term, and reaches the accepted
             // endpoint exactly (including its constant-input DC identity).
             capture.outputByPower.back() = capture.finalOutput - endpoint;
             capture.enabled = finite
-                && std::abs(capture.outputByPower.back()) <= maximum
-                && std::abs(capture.finalOutput) <= maximum;
+                && protocodus::dsp::math::Abs(capture.outputByPower.back()) <= maximum
+                && protocodus::dsp::math::Abs(capture.finalOutput) <= maximum;
         }
         inputSupport_.exactPrevious3 = inputSupport_.exactPrevious2;
         inputSupport_.exactPrevious2 = inputSupport_.exactPrevious;
@@ -2295,15 +2290,15 @@ namespace
 // Larger diagnostic arguments retain the general library implementations.
 double clockLogRatio(double x) noexcept
 {
-    if (std::abs(x) >= .01)
-        return std::log1p(x) / x;
+    if (protocodus::dsp::math::Abs(x) >= .01)
+        return protocodus::dsp::math::Log1p(x) / x;
     return 1.0 + x * (-.5 + x * (1.0/3.0 + x * (-.25
         + x * (.2 + x * (-1.0/6.0 + x * (1.0/7.0 - x/8.0))))));
 }
 double clockExponentialRatio(double x) noexcept
 {
-    if (std::abs(x) >= .01)
-        return std::expm1(x) / x;
+    if (protocodus::dsp::math::Abs(x) >= .01)
+        return protocodus::dsp::math::Expm1(x) / x;
     return 1.0 + x * (.5 + x * (1.0/6.0 + x * (1.0/24.0
         + x * (1.0/120.0 + x * (1.0/720.0 + x/5040.0)))));
 }
@@ -2635,7 +2630,7 @@ float Chorus::Line::processClockedCore(float limitedInput, double clockHz,
     // Stopped clocks retain the fractional position and consume no events.
     clockPhase = endPhase;
     if (clockPhase >= 1.0)
-        clockPhase -= std::floor(clockPhase);
+        clockPhase -= protocodus::dsp::math::Floor(clockPhase);
     previousInput3 = previousInput2;
     previousInput2 = previousInput;
     previousInput = limitedInput;
@@ -2752,7 +2747,7 @@ bool Chorus::configureBbdInsertionGainProfile(ChorusBbdInsertionGainProfile prof
     // Compute outside processing; neither this approximate sibling prior nor
     // the floating-point factor identifies an installed Juno-106 chip gain.
     const float gain = profile == ChorusBbdInsertionGainProfile::UnityReference
-        ? 1.0f : static_cast<float>(std::pow(10.0, 2.3 / 20.0));
+        ? 1.0f : static_cast<float>(protocodus::dsp::math::Pow(10.0, 2.3 / 20.0));
     lineA_.insertionGainProfile = lineB_.insertionGainProfile = profile;
     lineA_.signalInsertionGain = lineB_.signalInsertionGain = gain;
     return true;
@@ -2814,8 +2809,9 @@ NoiseMomentTable makeNoiseMoments(ChorusSupportProfile profile) noexcept
         }
         Complex output=direct;for(int i=0;i<6;++i)output+=readout[i]*matrix[i][6];
         const double f2=f*f;
-        const double ra=12194.0*12194.0*f2*f2/((f2+20.6*20.6)*std::sqrt((f2+107.7*107.7)*(f2+737.9*737.9))*(f2+12194.0*12194.0));
-        weightedPower[k]=protocodus::dsp::math::Norm(output)*std::pow(ra/.79434639,2);
+        const double ra=12194.0*12194.0*f2*f2/((f2+20.6*20.6)*protocodus::dsp::math::Sqrt((f2+107.7*107.7)*(f2+737.9*737.9))*(f2+12194.0*12194.0));
+        const double raNorm=ra/.79434639;
+        weightedPower[k]=protocodus::dsp::math::Norm(output)*(raNorm*raNorm);
     }
     NoiseMomentTable result{};
     for(std::size_t i=0;i<result.size();++i)
@@ -2823,7 +2819,7 @@ NoiseMomentTable makeNoiseMoments(ChorusSupportProfile profile) noexcept
         const double clock=10000.0+190000.0*i/Chorus::noiseMomentIntervals;
         double power=0,moment=0;
         for(int k=0;k<quadrature;++k)
-        {const double x=pi*frequency[k]/clock;const double w=weightedPower[k]*std::pow(std::sin(x)/x,2);power+=w;moment+=w*std::cos(2*x);}
+        {const double x=pi*frequency[k]/clock;const double sinc=protocodus::dsp::math::Sin(x)/x;const double w=weightedPower[k]*(sinc*sinc);power+=w;moment+=w*protocodus::dsp::math::Cos(2*x);}
         result[i]=moment/power;
     }
     return result;
@@ -2869,7 +2865,7 @@ void Chorus::prepare(double sampleRate, bool preserveState) noexcept
     noiseCosineMoments_ = &noiseMomentsFor(supportProfile_);
     sampleRate_ = static_cast<float>(std::clamp(sampleRate, 8000.0, 768000.0));
     inverseSampleRate_ = 1.0f / sampleRate_;
-    wetMuteGlide_ = 1.0f - std::exp(-inverseSampleRate_ / wetMuteTimeConstantSeconds);
+    wetMuteGlide_ = 1.0f - protocodus::dsp::math::Exp(-inverseSampleRate_ / wetMuteTimeConstantSeconds);
     const auto cached = supportRatesPrepared_
         ? std::find(preparedSupportRates_.begin(), preparedSupportRates_.end(),
                     sampleRate_)
@@ -2983,8 +2979,8 @@ Chorus::SummerLegScale Chorus::summerLegScale(float calibration,
         const double wetLeft = left / drawnResistance(39000.0, 72u, calibration) * 0.39;
         const double dryRight = right / drawnResistance(47000.0, 73u, calibration) * 0.47;
         const double wetRight = right / drawnResistance(39000.0, 74u, calibration) * 0.39;
-        const double dryMean = std::sqrt(dryLeft * dryRight);
-        const double wetMean = std::sqrt(wetLeft * wetRight);
+        const double dryMean = protocodus::dsp::math::Sqrt(dryLeft * dryRight);
+        const double wetMean = protocodus::dsp::math::Sqrt(wetLeft * wetRight);
         scale.dryLeft = static_cast<float>(dryLeft / dryMean);
         scale.wetLeft = static_cast<float>(wetLeft / wetMean);
         scale.dryRight = static_cast<float>(dryRight / dryMean);
@@ -3010,15 +3006,15 @@ Chorus::LineTimingScale Chorus::lineTimingScale(float calibration,
             drawnResistance(clockSourceTopOhms, 136u, calibration),
             drawnResistance(clockSourceEmitterOhms, 137u, calibration),
             drawnResistance(clockSourceGroundOhms, 138u, calibration));
-        scale.delayA = std::sqrt(a / b);
-        scale.delayB = std::sqrt(b / a);
+        scale.delayA = protocodus::dsp::math::Sqrt(a / b);
+        scale.delayB = protocodus::dsp::math::Sqrt(b / a);
     }
     if (inverter)
     {
         const double gain = drawnResistance(inverterOhms, 9u, calibration)
                           / drawnResistance(inverterOhms, 10u, calibration);
-        scale.sweepA = 1.0 / std::sqrt(gain);
-        scale.sweepB = std::sqrt(gain);
+        scale.sweepA = 1.0 / protocodus::dsp::math::Sqrt(gain);
+        scale.sweepB = protocodus::dsp::math::Sqrt(gain);
     }
     return scale;
 }
@@ -3031,10 +3027,10 @@ double Chorus::hissClockReference() noexcept
     const double c = centreDelay_;
     const double s = sweep_;
     const double moment = s > 1.0e-9 * c
-        ? (std::pow(c + s, m + 2.0) - std::pow(c - s, m + 2.0)) / ((m + 2.0) * 2.0 * s)
-        : std::pow(c, m + 1.0);
-    hissReference_ = std::sqrt(std::pow(c, m + 1.0) / moment)
-                   * std::pow(static_cast<double>(cellPairs) / c, 0.5 * m);
+        ? (protocodus::dsp::math::Pow(c + s, m + 2.0) - protocodus::dsp::math::Pow(c - s, m + 2.0)) / ((m + 2.0) * 2.0 * s)
+        : protocodus::dsp::math::Pow(c, m + 1.0);
+    hissReference_ = protocodus::dsp::math::Sqrt(protocodus::dsp::math::Pow(c, m + 1.0) / moment)
+                   * protocodus::dsp::math::Pow(static_cast<double>(cellPairs) / c, 0.5 * m);
     hissReferenceCentre_ = centreDelay_;
     hissReferenceSweep_ = sweep_;
     return hissReference_;
@@ -3072,7 +3068,7 @@ bool Chorus::processBypassedWhenSettled(float input, float& left,
     // through the full path with mode Off.
     lfoPhase_ += static_cast<double>(rateHz_) / static_cast<double>(sampleRate_);
     if (lfoPhase_ >= 1.0f)
-        lfoPhase_ -= std::floor(lfoPhase_);
+        lfoPhase_ -= protocodus::dsp::math::Floor(lfoPhase_);
 
     wetPathFlushPending_ = true;
     updateSummerLegs(calibration, enableSummerLegSpread);
@@ -3463,7 +3459,7 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
     // threshold that mode applies, so the JUCE-free tools and tests settle
     // the same way the plug-in does. Nothing audible moves: a gain below
     // FLT_MIN is already zero in the mix.
-    if (std::abs(wetGain_) < std::numeric_limits<float>::min())
+    if (protocodus::dsp::math::Abs(wetGain_) < std::numeric_limits<float>::min())
         wetGain_ = 0.0f;
     // The finite drive uses the named same-part incremental JFET channel
     // law, rather than a binary threshold followed by the legacy 5 ms glide.
@@ -3479,7 +3475,7 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
     const double intervalEndPhase = intervalStartPhase + phaseIncrement;
     lfoPhase_ = intervalEndPhase;
     if (lfoPhase_ >= 1.0)
-        lfoPhase_ -= std::floor(lfoPhase_);
+        lfoPhase_ -= protocodus::dsp::math::Floor(lfoPhase_);
 
     // Delay sweep trajectory. The linear-in-delay law below is the circuit's
     // own: on p. 15 each MN3101's oscillator is Tr19 (R123 1.8k / R124 8.2k /
@@ -3614,8 +3610,9 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
         if (sampleRate_ != feedthroughRate_)
         {
             // Wet connected: the mute leaves this only when the wet is off.
-            feedthroughPole_ = std::exp(-2.0 * pi * wetOutputCouplingCornerHz(true)
-                                        / static_cast<double>(sampleRate_));
+            feedthroughPole_ = protocodus::dsp::math::Exp(
+                -2.0 * pi * wetOutputCouplingCornerHz(true)
+                / static_cast<double>(sampleRate_));
             feedthroughRate_ = sampleRate_;
         }
         if (clockA > 0.0 && clockB > 0.0)
@@ -3651,8 +3648,10 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
                 : lineInsertionGainSpreadDb * lineInsertionGainDraw();
             const float halfOffsetDb = 0.5f * offsetDb
                                      * std::clamp(calibration, 0.0f, 2.0f);
-            lineGainA_ = std::pow(10.0f, halfOffsetDb / 20.0f);
-            lineGainB_ = std::pow(10.0f, -halfOffsetDb / 20.0f);
+            lineGainA_ = static_cast<float>(protocodus::dsp::math::DecibelsToGain(
+                static_cast<double>(halfOffsetDb)));
+            lineGainB_ = static_cast<float>(protocodus::dsp::math::DecibelsToGain(
+                static_cast<double>(-halfOffsetDb)));
             lineGainCalibration_ = calibration;
             lineGainMeasured_ = useMeasuredLineBalance;
         }

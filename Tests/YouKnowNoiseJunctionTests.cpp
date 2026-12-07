@@ -17,9 +17,7 @@ struct YouKnowTestAccess
     static float noiseHold(const YouKnowEngine& engine) { return engine.noiseCv_; }
     static auto randomState(const YouKnowEngine& engine)
     {
-        return std::array<std::uint32_t, 3> {
-            engine.noiseState_, std::bit_cast<std::uint32_t>(engine.noiseGaussianSpare_),
-            static_cast<std::uint32_t>(engine.noiseGaussianSpareValid_)};
+        return bitCast<std::uint64_t>(engine.noiseRandom_);
     }
 };
 }
@@ -154,7 +152,7 @@ EngineParameters parameters(bool corrected, float level)
 struct Take
 {
     std::vector<float> left, holds;
-    std::array<std::uint32_t, 3> random {};
+    std::uint64_t random {};
 };
 Take render(bool corrected, float level, int block, bool moves = false, bool circuitShape = true)
 {

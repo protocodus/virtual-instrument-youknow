@@ -81,6 +81,10 @@ struct OutputSummerAntialias
         right.inputs[static_cast<std::size_t>(inputCursor + VoiceVcaAntialias::inputRingSize)] = r;
         left.gains[static_cast<std::size_t>(inputCursor)] = 1.0f;
         right.gains[static_cast<std::size_t>(inputCursor)] = 1.0f;
+        const double* const recentLeftInput =
+            left.inputs.data() + inputCursor + VoiceVcaAntialias::inputRingSize;
+        const double* const recentRightInput =
+            right.inputs.data() + inputCursor + VoiceVcaAntialias::inputRingSize;
         const int gain0 = (inputCursor-lookBack+VoiceVcaAntialias::inputRingSize) & inputMask;
         const int gain1 = (inputCursor-lookBack+1+VoiceVcaAntialias::inputRingSize) & inputMask;
         const double leftGain0 = left.gains[static_cast<std::size_t>(gain0)];
@@ -89,20 +93,43 @@ struct OutputSummerAntialias
         const double rightGain1 = right.gains[static_cast<std::size_t>(gain1)];
 
         std::array<std::array<double, 2>, VoiceVcaAntialias::maximumFactor> drives {};
-        drives[0] = { left.inputs[static_cast<std::size_t>(gain0)],
-                      right.inputs[static_cast<std::size_t>(gain0)] };
-        for (int phase = 1; phase < kernel.factor; ++phase)
-        {
-            auto& drive = drives[static_cast<std::size_t>(phase)];
-            for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; ++tap)
+        drives[0] = { recentLeftInput[-lookBack], recentRightInput[-lookBack] };
+        const auto reconstruct = [&](auto phaseCount) noexcept {
+            constexpr int phases = decltype(phaseCount)::value;
+            std::array<std::array<Double2, 4>, phases> partial {};
+            for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; tap += 4)
             {
-                const int sample = (inputCursor-tap+VoiceVcaAntialias::inputRingSize) & inputMask;
-                const double weight = kernel.interpolation[static_cast<std::size_t>(phase)]
-                                                          [static_cast<std::size_t>(tap)];
-                drive[0] += weight * left.inputs[static_cast<std::size_t>(sample)];
-                drive[1] += weight * right.inputs[static_cast<std::size_t>(sample)];
+                for (int lane = 0; lane < 4; ++lane)
+                {
+                    const Double2 sample = double2Pack(
+                        recentLeftInput[-(tap + lane)],
+                        recentRightInput[-(tap + lane)]);
+                    for (int phase = 0; phase < phases; ++phase)
+                    {
+                        const double weight =
+                            kernel.interpolation[static_cast<std::size_t>(phase + 1)]
+                                                [static_cast<std::size_t>(tap + lane)];
+                        partial[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)] =
+                            double2MulAdd(
+                                partial[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)],
+                                double2Splat(weight), sample);
+                    }
+                }
             }
-        }
+            for (int phase = 0; phase < phases; ++phase)
+            {
+                const auto& laneSum = partial[static_cast<std::size_t>(phase)];
+                const Double2 sum = (laneSum[0] + laneSum[1]) + (laneSum[2] + laneSum[3]);
+                drives[static_cast<std::size_t>(phase + 1)] = {
+                    double2Low(sum), double2High(sum)
+                };
+            }
+        };
+        if (kernel.factor == 4)
+            reconstruct(std::integral_constant<int, 3>{});
+        else
+            reconstruct(std::integral_constant<int, 1>{});
+
         for (int phase = 0; phase < kernel.factor; ++phase)
         {
             const double fraction = static_cast<double>(phase) / kernel.factor;
@@ -124,26 +151,35 @@ struct OutputSummerAntialias
         // phases 1..M-1. Those future slots cannot be in its past window:
         // 48*M+1 <=193 taps, strictly inside the 256-slot output ring.
         const int centre = (kernel.taps - 1) / 2;
-        const int centreSample = (outputCursor-centre+VoiceVcaAntialias::outputRingSize) & outputMask;
+        const double* const recentLeftOutput =
+            left.outputs.data() + outputCursor + VoiceVcaAntialias::outputRingSize;
+        const double* const recentRightOutput =
+            right.outputs.data() + outputCursor + VoiceVcaAntialias::outputRingSize;
         const double centreWeight = kernel.decimation[static_cast<std::size_t>(centre)];
-        std::array<double, 2> sum {
-            centreWeight * left.outputs[static_cast<std::size_t>(centreSample)],
-            centreWeight * right.outputs[static_cast<std::size_t>(centreSample)] };
-        for (int index = 0; index < kernel.pairCount; ++index)
-        {
+        std::array<Double2, 4> partial {};
+        const auto pairTerm = [&](int index) noexcept {
             const auto& pair = kernel.pairs[static_cast<std::size_t>(index)];
-            const int first = (outputCursor-pair.tap+VoiceVcaAntialias::outputRingSize) & outputMask;
-            const int second = (outputCursor-pair.opposite+VoiceVcaAntialias::outputRingSize) & outputMask;
-            const double leftFirst = left.outputs[static_cast<std::size_t>(first)];
-            const double leftSecond = left.outputs[static_cast<std::size_t>(second)];
-            const double rightFirst = right.outputs[static_cast<std::size_t>(first)];
-            const double rightSecond = right.outputs[static_cast<std::size_t>(second)];
-            sum[0] += pair.weight * (leftFirst+leftSecond);
-            sum[1] += pair.weight * (rightFirst+rightSecond);
-        }
+            const Double2 first = double2Pack(
+                recentLeftOutput[-pair.tap], recentRightOutput[-pair.tap]);
+            const Double2 second = double2Pack(
+                recentLeftOutput[-pair.opposite], recentRightOutput[-pair.opposite]);
+            return double2Splat(pair.weight) * (first + second);
+        };
+        int index = 0;
+        for (; index + 4 <= kernel.pairCount; index += 4)
+            for (int lane = 0; lane < 4; ++lane)
+                partial[static_cast<std::size_t>(lane)] =
+                    partial[static_cast<std::size_t>(lane)] + pairTerm(index + lane);
+        for (; index < kernel.pairCount; ++index)
+            partial[0] = partial[0] + pairTerm(index);
+        const Double2 total = double2MulAdd(
+            (partial[0] + partial[1]) + (partial[2] + partial[3]),
+            double2Splat(centreWeight),
+            double2Pack(recentLeftOutput[-centre], recentRightOutput[-centre]));
         left.inputWrite = right.inputWrite = (inputCursor+1) & inputMask;
         left.outputWrite = right.outputWrite = (outputCursor+kernel.factor) & outputMask;
-        return { static_cast<float>(sum[0]), static_cast<float>(sum[1]), delayed };
+        return { static_cast<float>(double2Low(total)),
+                 static_cast<float>(double2High(total)), delayed };
     }
 };
 }

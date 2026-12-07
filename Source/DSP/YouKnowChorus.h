@@ -3,8 +3,11 @@
 #include "YouKnowChorusMuteDrive.h"
 #include "YouKnowChorusBucketNoise.h"
 
+#include "ProtocodusDSP/Filters/TptStateVariable.h"
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <array>
-#include <cmath>
 #include <cstdint>
 
 namespace youknow
@@ -22,8 +25,9 @@ namespace youknow
 [[nodiscard]] inline double algebraicSoftClipDenominator(
     double normalisedMagnitude, double exponent) noexcept
 {
-    return std::pow(1.0 + std::pow(normalisedMagnitude, exponent),
-                     1.0 / exponent);
+    return protocodus::dsp::math::Pow(
+        1.0 + protocodus::dsp::math::Pow(normalisedMagnitude, exponent),
+        1.0 / exponent);
 }
 
 // Panel state of the chorus selection.
@@ -847,11 +851,7 @@ public:
     // One of the emitter-follower two-pole sections either side of the line.
     // Each is an equal-resistor Sallen-Key, so its Q is fixed by the ratio of
     // its two capacitors alone: Q = 0.5 * sqrt(C_feedback / C_shunt).
-    struct BiquadCoefficients
-    {
-        float g { 0.1f };   // tan(pi * fc / fs)
-        float k { 2.0f };   // 1 / Q
-    };
+    using BiquadCoefficients = protocodus::dsp::filters::TptSvfCoefficients<float>;
     [[nodiscard]] static BiquadCoefficients sallenKeyCoefficients(
         float cutoffHz, float q, float sampleRate) noexcept;
     [[nodiscard]] static float sallenKeyQ(float feedbackFarads,

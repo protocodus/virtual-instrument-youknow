@@ -3,7 +3,6 @@
 #include "YouKnowFinite.h"
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 
 namespace youknow

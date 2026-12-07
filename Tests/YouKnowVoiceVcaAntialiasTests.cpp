@@ -45,7 +45,7 @@ struct YouKnowTestAccess
         return e.finishVoiceFilter(v, signal);
     }
     static auto random(const YouKnowEngine& e)
-    { return std::tuple {e.noiseState_, e.noiseGaussianSpare_, e.noiseGaussianSpareValid_}; }
+    { return bitCast<std::uint64_t>(e.noiseRandom_); }
     static void select(YouKnowEngine& e, bool enabled)
     {
         auto p = e.activeParameters_;
@@ -588,7 +588,7 @@ void undelayedPhysicalEnergy()
 struct Render
 {
     std::vector<float> left;
-    std::tuple<std::uint32_t, float, bool> random;
+    std::uint64_t random {};
     bool retiredAll {};
 };
 Render render(bool corrected, int block, double rate = 48000., bool retrigger = false)

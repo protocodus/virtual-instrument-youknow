@@ -1,7 +1,6 @@
 #pragma once
 
 #include <algorithm>
-#include <cmath>
 #include "YouKnowCompatibility.h"
 #include "YouKnowFinite.h"
 

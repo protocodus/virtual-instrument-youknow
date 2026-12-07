@@ -36,13 +36,22 @@ Value fromBits(Bits bits)
     return value;
 }
 
+template<typename Bits,typename Value>
+Bits toBits(const Value& value)
+{
+    static_assert(sizeof(Bits)==sizeof(Value));
+    Bits bits {};
+    std::memcpy(&bits,&value,sizeof(bits));
+    return bits;
+}
+
 template<typename Value,typename Bits>
 void check(Bits bits)
 {
     const auto value=fromBits<Value>(bits);
     require(youknow::finiteValue(value)==std::isfinite(value),
         "finite predicate differs from original standard predicate");
-    require(youknow::finite_detail::representation<Bits>(value)==bits,
+    require(toBits<Bits>(value)==bits,
         "classification changed the supplied object representation");
 }
 
@@ -124,8 +133,8 @@ void cascadeFallbacks()
         return c;
     };
     const auto same=[](const Access::Cascade& a,const Access::Cascade& b,float x,float y) {
-        require(youknow::finite_detail::representation<std::uint32_t>(x)
-            ==youknow::finite_detail::representation<std::uint32_t>(y),"VCF invalid-parameter fallback output changed");
+        require(toBits<std::uint32_t>(x)
+            ==toBits<std::uint32_t>(y),"VCF invalid-parameter fallback output changed");
         require(std::memcmp(a.state.data(),b.state.data(),sizeof(a.state))==0,
             "VCF invalid-parameter fallback state changed");
     };

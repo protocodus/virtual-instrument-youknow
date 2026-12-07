@@ -1,7 +1,8 @@
 #include "YouKnowPanel.h"
 
+#include "ProtocodusDSP/Math/Builtins.h"
+
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 
 namespace youknow::panel
@@ -568,7 +569,7 @@ const char* overflowingLabel() noexcept
             const float secondHalf =
                 0.5f * textWidth(second.label, labelPointSize, true);
             const float secondCentre = second.labelX + 0.5f * second.labelWidth;
-            const float gap = std::fabs(firstCentre - secondCentre)
+            const float gap = protocodus::dsp::math::Abs(firstCentre - secondCentre)
                             - (firstHalf + secondHalf);
             if (gap < 2.0f)
                 return first.label;

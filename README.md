@@ -53,6 +53,22 @@ see [local listening renders](#local-listening-renders).
 
 ## Version history
 
+### 1.4.13 — 2026-12-07 — ProtocodusDSP v0.25.0 noise and math precision
+
+- Switched the main avalanche noise source from an xorshift32 Marsaglia polar
+  loop to `ProtocodusDSP` v0.25.0 (`8fb96c4`) `SplitMix64` Ziggurat
+  (`Math/Random.h::Random::Gaussian()`), and moved the OTA shot, BA662, and GC1
+  noise streams from `xorshift32` to `SplitMix64` (`0x6d2b79f5u` retained for
+  main noise). Noise renders differ sample for sample with unchanged ensemble
+  moments and preset calibration.
+- Coefficient, pitch (`Exp2`/`Log2`), decibel-to-gain (`Pow` evaluated in
+  double), thermal, noise-scale, `Exact` (`Tanh`), `ZonedHermite` (`VcfTanh*.inc`),
+  default `PolyZoned` / `VoiceVcaSignalLaw::shape` (`TanhFast`, where `kTanhFastFine`
+  differs by ~1 ULP on 10 of 128 pieces from 1.4.12's `VcfTanhFine`),
+  regenerated `FrozenTables/*.inc`, chorus Sallen-Key (`TptSvfCoefficients`), and
+  `OutputSummerAntialias::processStereo` (4-partial-sum reduction matching
+  `VoiceVcaAntialias`) values shift by a few ULP relative to 1.4.12.
+
 ### 1.4.12 — 2026-12-07 — Shared ProtocodusDSP math
 
 - Adopted `ProtocodusDSP` v0.24.0 (`Math/Builtins.h`, `Math/Simd.h`,
@@ -2304,11 +2320,11 @@ void state-restore API has no result for the wrapper to forward. Native
 Windows/Linux CI, actual DAW sessions, and signed installer installation and
 upgrade checks still need to pass for the release candidate being sold.
 
-Local builds default to `1.4.12-build.1`. To identify a local build, pass
+Local builds default to `1.4.13-build.1`. To identify a local build, pass
 `-DYOUKNOW_BUILD_NUMBER=42` (or a two-part number such as `42.2`) when configuring
 CMake. CI automatically uses the workflow's `GITHUB_RUN_NUMBER`; the configured
-number is saved in the build directory. The current host version is `1.4.12`,
-and its signed-release tag would be `v1.4.12`. Archive names and the
+number is saved in the build directory. The current host version is `1.4.13`,
+and its signed-release tag would be `v1.4.13`. Archive names and the
 About box include the build number; macOS bundle and installer build metadata
 carry it too.
 
@@ -2344,7 +2360,7 @@ tree, a dated release-history entry and a matching `v<version>` tag
 at HEAD. It validates prerequisites before a fresh universal build, then
 signs, notarizes and staples the installer. The installer includes the MIT
 license and dependency notices and requires macOS 11 or later. Version
-1.4.12 development packages remain distinct from a signed production release.
+1.4.13 development packages remain distinct from a signed production release.
 
 ### Local listening renders
 

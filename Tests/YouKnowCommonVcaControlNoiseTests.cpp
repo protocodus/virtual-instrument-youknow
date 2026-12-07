@@ -50,16 +50,14 @@ struct YouKnowTestAccess
     }
     static auto legacyStreams(const YouKnowEngine& e)
     {
-        using Card = std::tuple<std::uint32_t, std::uint32_t, double, bool,
-                                std::uint32_t, double, bool>;
+        using Card = std::tuple<std::uint32_t, std::uint64_t, std::uint64_t>;
         std::array<Card, YouKnowEngine::maxVoices> cards {};
         for (std::size_t i = 0; i < cards.size(); ++i) {
             const auto& v = e.voices_[i];
-            cards[i] = {v.noiseState, v.filterShotRandom.state,
-                v.filterShotRandom.spare, v.filterShotRandom.hasSpare,
-                v.vcaShotRandom.state, v.vcaShotRandom.spare, v.vcaShotRandom.hasSpare};
+            cards[i] = {v.noiseState, bitCast<std::uint64_t>(v.filterShotRandom.rng),
+                bitCast<std::uint64_t>(v.vcaShotRandom.rng)};
         }
-        return std::tuple {e.noiseState_, e.commonVcaNoiseState_,
+        return std::tuple {bitCast<std::uint64_t>(e.noiseRandom_), e.commonVcaNoiseState_,
             e.outputNoiseStateLeft_, e.outputNoiseStateRight_,
             e.outputWiperNoiseStateLeft_, e.outputWiperNoiseStateRight_, cards};
     }
@@ -123,7 +121,8 @@ void stochasticCircuit()
           -static_cast<double>(nodal(1e15, kelvin).first.real()))
         /CommonVcaControlNoise::timeConstant;
     CommonVcaControlNoise slow;
-    OtaShotNoise::Random random {0x78324f15u};
+    OtaShotNoise::Random random;
+    random.seed(0x78324f15u);
     const double thermal = std::sqrt(kelvin/298.15);
     for (int i = 0; i < 8192; ++i) (void)slow.process(c, thermal, 0, random.next());
     double power = 0, correlation = 0, previous = slow.slowVolts;
@@ -186,10 +185,10 @@ void actualAmplitudeModulation()
                     worst = std::max(worst, std::abs(power/expected-1));
                     require(std::abs(power/expected-1) < .025, "actual gain modulation density/units/rate is wrong");
                 }
-                const auto before = YouKnowTestAccess::random(*e).state;
+                const auto before = bitCast<std::uint64_t>(YouKnowTestAccess::random(*e).rng);
                 for (int i = 0; i < 20; ++i)
                     require(YouKnowTestAccess::modulate(*e, 0) == 0, "GC1 modulation became an additive idle floor");
-                require(before != YouKnowTestAccess::random(*e).state, "quiet shared board stopped its new stream");
+                require(before != bitCast<std::uint64_t>(YouKnowTestAccess::random(*e).rng), "quiet shared board stopped its new stream");
             }
     // One independent draw/history step confirms the NEC sign and T scaling,
     // not merely power: positive GC1 voltage reduces gain.
@@ -232,7 +231,7 @@ void sharedBusWiring()
         require(std::abs(YouKnowTestAccess::input(*on)-expected) < 2e-7,
                 "actual shared bus did not apply GC1 noise before C5/split");
     }
-    require(random.state == YouKnowTestAccess::random(*on).state,
+    require(bitCast<std::uint64_t>(random.rng) == bitCast<std::uint64_t>(YouKnowTestAccess::random(*on).rng),
             "shared bus innovation chronology differs from physical intervals");
     std::cout << "Actual full-engine pre-C5 wiring witness max=" << largest << " V-model units\n";
 }
@@ -241,7 +240,7 @@ struct Render
 {
     std::vector<float> audio;
     decltype(YouKnowTestAccess::legacyStreams(std::declval<YouKnowEngine&>())) legacy;
-    std::uint32_t controlState {};
+    std::uint64_t controlState {};
     double slow {};
 };
 Render render(bool enabled, float character, double rate, int quality, int block)
@@ -266,7 +265,7 @@ Render render(bool enabled, float character, double rate, int quality, int block
     }
     for (float x : r.audio) require(std::isfinite(x), "GC1 lifecycle produced nonfinite audio");
     r.legacy = YouKnowTestAccess::legacyStreams(*e);
-    r.controlState = YouKnowTestAccess::random(*e).state;
+    r.controlState = bitCast<std::uint64_t>(YouKnowTestAccess::random(*e).rng);
     r.slow = YouKnowTestAccess::noise(*e).slowVolts;
     return r;
 }
@@ -288,7 +287,7 @@ void lifecycle()
                 && on.slow == singles.slow, "GC1 block partition changed state/audio");
             require(off.legacy == on.legacy, "GC1 noise consumed existing source RNG");
             require(off.audio != on.audio, "GC1 modulation did not reach LINE audio");
-            require(off.controlState == 0x6412b9a7u && off.slow == 0,
+            require(off.controlState == bitCast<std::uint64_t>(protocodus::dsp::math::Random(0x6412b9a7u)) && off.slow == 0,
                     "disabled raw reference advanced the new comparison stream");
         }
     auto used = prepared(true), fresh = prepared(true);
@@ -299,7 +298,7 @@ void lifecycle()
         && YouKnowTestAccess::rate(*used) == 192000,
         "GC1 quality witness did not apply an actual rate rebuild");
     require(YouKnowTestAccess::noise(*used).slowVolts == held
-        && YouKnowTestAccess::random(*used).state == random.state,
+        && bitCast<std::uint64_t>(YouKnowTestAccess::random(*used).rng) == bitCast<std::uint64_t>(random.rng),
         "applied quality rebuild reset physical C7 charge or consumed a draw");
     const double kelvin = YouKnowTestAccess::kelvin(*used);
     const double tau = (2200*(1500+47.*15000/(47+15000))/(2200+1500+47.*15000/(47+15000)))*1e-5;
@@ -317,11 +316,11 @@ void lifecycle()
     require(YouKnowTestAccess::rebuildAtQuietBoundary(*used, 1)
         && YouKnowTestAccess::rate(*used) == 48000
         && YouKnowTestAccess::noise(*used).slowVolts == continued
-        && YouKnowTestAccess::random(*used).state == continuedRandom.state,
+        && bitCast<std::uint64_t>(YouKnowTestAccess::random(*used).rng) == bitCast<std::uint64_t>(continuedRandom.rng),
         "return quality rebuild discarded physical C7 noise memory");
     used->reset();
     require(YouKnowTestAccess::noise(*used).slowVolts == 0
-        && YouKnowTestAccess::random(*used).state == YouKnowTestAccess::random(*fresh).state,
+        && bitCast<std::uint64_t>(YouKnowTestAccess::random(*used).rng) == bitCast<std::uint64_t>(YouKnowTestAccess::random(*fresh).rng),
         "reset failed to restore GC1 capacitor/noise state");
     require(allocations == 0, "shared GC1 noise allocated during processing");
     std::cout << "Character0/reference exact; old RNG unchanged; block/reset/idle/quality/noalloc passed\n";

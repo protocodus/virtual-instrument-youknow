@@ -2,7 +2,6 @@
 #include "YouKnowEngine.h"
 #include "YouKnowSysEx.h"
 #include <algorithm>
-#include <cmath>
 #include <limits>
 
 namespace youknow {

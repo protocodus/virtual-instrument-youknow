@@ -33,7 +33,7 @@ struct YouKnowTestAccess {
  static auto context(const YouKnowEngine& e) {return e.outputSummerDelayedContext_;}
  static auto hostContext(YouKnowEngine& e) {return e.outputSummerHostNoiseContext();}
  static double poleRatio(const YouKnowEngine& e) {return e.outputFiniteWetRatio_;}
- static auto random(const YouKnowEngine& e) {return std::tuple{e.noiseState_,e.outputNoiseStateLeft_,e.outputNoiseStateRight_,e.outputWiperNoiseStateLeft_,e.outputWiperNoiseStateRight_,e.headphoneIntrinsicNoiseStateLeft_,e.voices_[0].vcaShotRandom.state,e.chorus_.lineA_.noiseState,e.chorus_.lineA_.transferNoiseState};}
+ static auto random(const YouKnowEngine& e) {return std::tuple{bitCast<std::uint64_t>(e.noiseRandom_),e.outputNoiseStateLeft_,e.outputNoiseStateRight_,e.outputWiperNoiseStateLeft_,e.outputWiperNoiseStateRight_,e.headphoneIntrinsicNoiseStateLeft_,bitCast<std::uint64_t>(e.voices_[0].vcaShotRandom.rng),e.chorus_.lineA_.noiseState,e.chorus_.lineA_.transferNoiseState};}
  static float preclip(const YouKnowEngine& e) {const auto& a=e.outputSummerAntialias_.left; return a.inputs[(a.inputWrite-1+64)&63];}
  static bool empty(const YouKnowEngine& e) {
   const auto zero=[](auto x){return x==0;};const auto& a=e.outputSummerAntialias_;

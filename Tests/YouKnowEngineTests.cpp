@@ -39,6 +39,12 @@ struct YouKnowTestAccess
         return YouKnowEngine::subMixVolts;
     }
 
+    static void seedMainNoise(YouKnowEngine& engine,
+                              std::uint64_t seed) noexcept
+    {
+        engine.noiseRandom_ = protocodus::dsp::math::Random(seed);
+    }
+
     static std::uint64_t chorusSupportBuildCount(
         const YouKnowEngine& engine) noexcept
     {
@@ -1975,7 +1981,7 @@ struct YouKnowTestAccess
                 state.previousHeadroom, state.parameterHistoryPrimed);
         };
         const auto random = [](const auto& state) {
-            return std::tie(state.state, state.spare, state.hasSpare);
+            return bitCast<std::uint64_t>(state.rng);
         };
         const auto noiseCache = [](const auto& state) {
             return std::tie(state.a, state.l, state.d, state.primed);
@@ -14600,36 +14606,46 @@ void testMainNoiseSourceIsGaussianAcrossQualityRungs()
     // Then the shaped rail through the whole instrument: the crest factor
     // and kurtosis at the output must no longer depend on the quality rung,
     // where the uniform source read 3.1 at 44.1 kHz/1x against 4.35 at
-    // 192 kHz/4x for the same RMS.
+    // 192 kHz/4x for the same RMS. Average across multiple independent seeds
+    // so a single finite-window extreme peak does not mask the true distribution.
     const auto statisticsAt = [](double sampleRate, bool oversampled) {
-        YouKnowEngine engine;
-        engine.prepare(sampleRate, blockSize, oversampled);
-        auto parameters = plainPatch();
-        parameters.calibration = 0.0f;
-        parameters.sawEnabled = false;
-        parameters.pulseEnabled = false;
-        parameters.subLevel = 0.0f;
-        parameters.noiseLevel = 1.0f;
-        parameters.cutoff = YouKnowEngine::panelPositionForCutoff(2000.0f);
-        parameters.resonance = 0.0f;
-        parameters.vcaMode = VcaMode::Gate;
-        engine.setParameters(parameters);
-        engine.noteOn(60, 1.0f);
-        const auto rendered = renderExact(
-            engine, static_cast<int>(sampleRate * 3.0));
-        const std::size_t from = rendered.left.size() / 6;
-        double square = 0.0, fourth = 0.0, peak = 0.0;
-        for (std::size_t index = from; index < rendered.left.size(); ++index)
+        constexpr int seedCount = 8;
+        double kurtosisSum = 0.0;
+        double crestSum = 0.0;
+        for (int seedOffset = 0; seedOffset < seedCount; ++seedOffset)
         {
-            const double value = rendered.left[index];
-            square += value * value;
-            fourth += value * value * value * value;
-            peak = std::max(peak, std::abs(value));
+            YouKnowEngine engine;
+            engine.prepare(sampleRate, blockSize, oversampled);
+            YouKnowTestAccess::seedMainNoise(
+                engine, 0x6d2b79f5ull + static_cast<std::uint64_t>(seedOffset));
+            auto parameters = plainPatch();
+            parameters.calibration = 0.0f;
+            parameters.sawEnabled = false;
+            parameters.pulseEnabled = false;
+            parameters.subLevel = 0.0f;
+            parameters.noiseLevel = 1.0f;
+            parameters.cutoff = YouKnowEngine::panelPositionForCutoff(2000.0f);
+            parameters.resonance = 0.0f;
+            parameters.vcaMode = VcaMode::Gate;
+            engine.setParameters(parameters);
+            engine.noteOn(60, 1.0f);
+            const auto rendered = renderExact(
+                engine, static_cast<int>(sampleRate * 3.0));
+            const std::size_t from = rendered.left.size() / 6;
+            double square = 0.0, fourth = 0.0, peak = 0.0;
+            for (std::size_t index = from; index < rendered.left.size(); ++index)
+            {
+                const double value = rendered.left[index];
+                square += value * value;
+                fourth += value * value * value * value;
+                peak = std::max(peak, std::abs(value));
+            }
+            const double count = static_cast<double>(rendered.left.size() - from);
+            const double variance = square / count;
+            kurtosisSum += fourth / count / (variance * variance) - 3.0;
+            crestSum += peak / std::sqrt(variance);
         }
-        const double count = static_cast<double>(rendered.left.size() - from);
-        const double variance = square / count;
-        return std::pair { fourth / count / (variance * variance) - 3.0,
-                           peak / std::sqrt(variance) };
+        return std::pair { kurtosisSum / seedCount, crestSum / seedCount };
     };
     const auto coarse = statisticsAt(44100.0, false);
     const auto fine = statisticsAt(192000.0, true);

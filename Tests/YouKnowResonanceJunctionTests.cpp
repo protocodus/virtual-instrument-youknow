@@ -13,9 +13,7 @@ namespace youknow {
 struct YouKnowTestAccess {
     static float resonanceHold(const YouKnowEngine& e) { return e.resonanceCv_; }
     static auto randomState(const YouKnowEngine& e) {
-        return std::array<std::uint32_t, 3> {e.noiseState_,
-            std::bit_cast<std::uint32_t>(e.noiseGaussianSpare_),
-            static_cast<std::uint32_t>(e.noiseGaussianSpareValid_)};
+        return bitCast<std::uint64_t>(e.noiseRandom_);
     }
 };
 }
@@ -79,7 +77,7 @@ void currentOracle() {
     std::cout<<"Tr18 Rs="<<Law::junctionSeriesOhms()<<" ohm; current relative="<<worstCurrent
         <<"; table absolute="<<worstTable<<'\n';
 }
-struct Render { std::vector<float> audio,holds;std::array<std::uint32_t,3> rng; };
+struct Render { std::vector<float> audio,holds;std::uint64_t rng {}; };
 Render render(bool enabled,float resonance,int block,double rate=48000,int quality=0,bool move=false,bool circuit=true) {
     auto e=std::make_unique<YouKnowEngine>();EngineParameters p;
     p.calibration=0;p.chorus=ChorusMode::Off;p.chorusNoise=0;p.noiseLevel=0;

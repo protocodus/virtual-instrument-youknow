@@ -3,8 +3,10 @@
 #include "YouKnowReferenceVcf.h"
 #include "YouKnowFinite.h"
 
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include "YouKnowCompatibility.h"
 
@@ -409,14 +411,14 @@ constexpr float filterNoiseVoltsDerived =
 const float filterNoiseVoltsDerived = []
 {
     const float density =
-        std::sqrt(4.0f * YouKnowEngine::boltzmannConstant
+        protocodus::dsp::math::Sqrt(4.0f * YouKnowEngine::boltzmannConstant
                   * YouKnowEngine::outputNoiseTemperatureKelvin
                   * filterNoiseSourceOhms)
         / filterNoiseStageAttenuation;
     // 192 kHz is YouKnowEngine::noiseReferenceRateHz, which is private to
     // the class; the static_assert beside the injection site keeps the two
     // from drifting apart.
-    return std::sqrt(3.0f) * density * std::sqrt(192000.0f * 0.5f);
+    return protocodus::dsp::math::Sqrt(3.0f) * density * protocodus::dsp::math::Sqrt(192000.0f * 0.5f);
 }();
 #endif
 // The retired voiced amplitude, kept bit-exactly for controlled A/B renders.
@@ -432,10 +434,15 @@ float sanitised(float value, float fallback) noexcept
     return finiteValue(value) ? value : fallback;
 }
 
+inline int absInt(int value) noexcept
+{
+    return value < 0 ? -value : value;
+}
+
 std::uint8_t storedControlByte(float value) noexcept
 {
     return static_cast<std::uint8_t>(
-        std::floor(clamp01(sanitised(value, 0.0f)) * 127.0f + 0.5f));
+        protocodus::dsp::math::Floor(static_cast<double>(clamp01(sanitised(value, 0.0f)) * 127.0f + 0.5f)));
 }
 
 // The 0-1 fraction a converter destination's stored panel value maps to at
@@ -452,7 +459,7 @@ float converterDacFraction(float value) noexcept
 std::uint8_t controlAdcByte(float value) noexcept
 {
     return static_cast<std::uint8_t>(
-        std::floor(clamp01(sanitised(value, 0.0f)) * 255.0f + 0.5f));
+        protocodus::dsp::math::Floor(static_cast<double>(clamp01(sanitised(value, 0.0f)) * 255.0f + 0.5f)));
 }
 
 int originalWirePitch(int note,int transpose) noexcept
@@ -495,7 +502,7 @@ std::int16_t dcoBendCommand(float normalised) noexcept
     const double bounded = std::clamp(
         static_cast<double>(sanitised(normalised, 0.0f)), -1.0, 1.0);
     const long wheel = std::clamp(
-        std::lround(8192.0 + bounded * 8192.0), 0L, 16383L);
+        protocodus::dsp::math::Lround(8192.0 + bounded * 8192.0), 0L, 16383L);
     const int high = static_cast<int>(wheel) >> 6;
     return static_cast<std::int16_t>(
         high >= 128 ? high - 128 : -(127 - high));
@@ -510,7 +517,7 @@ std::int32_t dcoBendWordForCommand(std::int16_t command,
     // a floating 1.75 scale changes low-level and endpoint codes.
     // https://github.com/ErroneousBosh/j106roms/blob/26926a04ff1939106820313e71e34b4ca2f67070/ic29.txt#L1006-L1059
     const std::uint32_t magnitude = command == 0
-        ? 0u : static_cast<std::uint32_t>(2 * std::abs(static_cast<int>(command)) + 1);
+        ? 0u : static_cast<std::uint32_t>(2 * absInt(static_cast<int>(command)) + 1);
     const std::uint32_t product = magnitude * sensitivity;
     const auto word = static_cast<std::int32_t>(
         ((product >> 1u) + (product >> 2u) + (product >> 8u)) >> 4u);
@@ -602,18 +609,18 @@ namespace
 // surrounding unsigned clamp and truncating interpolation below are exact.
 [[maybe_unused]] std::uint32_t derivedDcoDividerAnchor(int index) noexcept
 {
-    const double octave = std::exp2(-static_cast<double>(index) / 12.0);
+    const double octave = protocodus::dsp::math::Exp2(-static_cast<double>(index) / 12.0);
     const double value = -0.25 + 61382.5 * octave
                        + 169.0 * octave * octave;
-    return static_cast<std::uint32_t>(std::floor(value + 0.5));
+    return static_cast<std::uint32_t>(protocodus::dsp::math::Floor(value + 0.5));
 }
 
 [[maybe_unused]] std::uint16_t derivedDcoCvAnchor(int index) noexcept
 {
-    const double value = 32.0 * std::exp2(
+    const double value = 32.0 * protocodus::dsp::math::Exp2(
         static_cast<double>(index) / 12.0);
     return static_cast<std::uint16_t>(std::min(
-        4095.0, std::floor(value + 0.5)));
+        4095.0, protocodus::dsp::math::Floor(value + 0.5)));
 }
 
 std::uint16_t aggregatePitchWord(double midiNote,
@@ -680,9 +687,9 @@ std::int16_t YouKnowEngine::masterTunePitchWordOffset(
     const double bounded = finiteValue(cents)
         ? std::clamp(cents, -extent, extent) : 0.0;
     const double panel = std::clamp(bounded, -50.0, 50.0);
-    const long units = std::clamp(std::lround(panel * 2.56), -128L, 127L);
+    const long units = std::clamp(protocodus::dsp::math::Lround(panel * 2.56), -128L, 127L);
     return static_cast<std::int16_t>(units
-        + (allowHostExtension ? std::lround((bounded - panel) * 2.56) : 0L));
+        + (allowHostExtension ? protocodus::dsp::math::Lround((bounded - panel) * 2.56) : 0L));
 }
 
 std::int32_t YouKnowEngine::dcoPitchBendWordOffset(
@@ -703,7 +710,7 @@ std::int32_t YouKnowEngine::vcfBendCountsWord(
     // https://github.com/ErroneousBosh/j106roms/blob/26926a04ff1939106820313e71e34b4ca2f67070/ic29.txt#L379-L384
     // https://github.com/ErroneousBosh/j106roms/blob/26926a04ff1939106820313e71e34b4ca2f67070/ic29.txt#L1021-L1031
     const std::uint32_t magnitude = command == 0
-        ? 0u : static_cast<std::uint32_t>(2 * std::abs(static_cast<int>(command)) + 1);
+        ? 0u : static_cast<std::uint32_t>(2 * absInt(static_cast<int>(command)) + 1);
     const auto word = static_cast<std::int32_t>((magnitude * sensitivity) >> 4u);
     return command < 0 ? -word : word;
 }
@@ -807,7 +814,7 @@ std::uint32_t YouKnowEngine::dcoDivider(double frequencyHz) noexcept
     if (!(frequencyHz > 0.0) || !finiteValue(frequencyHz))
         return maximumDivider;
 
-    const double midiNote = 69.0 + 12.0 * std::log2(frequencyHz / 440.0);
+    const double midiNote = 69.0 + 12.0 * protocodus::dsp::math::Log2(frequencyHz / 440.0);
     return dcoPitchPair(aggregatePitchWord(midiNote)).divider;
 }
 
@@ -828,7 +835,7 @@ float vcfAntilogHz(float counts) noexcept
 {
     const float safe = std::clamp(sanitised(counts, 0.0f), -2000.0f, 20000.0f);
     return YouKnowEngine::vcfBaseFrequencyHz
-         * std::exp2(safe / YouKnowEngine::vcfCountsPerOctave);
+         * protocodus::dsp::math::Exp2(safe / YouKnowEngine::vcfCountsPerOctave);
 }
 } // namespace
 
@@ -846,7 +853,7 @@ float YouKnowEngine::vcfPanelCounts(float panelPosition) noexcept
 {
     // The panel slider is read as a 0..127 byte and the converter is driven
     // with that byte times 128, so the whole slider spans 16256 counts.
-    const float byte = std::floor(clamp01(panelPosition) * 127.0f + 0.5f);
+    const float byte = static_cast<float>(protocodus::dsp::math::Floor(static_cast<double>(clamp01(panelPosition) * 127.0f + 0.5f)));
     return byte * 128.0f;
 }
 
@@ -941,8 +948,8 @@ double describingIntegral(double a) noexcept
     constexpr int panels = 64;
     const double width = 0.5 * piHigh / static_cast<double>(panels);
     const auto sample = [a](double t) {
-        const double s = std::sin(t);
-        return std::tanh(a * s) * s;
+        const double s = protocodus::dsp::math::Sin(t);
+        return protocodus::dsp::math::Tanh(a * s) * s;
     };
     double sum = 0.0;
     for (int panel = 0; panel < panels; ++panel)
@@ -978,7 +985,7 @@ const std::array<double, describingSteps + 1> describingTable = [] {
 
 double describingGain(double a) noexcept
 {
-    const double magnitude = std::abs(a);
+    const double magnitude = protocodus::dsp::math::Abs(a);
     if (magnitude >= describingCeiling)
         return describingTable[describingSteps] * describingCeiling / magnitude;
     const double position = magnitude / describingCeiling
@@ -1002,12 +1009,12 @@ double oscillationRatio(const std::array<double, 4>& gains, double seed) noexcep
         for (const double gain : gains)
         {
             const double x = ratio / gain;
-            phase += std::atan(x);
+            phase += protocodus::dsp::math::Atan(x);
             slope += (1.0 / gain) / (1.0 + x * x);
         }
         const double step = (piHigh - phase) / slope;
         ratio = std::max(1.0e-6, ratio + step);
-        if (std::abs(step) < 1.0e-13 * ratio)
+        if (protocodus::dsp::math::Abs(step) < 1.0e-13 * ratio)
             break;
     }
     return ratio;
@@ -1043,7 +1050,7 @@ LimitCycle limitCycleFor(double amplitude, double stageHeadroom,
         {
             const auto index = static_cast<std::size_t>(stage);
             nodes[index] = nodes[index + 1]
-                * std::sqrt(1.0 + ratios[index + 1] * ratios[index + 1]);
+                * protocodus::dsp::math::Sqrt(1.0 + ratios[index + 1] * ratios[index + 1]);
         }
 
         double moved = 0.0;
@@ -1052,7 +1059,7 @@ LimitCycle limitCycleFor(double amplitude, double stageHeadroom,
             const double next =
                 poleScales[stage]
                 * describingGain(nodes[stage] * ratios[stage] / stageHeadroom);
-            moved = std::max(moved, std::abs(next - gains[stage]));
+            moved = std::max(moved, protocodus::dsp::math::Abs(next - gains[stage]));
             gains[stage] = next;
         }
         if (moved < 1.0e-11)
@@ -1061,7 +1068,7 @@ LimitCycle limitCycleFor(double amplitude, double stageHeadroom,
 
     double loss = describingGain(amplitude / returnHeadroom);
     for (const double ratio : ratios)
-        loss /= std::sqrt(1.0 + ratio * ratio);
+        loss /= protocodus::dsp::math::Sqrt(1.0 + ratio * ratio);
     return LimitCycle { 1.0 / loss, droop };
 }
 } // namespace
@@ -1191,7 +1198,7 @@ float YouKnowEngine::vcfEffectiveCutoffHz(float counts,
         const auto& calibration = serviced439522Vcf[static_cast<std::size_t>(referenceCard)];
         const float safeCounts = std::clamp(sanitised(counts, 0.0f), -2000.0f, 20000.0f);
         antilogHz = static_cast<float>(calibration.baseHertz
-            * std::exp2(static_cast<double>(safeCounts)
+            * protocodus::dsp::math::Exp2(static_cast<double>(safeCounts)
                 * calibration.centsPerByte / (128.0 * 1200.0)));
         saturationHz = static_cast<float>(calibration.selfOscillationCeilingHertz)
             * VoicedResonanceCompatibilityProfile::frequencyTrim(
@@ -1230,7 +1237,7 @@ float YouKnowEngine::chassisGradientCelsius(int cardIndex) noexcept
         std::array<float, maxVoices> values {};
         for (int card = 0; card < maxVoices; ++card)
             values[static_cast<std::size_t>(card)] = chassisGradientPeakCelsius
-                * std::exp(-static_cast<float>(card) / chassisGradientCards);
+                * protocodus::dsp::math::Exp(-static_cast<float>(card) / chassisGradientCards);
         return values;
     }();
 #endif
@@ -1239,12 +1246,12 @@ float YouKnowEngine::chassisGradientCelsius(int cardIndex) noexcept
     if (index < maxVoices)
         return profile[static_cast<std::size_t>(index)];
     return chassisGradientPeakCelsius
-         * std::exp(-static_cast<float>(index) / chassisGradientCards);
+         * protocodus::dsp::math::Exp(-static_cast<float>(index) / chassisGradientCards);
 }
 
 float YouKnowEngine::chassisGradientMeanCelsius() noexcept
 {
-    // A constant, but not one the language will fold: std::exp is not
+    // A constant, but not one the language will fold: runtime Exp is not
     // constexpr. Thermal-scale refreshes read it for every card, so compute it
     // once rather than repeating the same six exponentials per refresh.
 #if defined(YOUKNOW_EMBEDDED_TARGET)
@@ -1599,7 +1606,7 @@ float YouKnowEngine::portamentoTravelForAdcFraction(float fraction) noexcept
     const float b = portamentoLoadOhms - f * portamentoTrackOhms;
     const float c = -f * portamentoLoadOhms;
     const float discriminant = b * b - 4.0f * a * c;
-    const float root = (-b + std::sqrt(std::max(discriminant, 0.0f)))
+    const float root = (-b + protocodus::dsp::math::Sqrt(std::max(discriminant, 0.0f)))
                      / (2.0f * a);
     return clamp01(root);
 }
@@ -1635,7 +1642,7 @@ float YouKnowEngine::outputSummerClip(float value) noexcept
     // preserve the same algebraic curve without two general-purpose powers.
     // Double keeps even FLT_MAX's normalized eighth power finite, letting an
     // extreme input approach the asymptote instead of folding back to zero.
-    const double normalised = std::abs(static_cast<double>(value))
+    const double normalised = protocodus::dsp::math::Abs(static_cast<double>(value))
                             / static_cast<double>(asymptoteUnits);
     const double squared = normalised * normalised;
     const double fourth = squared * squared;
@@ -1769,7 +1776,7 @@ float nearestBytePositionByLogRatio(int minByte, int maxByte, float divisor,
     for (int byte = minByte; byte <= maxByte; ++byte)
     {
         const float realised = law(static_cast<float>(byte) / divisor);
-        const float error = std::abs(std::log(realised / target));
+        const float error = protocodus::dsp::math::Abs(protocodus::dsp::math::Log(realised / target));
         if (error < bestError)
         {
             bestError = error;
@@ -1843,7 +1850,7 @@ float YouKnowEngine::panelPositionForLfoDelay(float seconds) noexcept
     for (int byte = 0; byte <= 127; ++byte)
     {
         const float realised = lfoDelaySeconds(static_cast<float>(byte) / 127.0f);
-        const float error = std::abs(realised - seconds);
+        const float error = protocodus::dsp::math::Abs(realised - seconds);
         if (error < bestError)
         {
             bestError = error;
@@ -1874,7 +1881,7 @@ float YouKnowEngine::panelPositionForCutoff(float hertz) noexcept
     if (!(hertz > 0.0f) || !finiteValue(hertz))
         return 0.0f;
     const float counts = vcfCountsPerOctave
-                       * std::log2(std::max(hertz, vcfBaseFrequencyHz) / vcfBaseFrequencyHz);
+                       * protocodus::dsp::math::Log2(std::max(hertz, vcfBaseFrequencyHz) / vcfBaseFrequencyHz);
     // The travel is read as a 0..127 byte driving the converter 128 counts at
     // a time, so this is the inverse of that quantisation, not of a continuum.
     return std::clamp(counts / (127.0f * 128.0f), 0.0f, 1.0f);
@@ -2099,12 +2106,12 @@ YouKnowEngine::VoiceVcaControlLaw::exactGainTable()
         {
             const double v = (static_cast<double>(i) / tableSteps * spanVolts
                               - turnOnVolts) / static_cast<double>(thermalVoltage);
-            double y = v > 1.0 ? v - std::log(v) : std::exp(v);
+            double y = v > 1.0 ? v - protocodus::dsp::math::Log(v) : protocodus::dsp::math::Exp(v);
             for (int step = 0; step < 12; ++step)
             {
-                const double delta = (y + std::log(y) - v) * y / (y + 1.0);
+                const double delta = (y + protocodus::dsp::math::Log(y) - v) * y / (y + 1.0);
                 y -= delta;
-                if (std::abs(delta) <= 1.0e-15 * y)
+                if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y)
                     break;
             }
             solved[static_cast<std::size_t>(i)] = y;
@@ -2186,7 +2193,7 @@ float YouKnowEngine::patchLevelGain(float dacFraction,
     const float voltsPerDecibel = commonVcaControlVoltsPerDecibel
         * ((jackBoardCelsius + 273.15f) / 298.15f);
     const float decibels = commonVcaControlVolts(dacFraction) / voltsPerDecibel;
-    return std::pow(10.0f, decibels / 20.0f);
+    return static_cast<float>(protocodus::dsp::math::Pow(10.0, static_cast<double>(decibels / 20.0f)));
 }
 
 float YouKnowEngine::highPassCornerHz(HighPassMode mode) noexcept
@@ -2357,7 +2364,7 @@ float YouKnowEngine::outputSummerResistorNoiseDensity(bool wetConnected) noexcep
         + (wetConnected
             ? outputSummerFeedbackOhms * outputSummerFeedbackOhms
                 / outputSummerWetInputOhms : 0.0f);
-    return std::sqrt(4.0f * boltzmannConstant * outputNoiseTemperatureKelvin
+    return protocodus::dsp::math::Sqrt(4.0f * boltzmannConstant * outputNoiseTemperatureKelvin
                      * equivalentResistance);
 }
 
@@ -2455,34 +2462,16 @@ float YouKnowEngine::gaussianFromNoiseState() noexcept
     // the C42/C41 shaping then moves with the internal rate (about 3.1 at
     // 44.1 kHz/1x against 4.35 at 192 kHz/4x for the same RMS), so the peak
     // reaching the transconductor and BA662 pairs changed with the quality
-    // rung. Marsaglia's polar method draws pairs of uniforms through the
-    // same xorshift32 state; the result is unit-variance and scaled below to
-    // the uniform's 1/sqrt(3) RMS so every established level coordinate,
-    // rate normalisation and RMS-based calibration stays put. Clamped at six
-    // sigma (two draws in a billion) so no finite quantity downstream sees an
-    // unbounded sample.
-    if (noiseGaussianSpareValid_)
-    {
-        noiseGaussianSpareValid_ = false;
-        return noiseGaussianSpare_;
-    }
-    constexpr float unitVarianceToUniformRms = 0.57735027f; // 1/sqrt(3)
-    constexpr float clamp = 6.0f * unitVarianceToUniformRms;
-    for (;;)
-    {
-        noiseState_ = xorshift32(noiseState_);
-        const float u = bipolarFromState(noiseState_);
-        noiseState_ = xorshift32(noiseState_);
-        const float v = bipolarFromState(noiseState_);
-        const float radius = u * u + v * v;
-        if (radius >= 1.0f || radius <= 1.0e-12f)
-            continue;
-        const float scale = std::sqrt(-2.0f * std::log(radius) / radius)
-                          * unitVarianceToUniformRms;
-        noiseGaussianSpare_ = std::clamp(v * scale, -clamp, clamp);
-        noiseGaussianSpareValid_ = true;
-        return std::clamp(u * scale, -clamp, clamp);
-    }
+    // rung. ProtocodusDSP::Math::Random::Gaussian() draws bounded Ziggurat
+    // unit-variance normals from SplitMix64 state noiseRandom_; the result is
+    // scaled below to the uniform's 1/sqrt(3) RMS so every established level
+    // coordinate, rate normalisation and RMS-based calibration stays put, and
+    // clamped at six sigma (two draws in a billion) so no finite quantity
+    // downstream sees an unbounded sample.
+    constexpr double unitVarianceToUniformRms = 0.57735026918962576451; // 1/sqrt(3)
+    constexpr double clamp = 6.0 * unitVarianceToUniformRms;
+    return static_cast<float>(protocodus::dsp::math::Clamp(
+        noiseRandom_.Gaussian() * unitVarianceToUniformRms, -clamp, clamp));
 }
 
 float YouKnowEngine::hashBipolar(std::uint32_t value) noexcept
@@ -2578,15 +2567,15 @@ YouKnowEngine::correctionTables() noexcept
         {
             const double t = static_cast<double>(i) * step
                            - correctionHalfWidth;
-            const double sinc = std::abs(t) < 1.0e-12
+            const double sinc = protocodus::dsp::math::Abs(t) < 1.0e-12
                 ? cutoff
-                : std::sin(3.14159265358979323846 * cutoff * t)
+                : protocodus::dsp::math::Sin(3.14159265358979323846 * cutoff * t)
                     / (3.14159265358979323846 * t);
             const double phase = static_cast<double>(i)
                                / static_cast<double>(length - 1);
             const double window = 0.42
-                - 0.5 * std::cos(2.0 * 3.14159265358979323846 * phase)
-                + 0.08 * std::cos(4.0 * 3.14159265358979323846 * phase);
+                - 0.5 * protocodus::dsp::math::Cos(2.0 * 3.14159265358979323846 * phase)
+                + 0.08 * protocodus::dsp::math::Cos(4.0 * 3.14159265358979323846 * phase);
             impulse[static_cast<std::size_t>(i)] = sinc * window;
         }
 
@@ -2601,7 +2590,7 @@ YouKnowEngine::correctionTables() noexcept
             stepResponse[static_cast<std::size_t>(i)] = accumulator;
         }
         const double total = stepResponse[length - 1];
-        if (std::abs(total) > 1.0e-12)
+        if (protocodus::dsp::math::Abs(total) > 1.0e-12)
             for (auto& value : stepResponse)
                 value /= total;
 
@@ -2676,7 +2665,7 @@ float YouKnowEngine::interpolatedCorrectionSample(
 void YouKnowEngine::addStep(BandlimitedTrack& track, float height,
                                float samplesAgo) const noexcept
 {
-    if (!(std::abs(height) > 0.0f))
+    if (!(protocodus::dsp::math::Abs(height) > 0.0f))
         return;
     const auto& table = correctionTables().stepResponse;
     const float offset = std::clamp(samplesAgo, 0.0f, 1.0f);
@@ -2702,7 +2691,7 @@ void YouKnowEngine::addStep(BandlimitedTrack& track, float height,
 void YouKnowEngine::addSlope(BandlimitedTrack& track, float slopeStep,
                                 float samplesAgo) const noexcept
 {
-    if (!(std::abs(slopeStep) > 0.0f))
+    if (!(protocodus::dsp::math::Abs(slopeStep) > 0.0f))
         return;
     const auto& table = correctionTables().slopeResidual;
     const float offset = std::clamp(samplesAgo, 0.0f, 1.0f);
@@ -3045,7 +3034,7 @@ void YouKnowEngine::beginRangeClockTransition(
         // next falling edge; a write made earlier leaves the imminent old
         // falling edge intact and changes the following interval.
         const double fallingEdgesAfterNext = std::max(
-            0.0, std::round(
+            0.0, protocodus::dsp::math::Round(
                 dco.pitClocksToEvent - oldClocksToFalling));
         dco.pitClocksToEvent = newClocksToFalling
                              + fallingEdgesAfterNext;
@@ -3064,9 +3053,7 @@ double YouKnowEngine::rangeClockClocksToNextFallingEdge(
     const double clockTolerance = std::max(
         1.0e-15, (1.0 / oversampledRate_) * 1.0e-9) * clockHz;
     const auto stablePhase = [clockTolerance](double clocks) {
-        double phase = std::fmod(clocks, 1.0);
-        if (phase < 0.0)
-            phase += 1.0;
+        double phase = clocks - protocodus::dsp::math::Floor(clocks);
         if (phase <= clockTolerance || 1.0 - phase <= clockTolerance)
             phase = 1.0;
         return phase;
@@ -3391,10 +3378,10 @@ YouKnowEngine::exactVcfHoldInterval(
     {
         const double position = OtaCascade::controlNodePositions[point];
         double value = initialTarget
-            + (initial - initialTarget) * std::exp(-position * lambda);
+            + (initial - initialTarget) * protocodus::dsp::math::Exp(-position * lambda);
         if (hasEvent && event <= position)
         {
-            const double response = -std::expm1(
+            const double response = -protocodus::dsp::math::Expm1(
                 -(position - event) * lambda);
             value += (nextTarget - initialTarget) * response;
         }
@@ -3441,7 +3428,7 @@ double YouKnowEngine::exactOnePoleHoldEndpoint(
         ? timeConstantSeconds : 1.0;
     const double decay = finiteValue(fullIntervalDecay)
         ? std::clamp(fullIntervalDecay, 0.0, 1.0)
-        : std::exp(-duration / timeConstant);
+        : protocodus::dsp::math::Exp(-duration / timeConstant);
     double endpoint = initialTarget + (initial - initialTarget) * decay;
     if (hasEvent)
     {
@@ -3453,7 +3440,7 @@ double YouKnowEngine::exactOnePoleHoldEndpoint(
         // Superposition needs only the response of the target step over the
         // suffix. At p=0 it is the whole interval; at p=1 expm1(0) is exactly
         // zero, so a right-endpoint write cannot influence preceding time.
-        const double suffixResponse = -std::expm1(
+        const double suffixResponse = -protocodus::dsp::math::Expm1(
             -(1.0 - event) * duration / timeConstant);
         endpoint += (nextTarget - initialTarget) * suffixResponse;
     }
@@ -3467,8 +3454,8 @@ YouKnowEngine::pwmHoldCoefficients(double intervalSeconds) noexcept
         ? std::max(intervalSeconds, 0.0) : 0.0;
     const double firstTime = static_cast<double>(pwmHoldFirstPoleSeconds);
     const double secondTime = static_cast<double>(pwmHoldSecondPoleSeconds);
-    const double firstDecay = std::exp(-duration / firstTime);
-    const double secondDecay = std::exp(-duration / secondTime);
+    const double firstDecay = protocodus::dsp::math::Exp(-duration / firstTime);
+    const double secondDecay = protocodus::dsp::math::Exp(-duration / secondTime);
     return {
         firstDecay,
         secondDecay,
@@ -3534,8 +3521,10 @@ struct VcfTanhHermiteCoefficient
     double cubic {};
 };
 
-// Each table is built once, off the audio path, from libm's exact-mode values
-// and analytic slopes. The fine table covers every argument in the profiled
+// Each table is built once, off the audio path, from exact-mode Cephes Tanh
+// values (within 2 ulp of libm) and analytic slopes; ZonedHermite retains
+// these tables while PolyZoned uses ProtocodusDSP::Math::TanhFast's embedded
+// historical tables. The fine table covers every argument in the profiled
 // single-note and six-note fixtures; the coarse tail preserves the prior
 // far-tail saturation behaviour without occupying the hot table's footprint.
 template <std::size_t intervals>
@@ -3550,7 +3539,7 @@ std::array<VcfTanhHermiteCoefficient, intervals> makeVcfTanhHermiteTable(
     std::array<Node, intervals + 1u> nodes {};
     for (std::size_t index = 0; index < nodes.size(); ++index)
     {
-        const double value = std::tanh(
+        const double value = protocodus::dsp::math::Tanh(
             start + width * static_cast<double>(index));
         nodes[index] = { value, 1.0 - value * value };
     }
@@ -3650,57 +3639,21 @@ const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
 // both lost to this shallower kernel end to end. |x| < 1 covers 95..99.8%
 // of the arguments the profiled scenarios produce; the rest fall through to
 // the established zoned Hermite tables.
-[[gnu::always_inline]] inline double vcfInnerTanhFactor(double u) noexcept
-{
-    const double uSquared = u * u;
-    const double top = -0.00305822903759879 * u + 0.016720855179576926;
-    const double high = -0.051585988404218436 * u + 0.1328072064598552;
-    const double low = -0.3332895137021704 * u + 0.9999993948006496;
-    return (top * uSquared + high) * uSquared + low;
-}
-
-// Full-range scalar form of the PolyZoned nonlinearity: the inner
-// polynomial where it is valid, the established zoned Hermite tables beyond.
 [[gnu::always_inline]] inline double polyZonedTanhImpl(double value) noexcept
 {
-    const double u = value * value;
-    if (u < 1.0)
-        return value * vcfInnerTanhFactor(u);
-    return zonedHermiteTanhImpl(value);
+    return protocodus::dsp::math::TanhFast(value);
 }
 
-// Evaluates the zoned nonlinearity across four independent arguments -- the
-// four stage nonlinearities of one right-hand-side evaluation, whose
-// arguments depend only on the state vector and never on each other's
-// outputs, so the four scalar chains overlap in flight.
 [[gnu::always_inline]] inline std::array<double, 4> polyZonedTanhBatch(
     const std::array<double, 4>& argument) noexcept
 {
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
-    const Double2 first = double2Pack(argument[0], argument[1]);
-    const Double2 second = double2Pack(argument[2], argument[3]);
-    const Double2 firstSquared = first * first;
-    const Double2 secondSquared = second * second;
-    const auto evalPair = [](Double2 value, Double2 u) {
-        if (double2Low(u) < 1.0 && double2High(u) < 1.0)
-        {
-            const Double2::Lanes uv = u.v;
-            const Double2::Lanes uSquared = uv * uv;
-            const Double2::Lanes top = double2Splat(-0.00305822903759879).v * uv
-                + double2Splat(0.016720855179576926).v;
-            const Double2::Lanes high = double2Splat(-0.051585988404218436).v * uv
-                + double2Splat(0.1328072064598552).v;
-            const Double2::Lanes low = double2Splat(-0.3332895137021704).v * uv
-                + double2Splat(0.9999993948006496).v;
-            return Double2 { value.v * ((top * uSquared + high) * uSquared + low) };
-        }
-        return double2Pack(polyZonedTanhImpl(double2Low(value)),
-                           polyZonedTanhImpl(double2High(value)));
-    };
-    const Double2 outFirst = evalPair(first, firstSquared);
-    const Double2 outSecond = evalPair(second, secondSquared);
-    return { double2Low(outFirst), double2High(outFirst),
-             double2Low(outSecond), double2High(outSecond) };
+    const Double2 first = protocodus::dsp::math::TanhFast(
+        double2Pack(argument[0], argument[1]));
+    const Double2 second = protocodus::dsp::math::TanhFast(
+        double2Pack(argument[2], argument[3]));
+    return { double2Low(first), double2High(first),
+             double2Low(second), double2High(second) };
 #else
     return { polyZonedTanhImpl(argument[0]),
              polyZonedTanhImpl(argument[1]),
@@ -3712,7 +3665,7 @@ const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
 
 double YouKnowEngine::OtaCascade::zonedHermiteTanh(double value) noexcept
 {
-    if (std::isnan(value))
+    if (!(value == value))
         return value;
     const double magnitude = inlineAbs(value);
     // Direct callers retain the denormal bypass. The integrated Fast path
@@ -3742,14 +3695,7 @@ float YouKnowEngine::VoiceVcaSignalLaw::shape(float volts) noexcept
     constexpr double inverseHeadroom =
         1.0 / static_cast<double>(headroomVolts);
     const double drive = static_cast<double>(volts) * inverseHeadroom;
-    const double u = drive * drive;
-    if (u < 1.0)
-        return static_cast<float>(
-            headroomVolts * (drive * vcfInnerTanhFactor(u)));
-    // A non-finite input also lands here; the checked table call passes it
-    // through for finishVoiceFilter's own guard to zero.
-    return static_cast<float>(
-        headroomVolts * OtaCascade::zonedHermiteTanh(drive));
+    return static_cast<float>(headroomVolts * protocodus::dsp::math::TanhFast(drive));
 }
 
 float YouKnowEngine::VoiceVcaSignalLaw::serviceGain() noexcept
@@ -4420,7 +4366,7 @@ float YouKnowEngine::OtaCascade::process(float input, float omegaStep,
             default:
                 integrateWithTableau(std::false_type{},
                     [](double value) noexcept {
-                        return std::tanh(value);
+                        return protocodus::dsp::math::Tanh(value);
                     });
                 break;
         }
@@ -5707,14 +5653,14 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledMersonQuad(
             || cascade.previousHeadroom != currentHeadroom
             || !std::all_of(
                 cascade.state.begin(), cascade.state.end(), [](double value) {
-                    return std::abs(value) <= 64.0;
+                    return protocodus::dsp::math::Abs(value) <= 64.0;
                 }))
             return false;
 
         double largestScale = 0.0;
         for (const float scale : cascade.gScale)
             largestScale = std::max(
-                largestScale, static_cast<double>(std::abs(scale)));
+                largestScale, static_cast<double>(protocodus::dsp::math::Abs(scale)));
         if (planTableau(
                 VcfSolverMode::Rk4Single,
                 currentOmega * largestScale * earlyCeiling,
@@ -5842,7 +5788,7 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledMersonQuad(
             quadStore(value, values);
             quadStore(result, results);
             for (std::size_t lane = 0; lane < values.size(); ++lane)
-                if (std::abs(values[lane]) >= 1.0f)
+                if (protocodus::dsp::math::Abs(values[lane]) >= 1.0f)
                     results[lane] = static_cast<float>(
                         polyZonedTanhImpl(
                             static_cast<double>(values[lane])));
@@ -5861,7 +5807,7 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledMersonQuad(
             quadStore(value, values);
             quadStore(result, results);
             for (std::size_t lane = 0; lane < values.size(); ++lane)
-                if (std::abs(values[lane]) >= 1.5f)
+                if (protocodus::dsp::math::Abs(values[lane]) >= 1.5f)
                     results[lane] = static_cast<float>(
                         cubicEarlyTanh(values[lane]));
             result = quadLoad(results);
@@ -6056,7 +6002,7 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledMersonQuad(
         cascade.previousHeadroom = lane.headroom;
         const bool valid = std::all_of(
             cascade.state.begin(), cascade.state.end(), [](double value) {
-                return std::abs(value) <= 64.0;
+                return protocodus::dsp::math::Abs(value) <= 64.0;
             });
         if (!valid)
         {
@@ -6123,11 +6069,11 @@ void YouKnowEngine::updateBoostBranchCoefficients() noexcept
     // at R22 (C8 + C9) -- the same 59.41 Hz corner the collapsed shelf used,
     // bilinear like every other one-pole in this file.
     const double linkTau = boostLinkOhms * (boostLinkFarads + boostShuntFarads);
-    c.linkG = std::tan(0.5 * h / linkTau);
+    c.linkG = protocodus::dsp::math::Tan(0.5 * h / linkTau);
     // IC4b's feedback pole, R18 C6 (72.34 Hz), driven by R18/R19 times the
     // voltage on its inverting input.
     const double c6Tau = boostFeedbackOhms * boostFeedbackFarads;
-    c.c6G = std::tan(0.5 * h / c6Tau);
+    c.c6G = protocodus::dsp::math::Tan(0.5 * h / c6Tau);
     // Undriven configuration, exact trapezoidal step of the linear pair
     //   C8  dvN/dt  = -(vN + vC9) / R25
     //   C9  dvC9/dt = -vC9 / R22 - (vN + vC9) / R25
@@ -6206,7 +6152,7 @@ float YouKnowEngine::processBoostBranch(float coupled,
     double vC6 = stepC6(b.vN, c6State);
     double linear = b.vN + vC6;
     double out = static_cast<double>(outputSummerClip(static_cast<float>(linear)));
-    if (std::abs(out - linear) > 1.0e-6 * std::max(1.0, std::abs(linear)))
+    if (protocodus::dsp::math::Abs(out - linear) > 1.0e-6 * std::max(1.0, protocodus::dsp::math::Abs(linear)))
     {
         // Saturated: the inverting input is what the clipped output leaves
         // across the divider, not N. One corrected step is enough at these
@@ -6416,7 +6362,7 @@ void YouKnowEngine::refreshAgedUnitState() noexcept
                          : 0.0f;
     agedNoiseGain_ =
         aging > 0.0f
-            ? std::pow(10.0f, agingNoiseDriftDecibels * aging / 20.0f)
+            ? static_cast<float>(protocodus::dsp::math::Pow(10.0, static_cast<double>(agingNoiseDriftDecibels * aging / 20.0f)))
             : 1.0f;
 }
 
@@ -6512,7 +6458,7 @@ void YouKnowEngine::refreshCardJohnsonTemperatureScales() noexcept
         auto& card = cards_[static_cast<std::size_t>(index)];
         card.vcaJunctionCelsius = kelvin - 273.15f;
         card.johnsonTemperatureScale =
-            std::sqrt(kelvin / outputNoiseTemperatureKelvin);
+            protocodus::dsp::math::Sqrt(kelvin / outputNoiseTemperatureKelvin);
     }
 }
 
@@ -6531,7 +6477,7 @@ void YouKnowEngine::refreshVoiceVcaCoupling() noexcept
                 / (EvidenceVcaCalibration::beta + 1.0);
             const double sustainCollectorAmps = collectorFraction
                 * junction.emitterAmpsAtControl(4064.0 / 4095.0, serviceCelsius);
-            card.vcaJunctionHeadroomVolts = 2.4 / std::atanh(
+            card.vcaJunctionHeadroomVolts = 2.4 / protocodus::dsp::math::Atanh(
                 3.0 / (EvidenceVcaCalibration::outputLoadOhms * sustainCollectorAmps));
             card.vcaJunctionServiceGain = static_cast<float>(
                 EvidenceVcaCalibration::outputLoadOhms * collectorFraction
@@ -6562,7 +6508,7 @@ void YouKnowEngine::refreshVoiceVcaCoupling() noexcept
             vcaInputDividerNumeratorOhms / requiredDivider,
             82000.0 + vcaInputLoadOhms,
             82000.0 + 50000.0 + vcaInputLoadOhms);
-        card.vcaInputCouplingG = static_cast<float>(std::tan(
+        card.vcaInputCouplingG = static_cast<float>(protocodus::dsp::math::Tan(
             0.5 / (vcaInputCouplingCapacitanceF * totalOhms
                    * oversampledRate_)));
     }
@@ -6580,7 +6526,7 @@ void YouKnowEngine::refreshVoiceCardServiceTrims() noexcept
     // retaining the old 900-second model's partly warmed calibration point.
     const auto& parameters = activeParameters_;
     const double serviceWarmupFraction = 1.0
-        - std::exp(-600.0 / thermalWarmupTimeConstantSeconds);
+        - protocodus::dsp::math::Exp(-600.0 / thermalWarmupTimeConstantSeconds);
 #if defined(YOUKNOW_EMBEDDED_TARGET)
     static constexpr LimitCycle nominalCycle =
 #include "FrozenTables/NominalLimitCycle.inc"
@@ -6671,7 +6617,7 @@ void YouKnowEngine::refreshVoiceCardServiceTrims() noexcept
         const double settledThermalScale = thermalFilterOmegaScaleFor(
             parameters, index, serviceFraction);
         card.vcfServiceTrimCounts = static_cast<float>(
-            -vcfCountsPerOctave * std::log2(
+            -vcfCountsPerOctave * protocodus::dsp::math::Log2(
                 cycle.droop * settledThermalScale * correctionRatio
                 / nominalCycle.droop));
     }
@@ -6779,23 +6725,23 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
         coupledMixerCoefficients_ = CoupledSubMixer::prepareCoefficients(
             coupledMixerCalibration_, static_cast<double>(inverseOversampledRate_));
     noiseRateScale_ = static_cast<float>(
-        std::sqrt(oversampledRate_ / noiseReferenceRateHz));
+        protocodus::dsp::math::Sqrt(oversampledRate_ / noiseReferenceRateHz));
     const auto slewFor = [this](float seconds) {
-        return 1.0f - std::exp(-inverseOversampledRate_ / seconds);
+        return 1.0f - protocodus::dsp::math::Exp(-inverseOversampledRate_ / seconds);
     };
     processingCoefficients_.vcfSlew = slewFor(vcfHoldSlewSeconds);
     processingCoefficients_.internalIntervalSeconds = 1.0 / oversampledRate_;
-    processingCoefficients_.voiceVcaDecay = std::exp(
+    processingCoefficients_.voiceVcaDecay = protocodus::dsp::math::Exp(
         -processingCoefficients_.internalIntervalSeconds
         / static_cast<double>(voiceVcaHoldSlewSeconds));
     processingCoefficients_.commonVcaTime =
         static_cast<double>(commonVcaHoldTimeConstantSeconds());
-    processingCoefficients_.commonVcaDecay = std::exp(
+    processingCoefficients_.commonVcaDecay = protocodus::dsp::math::Exp(
         -processingCoefficients_.internalIntervalSeconds
         / processingCoefficients_.commonVcaTime);
     processingCoefficients_.commonVcaControlNoise =
         CommonVcaControlNoise::coefficients(oversampledRate_);
-    processingCoefficients_.subDecay = std::exp(
+    processingCoefficients_.subDecay = protocodus::dsp::math::Exp(
         -processingCoefficients_.internalIntervalSeconds
         / static_cast<double>(subHoldSlewSeconds));
     processingCoefficients_.pwmFullInterval = pwmHoldCoefficients(
@@ -6803,10 +6749,10 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     voiceEnergyFollower_ = slewFor(voiceEnergyFollowerSeconds);
     const double voiceIslandRate = oversampledRate_
         * voiceCircuitFactorFor(oversampledRate_, circuitRateApplied_);
-    voiceIslandEnergyFollower_ = static_cast<float>(1.0 - std::exp(-1.0 / (voiceIslandRate * voiceEnergyFollowerSeconds)));
-    voiceIslandNoiseRateScale_ = static_cast<float>(std::sqrt(voiceIslandRate / noiseReferenceRateHz));
+    voiceIslandEnergyFollower_ = static_cast<float>(1.0 - protocodus::dsp::math::Exp(-1.0 / (voiceIslandRate * voiceEnergyFollowerSeconds)));
+    voiceIslandNoiseRateScale_ = static_cast<float>(protocodus::dsp::math::Sqrt(voiceIslandRate / noiseReferenceRateHz));
     processingCoefficients_.outputGlide =
-        1.0f - std::exp(-inverseSampleRate_ / panelGlideSeconds);
+        1.0f - protocodus::dsp::math::Exp(-inverseSampleRate_ / panelGlideSeconds);
     processingCoefficients_.scanPhasePerInternalSample =
         controlScanHz / oversampledRate_;
     // Host product calibration acts only after the complete analogue path.
@@ -6815,7 +6761,7 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     processingCoefficients_.outputSlewMaxStep =
         static_cast<float>(outputSummerSlewRateVoltsPerSecond
                            * voltsToSample / oversampledRate_);
-    processingCoefficients_.outputSummerBandwidthBlend = 1.0f - std::exp(
+    processingCoefficients_.outputSummerBandwidthBlend = 1.0f - protocodus::dsp::math::Exp(
         -2.0f * numbers::pi_v<float> * outputSummerBandwidthHz()
         / oversampledRate_);
     outputFiniteWetRatio_ = -1.0;
@@ -6823,7 +6769,7 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
         OutputJackLowPass::coefficients(outputSummerBandwidthHz(), oversampledRate_);
     processingCoefficients_.outputSummerMutedMagnitudePole =
         OutputJackLowPass::coefficients(outputSummerBandwidthHz(false), oversampledRate_);
-    processingCoefficients_.outputSummerMutedBandwidthBlend = 1.0f - std::exp(
+    processingCoefficients_.outputSummerMutedBandwidthBlend = 1.0f - protocodus::dsp::math::Exp(
         -2.0f * numbers::pi_v<float> * outputSummerBandwidthHz(false)
         / oversampledRate_);
     // bipolarFromState() is uniform [-1,1] with RMS 1/sqrt(3). Integrating a
@@ -6832,11 +6778,11 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     // every quality domain would change its physical bandwidth and waste CPU.
     processingCoefficients_.outputSummerNoiseScale =
         outputSummerResistorNoiseDensity()
-        * std::sqrt(1.5f * static_cast<float>(sampleRate_))
+        * protocodus::dsp::math::Sqrt(1.5f * static_cast<float>(sampleRate_))
         * voltsToSample;
     processingCoefficients_.outputSummerMutedNoiseScale =
         outputSummerResistorNoiseDensity(false)
-        * std::sqrt(1.5f * static_cast<float>(sampleRate_)) * voltsToSample;
+        * protocodus::dsp::math::Sqrt(1.5f * static_cast<float>(sampleRate_)) * voltsToSample;
     // IC5's datasheet floor is a band RMS, folded to a white-equivalent
     // density over NEC's 10 Hz-20 kHz filter. It joins the bus ahead of the
     // chorus split and the decimators, so it is generated at the internal
@@ -6844,10 +6790,10 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     // decimation its RMS over NEC's band is again the datasheet's 19.95 uV
     // (about 8 % more over a full 0-24 kHz host band).
     const float commonVcaNoiseDensity =
-        std::pow(10.0f, commonVcaOutputNoiseDbv / 20.0f)
-        / std::sqrt(commonVcaOutputNoiseBandwidthHz);
+        static_cast<float>(protocodus::dsp::math::Pow(10.0, static_cast<double>(commonVcaOutputNoiseDbv / 20.0f)))
+        / protocodus::dsp::math::Sqrt(commonVcaOutputNoiseBandwidthHz);
     processingCoefficients_.commonVcaNoiseScale = commonVcaNoiseDensity
-        * std::sqrt(1.5f * static_cast<float>(oversampledRate_))
+        * protocodus::dsp::math::Sqrt(1.5f * static_cast<float>(oversampledRate_))
         * voltsToSample;
     // A TPT tan(pi*fc/Fs) is unsuitable when this pole is above Nyquist.
     // Reuse the magnitude-matched realization at the actual internal rate;
@@ -6864,24 +6810,24 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     // scaled by highPassDepartRatio. 225.8 Hz -> 10.14 Hz leaving Two,
     // 720.5 Hz -> 32.34 Hz leaving Three. Both sit far below every supported
     // internal Nyquist, so they need no design-corner clamp.
-    highPassTwoDepartG_ = std::tan(
+    highPassTwoDepartG_ = protocodus::dsp::math::Tan(
         pi * highPassCornerHz(HighPassMode::Two) * highPassDepartRatio
         * inverseOversampledRate_);
-    highPassThreeDepartG_ = std::tan(
+    highPassThreeDepartG_ = protocodus::dsp::math::Tan(
         pi * highPassCornerHz(HighPassMode::Three) * highPassDepartRatio
         * inverseOversampledRate_);
     updateBoostBranchCoefficients();
     const float moduleCouplingCorner = rcCornerHz(
         moduleCouplingCapacitanceF,
         static_cast<float>(moduleInputCouplingResistanceOhms()));
-    moduleCouplingG_ = std::tan(
+    moduleCouplingG_ = protocodus::dsp::math::Tan(
         pi * moduleCouplingCorner * inverseOversampledRate_);
-    vcaInputCouplingG_ = std::tan(
+    vcaInputCouplingG_ = protocodus::dsp::math::Tan(
         pi * vcaInputCouplingCornerHz() * inverseOversampledRate_);
     refreshVoiceVcaCoupling();
-    commonVcaInputCouplingG_ = std::tan(
+    commonVcaInputCouplingG_ = protocodus::dsp::math::Tan(
         pi * commonVcaInputCouplingCornerHz() * inverseOversampledRate_);
-    noiseSourceHighPassG_ = std::tan(
+    noiseSourceHighPassG_ = protocodus::dsp::math::Tan(
         pi * noiseSourceHighPassHz() * inverseOversampledRate_);
     // C41/R79's physical 4.82 kHz corner lies above Nyquist on the supported
     // 8--9.6 kHz HQ-off endpoint grids. Feeding that frequency straight to
@@ -6892,7 +6838,7 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     // on the exact component corner.
     const float noiseSourceLowPassDesignHz = std::min(
         noiseSourceLowPassHz(), static_cast<float>(oversampledRate_) * 0.45f);
-    noiseSourceLowPassG_ = std::tan(
+    noiseSourceLowPassG_ = protocodus::dsp::math::Tan(
         pi * noiseSourceLowPassDesignHz * inverseOversampledRate_);
     processingCoefficients_.mainNoiseMagnitudePole =
         NoiseC41LowPass::coefficients(oversampledRate_);
@@ -6926,7 +6872,7 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     chorusRateIslandKernel_ = ChorusRateIsland::prepare(oversampledRate_,oversampling_,
         circuitRateApplied_ == CircuitRate::Normal, minimumRunningFactor());
     outputSummerAntialiasKernel_ = VoiceVcaAntialias::prepare(oversampledRate_);
-    outputCouplingG_ = std::tan(
+    outputCouplingG_ = protocodus::dsp::math::Tan(
         pi * outputCouplingCornerHz() * inverseSampleRate_);
     (void) outputNetwork_.prepare(sampleRate_, { activeParameters_.outputSelector,
         activeParameters_.outputLoadOhms, activeParameters_.outputMono,
@@ -7290,7 +7236,7 @@ double YouKnowEngine::maximumLatencySamples() const noexcept
 
 void YouKnowEngine::refreshLatencyPad() noexcept
 {
-    latencyPadSamples_ = std::clamp(static_cast<int>(std::floor(
+    latencyPadSamples_ = std::clamp(static_cast<int>(protocodus::dsp::math::Floor(
         maximumLatencySamples() - runningLatencySamples(oversampling_) + 0.5)),
         0, latencyPadRingSize - 1);
     latencyPadLeft_.fill(0.0f);
@@ -7310,7 +7256,7 @@ int YouKnowEngine::getProcessingLatencySamples() const noexcept
     // reads it. The second local IC6 FIR adds the same48 internal samples:
     // the full ordinary-rate product report is120, raw remains41.
     return static_cast<int>(
-        std::floor(maximumLatencySamples() + 0.5));
+        protocodus::dsp::math::Floor(maximumLatencySamples() + 0.5));
 }
 
 void YouKnowEngine::applyLatencyPad(float& left, float& right) noexcept
@@ -7439,9 +7385,7 @@ void YouKnowEngine::reset()
     rescanPreviousUnisonMembers_.fill(false);
     rescanUnisonMidiValid_ = false;
     rescanUnisonMidi_ = 60.0f;
-    noiseState_ = 0x6d2b79f5u;
-    noiseGaussianSpare_ = 0.0f;
-    noiseGaussianSpareValid_ = false;
+    noiseRandom_ = protocodus::dsp::math::Random(0x6d2b79f5u);
     // Both the live value and the target, or a run that stopped with the bender
     // pushed over would start the next one there: hosts are not obliged to
     // resend a neutral controller when the transport restarts, and nothing
@@ -7610,12 +7554,12 @@ EngineParameters YouKnowEngine::sanitise(const EngineParameters& parameters) noe
 // voices each writing the same three values.
 void YouKnowEngine::updateSharedHighPass(const EngineParameters& parameters) noexcept
 {
-    voiceBusCouplingG_ = std::tan(
+    voiceBusCouplingG_ = protocodus::dsp::math::Tan(
         pi * voiceBusCouplingCornerHz(parameters.highPass)
         * inverseOversampledRate_);
     const float corner = highPassCornerHz(parameters.highPass);
     highPassG_ =
-        std::tan(pi * std::min(corner, static_cast<float>(oversampledRate_) * 0.45f)
+        protocodus::dsp::math::Tan(pi * std::min(corner, static_cast<float>(oversampledRate_) * 0.45f)
                  * inverseOversampledRate_);
     highPassShelf_ = highPassShelfGain(parameters.highPass);
     highPassHigh_ = highPassHighGain(parameters.highPass);
@@ -7915,7 +7859,7 @@ bool YouKnowEngine::receiveOriginalPerformanceMidi(
     if (!originalPerformanceEnabled_ || !prepared_)
         return false;
     if (originalPerformance_.message(bytes,
-            static_cast<std::uint64_t>(std::floor(firmwareSerialAudioStates_))))
+            static_cast<std::uint64_t>(protocodus::dsp::math::Floor(firmwareSerialAudioStates_))))
     {
         // This complete-message API and controller setters share one ordered
         // input stream. Remember accepted raw requests too, or a later setter
@@ -7987,7 +7931,7 @@ void YouKnowEngine::setParameters(const EngineParameters& parameters,
         firmwareSerialConfiguration_.inputs=originalPerformanceAdc(next);
         if (startupSnapshot && originalPerformance_.pending()==0) originalPerformance_.reset(next);
         else if (!originalPerformance_.parameters(next,
-                   static_cast<std::uint64_t>(std::floor(firmwareSerialAudioStates_)), source)) {
+                   static_cast<std::uint64_t>(protocodus::dsp::math::Floor(firmwareSerialAudioStates_)), source)) {
             originalParameterOverflow=true;
         }
     }
@@ -8323,7 +8267,7 @@ void YouKnowEngine::updateOriginalUnisonCardGains(bool prime) noexcept
             {
                 originalUnisonCardTarget_[index] = target;
                 const int samples = std::max(1, static_cast<int>(
-                    std::ceil(originalUnisonCardTransitionSeconds * sampleRate_)));
+                    protocodus::dsp::math::Ceil(originalUnisonCardTransitionSeconds * sampleRate_)));
                 originalUnisonCardSamplesRemaining_[index] = samples;
                 originalUnisonCardStep_[index] = (target - originalUnisonCardGain_[index])
                     / static_cast<float>(samples);
@@ -8843,7 +8787,7 @@ void YouKnowEngine::noteOnFromLocalKeyboard(int midiNote, float velocity)
         // Its retained UI wire pitch is independent of host MIDI bookkeeping.
         const std::array<std::uint8_t,3> message { 0x90,
             static_cast<std::uint8_t>(pitch), static_cast<std::uint8_t>(
-                std::clamp(std::lround(sanitised(velocity,1.f)*127.f),0l,127l)) };
+                std::clamp(protocodus::dsp::math::Lround(sanitised(velocity,1.f)*127.f),0l,127l)) };
         if (!originalPerformance_.message(message,
                 static_cast<std::uint64_t>(firmwareSerialAudioStates_)))
         { allNotesOff(); originalPerformanceHealthy_ = false; }
@@ -8894,7 +8838,7 @@ void YouKnowEngine::noteOn(int midiNote, float velocity)
         heldNoteCounts_[static_cast<std::size_t>(midiNote)]=velocity>0.f?1:0;
         heldNoteVelocities_[static_cast<std::size_t>(midiNote)]=velocity;
         const std::array<std::uint8_t,3> message{0x90,static_cast<std::uint8_t>(pitch),
-            static_cast<std::uint8_t>(std::clamp(std::lround(sanitised(velocity,1.f)*127.f),0l,127l))};
+            static_cast<std::uint8_t>(std::clamp(protocodus::dsp::math::Lround(sanitised(velocity,1.f)*127.f),0l,127l))};
         if (!originalPerformance_.message(message,static_cast<std::uint64_t>(firmwareSerialAudioStates_))) { allNotesOff(); originalPerformanceHealthy_=false; }
         return;
     }
@@ -9113,11 +9057,11 @@ void YouKnowEngine::refreshFirmwareControlTrace(bool initialise) noexcept
         putWord(0x58, envelopeAttackIncrement(p.lfoDelay));
         putWord(0x6c, lfoDelayFadeIncrement(p.lfoDelay));
     }
-    ram[0x61] = static_cast<std::uint8_t>(std::abs(tune));
+    ram[0x61] = static_cast<std::uint8_t>(absInt(tune));
     ram[0x63] = static_cast<std::uint8_t>(2u * storedControlByte(modWheelTarget_));
     ram[0x64] = static_cast<std::uint8_t>((ram[0x63] * controlAdcByte(p.benderLfoDepth)) >> 8);
-    putWord(0x65, static_cast<unsigned>(std::abs(vcfBendCountsWord(bend, controlAdcByte(p.benderVcfDepth)))));
-    putWord(0x68, static_cast<unsigned>(std::abs(dcoBendWordForCommand(bend, controlAdcByte(p.benderDcoDepth)))));
+    putWord(0x65, static_cast<unsigned>(absInt(vcfBendCountsWord(bend, controlAdcByte(p.benderVcfDepth)))));
+    putWord(0x68, static_cast<unsigned>(absInt(dcoBendWordForCommand(bend, controlAdcByte(p.benderDcoDepth)))));
     ram[0x7d] = portamentoIncrement(portamentoTravelAdcFraction(p.portamento));
     ram[0x07] = ram[0x08] = ram[0x10] = ram[0x11] = ram[0x33] = 0;
     for (int card = 0; card < hardwareVoices; ++card)
@@ -9135,9 +9079,9 @@ void YouKnowEngine::refreshFirmwareControlTrace(bool initialise) noexcept
             ? static_cast<float>(voice.rootMidi + p.keyTranspose) : voice.targetMidi;
         // The optional host transpose extends below the board's unsigned byte;
         // this profile clamps that extension at zero, explicitly like RAM.
-        ram[9 + card] = static_cast<std::uint8_t>(std::clamp(std::lround(target), 0L, 255L));
+        ram[9 + card] = static_cast<std::uint8_t>(std::clamp(protocodus::dsp::math::Lround(target), 0L, 255L));
         putWord(0x71 + 2 * card, static_cast<unsigned>(std::clamp(
-            std::lround(voice.currentMidi * 256.0f), 0L, 65535L)));
+            protocodus::dsp::math::Lround(voice.currentMidi * 256.0f), 0L, 65535L)));
         putWord(0x27 + 2 * card, env.level);
     }
     // This no-interrupt profile freezes the lower ADC bank with zero raw
@@ -9666,7 +9610,7 @@ void YouKnowEngine::setPitchBend(float normalisedBipolar) noexcept
         const float value=std::clamp(sanitised(normalisedBipolar,0.f),-1.f,1.f);
         if(value==pitchBendTarget_) return;
         pitchBendTarget_=value;
-        const unsigned bend=static_cast<unsigned>(std::clamp(std::lround(8192.f+8192.f*value),0l,16383l));
+        const unsigned bend=static_cast<unsigned>(std::clamp(protocodus::dsp::math::Lround(8192.f+8192.f*value),0l,16383l));
         const std::array<std::uint8_t,3> message{0xe0,static_cast<std::uint8_t>(bend&127),static_cast<std::uint8_t>(bend>>7)};
         if (!originalPerformance_.continuousMessage(message,static_cast<std::uint64_t>(firmwareSerialAudioStates_))) { allNotesOff(); originalPerformanceHealthy_=false; }
         return;
@@ -9682,7 +9626,7 @@ void YouKnowEngine::setModWheel(float amount) noexcept
         const float value=clamp01(sanitised(amount,0.f));
         if(value==modWheelTarget_) return;
         modWheelTarget_=value;
-        const std::array<std::uint8_t,3> message{0xb0,1,static_cast<std::uint8_t>(std::lround(value*127.f))};
+        const std::array<std::uint8_t,3> message{0xb0,1,static_cast<std::uint8_t>(protocodus::dsp::math::Lround(value*127.f))};
         if (!originalPerformance_.continuousMessage(message,static_cast<std::uint64_t>(firmwareSerialAudioStates_))) { allNotesOff(); originalPerformanceHealthy_=false; }
         return;
     }
@@ -9830,7 +9774,7 @@ void YouKnowEngine::advanceSilentLfoSync(int numSamples) noexcept
     if (activeParameters_.lfoSyncRateHz > 0.0f)
     {
         lfoSyncPhase_ += static_cast<double>(activeParameters_.lfoSyncRateHz) * elapsed;
-        lfoSyncPhase_ -= std::floor(lfoSyncPhase_);
+        lfoSyncPhase_ -= protocodus::dsp::math::Floor(lfoSyncPhase_);
     }
     if (activeParameters_.lfoSyncDelaySeconds > 0.0f)
         lfoSyncDelayProgress_ = std::min(2.0, lfoSyncDelayProgress_
@@ -10018,7 +9962,7 @@ void YouKnowEngine::updateVoicePortamento(
     if (voice.glideSemitonesPerScan > 0.0f)
     {
         const float distance = voice.targetMidi - voice.currentMidi;
-        const float step = std::min(std::abs(distance), voice.glideSemitonesPerScan);
+        const float step = std::min(protocodus::dsp::math::Abs(distance), voice.glideSemitonesPerScan);
         voice.currentMidi += distance < 0.0f ? -step : step;
     }
     else
@@ -10135,7 +10079,7 @@ float YouKnowEngine::voiceVcfTarget(
     // dead zone where the old 255-step magnitude already added 16 counts.
     counts += static_cast<float>(vcfBendCountsWord_);
     counts += static_cast<float>(vcfKeyFollowCountsWord(
-        static_cast<std::int32_t>(std::lround(voice.currentMidi * 256.0f)),
+        static_cast<std::int32_t>(protocodus::dsp::math::Lround(voice.currentMidi * 256.0f)),
         storedControlByte(parameters.keyFollow)));
     // The firmware clamps the sum to its 14-bit accumulator -- so the digital
     // part of the control voltage can never ask for less than the law's base
@@ -10144,7 +10088,7 @@ float YouKnowEngine::voiceVcfTarget(
     // the audio grid, below the converter's own resolution, exactly where
     // the hardware's trimmers sit.
     counts = std::clamp(counts, 0.0f, vcfCountsCeiling);
-    const float code = vcfDacCountStep * std::floor(counts / vcfDacCountStep);
+    const float code = vcfDacCountStep * static_cast<float>(protocodus::dsp::math::Floor(static_cast<double>(counts / vcfDacCountStep)));
     // Apply the retained effective cutoff boundary offsets after digital
     // quantization, so the hold slews toward that persistent target. The
     // nominal count conversion assigns the mid-scale boundary 23.31 cents
@@ -10368,13 +10312,13 @@ void YouKnowEngine::advanceEnvelopeHolds(
             initialiseVoiceVcaJunctionCharge(voice);
             const auto& circuit = voiceVcaJunctionCircuit();
             const double temperature = cards_[index].vcaJunctionCelsius;
-            const double fast = std::abs(input.exponential) > 1.0e-12
+            const double fast = protocodus::dsp::math::Abs(input.exponential) > 1.0e-12
                 ? std::min(seconds, 16.0 * input.tau) : 0.0;
             if (fast > 0.0)
                 voice.vcaJunctionCharge = circuit.advanceDriven(
                     voice.vcaJunctionCharge, fast, temperature,
                     [&input](double t) { return input.at(t); },
-                    std::max(1, static_cast<int>(std::ceil(4.0 * fast / input.tau))));
+                    std::max(1, static_cast<int>(protocodus::dsp::math::Ceil(4.0 * fast / input.tau))));
             const double rest = seconds - fast;
             if (rest > 0.0)
             {
@@ -10395,12 +10339,12 @@ void YouKnowEngine::advanceEnvelopeHolds(
             // initial step. Quarter-tau RK stages integrate that trajectory;
             // the remaining slow C58 interval uses eight stages as it does
             // near its nonlinear knee. The voltage itself remains exact.
-            const double fast = std::abs(input.exponential) > 1.0e-12
+            const double fast = protocodus::dsp::math::Abs(input.exponential) > 1.0e-12
                 ? std::min(seconds, 16.0 * input.tau) : 0.0;
             if (fast > 0.0)
                 control = circuit.advanceDriven(control, fast,
                     [&input](double t) { return input.at(t); },
-                    std::max(1, static_cast<int>(std::ceil(4.0 * fast / input.tau))));
+                    std::max(1, static_cast<int>(protocodus::dsp::math::Ceil(4.0 * fast / input.tau))));
             const double rest = seconds - fast;
             if (rest > 0.0)
             {
@@ -10559,7 +10503,7 @@ void YouKnowEngine::scheduleUpcomingDcoPitchPrestages(
         // a phase lying within 1e-12 of a boundary belong to that boundary,
         // exactly as the queue comparison does.
         const double intervalsToT = std::max(
-            1.0, std::ceil(
+            1.0, protocodus::dsp::math::Ceil(
                 (nominalEventPhase - phase - 1.0e-12)
                 / phasePerInternalSample));
         const double statesToPrestage =
@@ -10651,8 +10595,8 @@ float YouKnowEngine::CircuitDerivedResonanceProfile::loopGain(
 double YouKnowEngine::CircuitDerivedResonanceProfile::junctionSeriesOhms() noexcept
 {
     const double is = junctionReferenceCollectorAmps
-        / std::expm1(junctionReferenceVbe / junctionThermalVolts);
-    const double vbe = junctionThermalVolts * std::log1p(serviceCollectorAmps / is);
+        / protocodus::dsp::math::Expm1(junctionReferenceVbe / junctionThermalVolts);
+    const double vbe = junctionThermalVolts * protocodus::dsp::math::Log1p(serviceCollectorAmps / is);
     constexpr double alpha = junctionBeta / (junctionBeta + 1.0);
     return (static_cast<double>(standoffVolts) + controlFullScaleVolts - vbe)
          * alpha / serviceCollectorAmps;
@@ -10668,16 +10612,16 @@ double YouKnowEngine::CircuitDerivedResonanceProfile::junctionCollectorCurrent(
     constexpr double alpha = junctionBeta / (junctionBeta + 1.0);
     const double rs = junctionSeriesOhms();
     const double is = junctionReferenceCollectorAmps
-        / std::expm1(junctionReferenceVbe / junctionThermalVolts);
+        / protocodus::dsp::math::Expm1(junctionReferenceVbe / junctionThermalVolts);
     const double scale = alpha * junctionThermalVolts / rs;
-    const double v = std::log(is / scale) + holdVolts / junctionThermalVolts
+    const double v = protocodus::dsp::math::Log(is / scale) + holdVolts / junctionThermalVolts
                    + is / scale;
-    double y = v > 1.0 ? v - std::log(v) : std::exp(v);
+    double y = v > 1.0 ? v - protocodus::dsp::math::Log(v) : protocodus::dsp::math::Exp(v);
     for (int iteration = 0; iteration < 12; ++iteration)
     {
-        const double delta = (y + std::log(y) - v) * y / (y + 1.0);
+        const double delta = (y + protocodus::dsp::math::Log(y) - v) * y / (y + 1.0);
         y -= delta;
-        if (std::abs(delta) <= 1.0e-15 * y) break;
+        if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y) break;
     }
     return scale * y - is;
 }
@@ -10749,16 +10693,16 @@ double YouKnowEngine::CircuitDerivedNoiseLevelProfile::junctionCollectorCurrent(
     constexpr double conductance = 1.0 / trimSeriesOhms + 1.0 / r114Ohms;
     constexpr double currentScale = alpha * conductance * junctionThermalVolts;
     const double scaleAmps = junctionReferenceCollectorAmps
-        / std::expm1(junctionReferenceVbe / junctionThermalVolts);
-    const double v = std::log(scaleAmps / currentScale)
+        / protocodus::dsp::math::Expm1(junctionReferenceVbe / junctionThermalVolts);
+    const double v = protocodus::dsp::math::Log(scaleAmps / currentScale)
         + (holdVolts / trimSeriesOhms - static_cast<double>(negativeRailVolts) / r114Ohms
            + scaleAmps / alpha) / (conductance * junctionThermalVolts);
-    double y = v > 1.0 ? v - std::log(v) : std::exp(v);
+    double y = v > 1.0 ? v - protocodus::dsp::math::Log(v) : protocodus::dsp::math::Exp(v);
     for (int iteration = 0; iteration < 12; ++iteration)
     {
-        const double delta = (y + std::log(y) - v) * y / (y + 1.0);
+        const double delta = (y + protocodus::dsp::math::Log(y) - v) * y / (y + 1.0);
         y -= delta;
-        if (std::abs(delta) <= 1.0e-15 * y)
+        if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y)
             break;
     }
     return currentScale * y - scaleAmps;
@@ -11127,7 +11071,7 @@ YouKnowEngine::SteadyDcoCycle YouKnowEngine::steadyDcoCycle(
             const double tau = dcoResetCalibration_.dischargeOhms
                              * parts.capacitance(activeParameters_.calibration);
             const double target = dcoResetCalibration_.clampVolts + slope * tau;
-            const double loss = -std::expm1(-gate / tau);
+            const double loss = -protocodus::dsp::math::Expm1(-gate / tau);
             // Periodic fixed point of discharge followed by constant-current
             // charge. Gate overlap means continuously active reset. The supply
             // bounds both the charging plateau and a high reset asymptote.
@@ -11183,7 +11127,7 @@ float YouKnowEngine::steadyDcoPulseDuty(const Voice& voice) const noexcept
                 : (threshold <= cycle.troughVolts ? rise : 0.0);
             double highReset = cycle.resetSeconds;
             if (threshold > cycle.troughVolts)
-                highReset = std::clamp(cycle.resetTauSeconds * std::log(
+                highReset = std::clamp(cycle.resetTauSeconds * protocodus::dsp::math::Log(
                     (cycle.peakVolts - cycle.resetTargetVolts)
                     / (threshold - cycle.resetTargetVolts)), 0.0, cycle.resetSeconds);
             return static_cast<float>((highRise + highReset) / cycle.periodSeconds);
@@ -11402,11 +11346,11 @@ void YouKnowEngine::addDcoResetCurvature(
     for (int piece = 0; piece <= correctionOversample && consumed < seconds; ++piece)
     {
         const double t = elapsed + consumed;
-        const double nextCell = (std::floor(t / cell + 1e-10) + 1.0) * cell;
+        const double nextCell = (protocodus::dsp::math::Floor(t / cell + 1e-10) + 1.0) * cell;
         const double dt = std::min(seconds - consumed, nextCell - t);
         if (!(dt > 0.0))
             break;
-        const double change = slope * std::expm1(-dt / dco.resetTimeConstant);
+        const double change = slope * protocodus::dsp::math::Expm1(-dt / dco.resetTimeConstant);
         const double centroid = DcoResetCircuit::curvatureCentroid(dco.resetTimeConstant, dt);
         addDcoSlope(voice, change * interval, (interval - t - centroid) / interval);
         slope += change;
@@ -11498,7 +11442,7 @@ void YouKnowEngine::advanceThermalWarmup() noexcept
     // six times the price.
     if (thermalStartsSettled_)
         return;
-    const float fraction = 1.0f - std::exp(
+    const float fraction = 1.0f - protocodus::dsp::math::Exp(
         -static_cast<float>(thermalWarmupSeconds_)
             / static_cast<float>(thermalWarmupTimeConstantSeconds));
     if (fraction != thermalWarmupFraction_)
@@ -11511,7 +11455,7 @@ float YouKnowEngine::railRipplePeakVolts() noexcept
         / (2.0f * mainsFrequencyHz * railReservoirFarads);
     const float fundamentalPeak = sawtoothPeakToPeak / (0.5f * twoPi);
     return fundamentalPeak
-        * std::pow(10.0f, -railRegulatorRippleRejectionDb / 20.0f);
+        * static_cast<float>(protocodus::dsp::math::Pow(10.0, static_cast<double>(-railRegulatorRippleRejectionDb / 20.0f)));
 }
 
 void YouKnowEngine::advanceRailRipple(
@@ -11530,14 +11474,14 @@ void YouKnowEngine::advanceRailRipple(
     if (railRipplePhase_ >= static_cast<double>(twoPi))
         railRipplePhase_ -= static_cast<double>(twoPi);
     railRippleVolts_ = railRipplePeakVolts_
-        * static_cast<float>(std::sin(railRipplePhase_));
+        * static_cast<float>(protocodus::dsp::math::Sin(railRipplePhase_));
 }
 
 float YouKnowEngine::converterHoldDroopVoltsPerSecond(
     float followerBiasAmps, float boardCelsius) noexcept
 {
     const float bias = followerBiasAmps
-        * std::exp2((boardCelsius - 25.0f) / fetBiasDoublingCelsius);
+        * protocodus::dsp::math::Exp2((boardCelsius - 25.0f) / fetBiasDoublingCelsius);
     return (hd14051OffLeakageAmps + bias) / converterHoldFarads;
 }
 
@@ -11648,7 +11592,7 @@ void YouKnowEngine::refreshJackBoardTemperature(
     // measured, so it reads the one chassis warm-up the model has, like
     // every part off the cards. IC5's data-sheet floor is a stated 25 C
     // band figure with no temperature coefficient, and is left at it.
-    jackBoardJohnsonScale_ = std::sqrt(
+    jackBoardJohnsonScale_ = protocodus::dsp::math::Sqrt(
         (jackBoardCelsius_ + 273.15f) / outputNoiseTemperatureKelvin);
 }
 
@@ -11802,7 +11746,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
             dco.rampValue > positiveBaseRail;
         const double chargingRailSeconds = exponentialReset
             ? (dco.resetTargetValue > positiveBaseRail
-                ? dco.resetTimeConstant * std::log(
+                ? dco.resetTimeConstant * protocodus::dsp::math::Log(
                     (dco.resetTargetValue - dco.rampValue)
                     / (dco.resetTargetValue - positiveBaseRail))
                 : std::numeric_limits<double>::infinity())
@@ -11846,7 +11790,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
                     ? thresholdSlope / rampSlopeVolts : -1.0;
                 if (ratio > 0.0 && ratio < 1.0)
                 {
-                    const double stationary = -dco.resetTimeConstant * std::log(ratio);
+                    const double stationary = -dco.resetTimeConstant * protocodus::dsp::math::Log(ratio);
                     if (stationary > 0.0 && stationary < segment)
                     {
                         boundaries[1] = stationary;
@@ -11886,7 +11830,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
                     }
                 }
             }
-            else if (std::abs(relativeSlope) > 1.0e-14)
+            else if (protocodus::dsp::math::Abs(relativeSlope) > 1.0e-14)
             {
                 const double crossing = (threshold - rampVolts)
                                       / relativeSlope;
@@ -12636,10 +12580,10 @@ float YouKnowEngine::applyVoiceFilterShotNoise(
         ? resonanceHeadroomFor(h)
         : VoicedResonanceCompatibilityProfile::loopHeadroomVolts;
     // Reuse the already qualified pair kernel on the shipped numerical
-    // path (absolute tanh error <=4.31e-7); Exact retains libm. Noise density
-    // introduces no differently voiced saturation or fitted amplitude.
+    // path (absolute tanh error <=4.31e-7); Exact uses FastMath::Tanh (2 ulp
+    // of libm). Noise density introduces no differently voiced saturation.
     const auto pair=[fast=(local ? context->tanhMode : activeParameters_.vcfTanhMode)!=VcfTanhMode::Exact](double x) {
-        return fast?polyZonedTanhImpl(x):std::tanh(x);
+        return fast?polyZonedTanhImpl(x):protocodus::dsp::math::Tanh(x);
     };
     const double resY=pair((midpoint[3]
         -filter.inputCompensationCoefficient*frame.shotNoiseInput
@@ -12764,9 +12708,7 @@ float YouKnowEngine::finishVoiceFilter(Voice& voice,
         if (!saturate) return volts;
         if (!evidenceVca) return VoiceVcaSignalLaw::shape(volts);
         const double drive = static_cast<double>(volts) / headroom;
-        const double square = drive * drive;
-        return static_cast<float>(headroom * (square < 1
-            ? drive * vcfInnerTanhFactor(square) : OtaCascade::zonedHermiteTanh(drive)));
+        return static_cast<float>(headroom * protocodus::dsp::math::TanhFast(drive));
     };
     // This fixed gain was formerly lost when the physical BA662 law was
     // normalized to unity. Apply it in volts before the 2.6-V model-unit
@@ -12828,7 +12770,7 @@ float YouKnowEngine::finishVoiceFilter(Voice& voice,
         || (activeParameters_.enableVoiceVcaAntialias
             && voiceVcaAntialiasKernel_.factor > 1)
         ? shape(drive) * voice.vca * serviceGain * voltsToSample : output;
-    voice.energy += voiceEnergyFollower_ * (std::abs(energyOutput) - voice.energy);
+    voice.energy += voiceEnergyFollower_ * (protocodus::dsp::math::Abs(energyOutput) - voice.energy);
     return finiteValue(output) ? output : 0.0f;
 }
 
@@ -12851,7 +12793,7 @@ void YouKnowEngine::resetVoiceFilterIsland(Voice& voice, bool warm) noexcept
             (voice.filterIsland.frames - 1) & (VoiceRateIsland<VoiceFilterIslandContext>::ringSize - 1))];
         const double ratio = voice.islandBaseRate > 0 ? voice.islandBaseRate / oversampledRate_ : 1.0;
         for (auto& omega : previous.omega) omega = static_cast<float>(omega * ratio);
-        previous.couplingG = static_cast<float>(std::tan(std::atan(static_cast<double>(previous.couplingG))
+        previous.couplingG = static_cast<float>(protocodus::dsp::math::Tan(protocodus::dsp::math::Atan(static_cast<double>(previous.couplingG))
             * ratio * voice.islandFactor / voiceVcaAntialiasKernel_.factor));
     }
     else if (warm)
@@ -12987,7 +12929,7 @@ YouKnowEngine::prepareVoiceFilterIslandContext(
     {
         voice.islandCouplingBase = card.vcaInputCouplingG;
         voice.islandCouplingLocal = static_cast<float>(
-            std::tan(std::atan(static_cast<double>(card.vcaInputCouplingG)) / factor));
+            protocodus::dsp::math::Tan(protocodus::dsp::math::Atan(static_cast<double>(card.vcaInputCouplingG)) / factor));
         voice.islandFactor = factor;
     }
     context.couplingG = voice.islandCouplingLocal;
@@ -13166,9 +13108,7 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
             else
             {
                 const double normalized = drive / static_cast<double>(c.vcaHeadroom);
-                const double square = normalized * normalized;
-                shaped = static_cast<float>(c.vcaHeadroom * (square < 1
-                    ? normalized * vcfInnerTanhFactor(square) : OtaCascade::zonedHermiteTanh(normalized)));
+                shaped = static_cast<float>(c.vcaHeadroom * protocodus::dsp::math::TanhFast(normalized));
             }
         }
         const double gain = c.vcaControl.valid()
@@ -13182,7 +13122,7 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
             if (c.character != 0 && gain > 0)
             {
                 const double tail = c.peakTailAmps * gain;
-                const double pair = polyZonedTanhImpl(drive / static_cast<double>(c.vcaHeadroom));
+                const double pair = protocodus::dsp::math::TanhFast(drive / static_cast<double>(c.vcaHeadroom));
                 const double psd = OtaShotNoise::currentPsd(tail, pair)
                     + (c.has(Context::Mirror) ? Ba662Noise::outputMirrorCurrentPsd(tail, pair) : 0.0)
                     + (c.has(Context::TailMirror) ? Ba662Noise::tailMirrorCurrentPsd(tail, pair, c.kelvin) : 0.0);
@@ -13493,9 +13433,7 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
             else
             {
                 const double normalized = drive / static_cast<double>(c.vcaHeadroom);
-                const double square = normalized * normalized;
-                shaped = static_cast<float>(c.vcaHeadroom * (square < 1
-                    ? normalized * vcfInnerTanhFactor(square) : OtaCascade::zonedHermiteTanh(normalized)));
+                shaped = static_cast<float>(c.vcaHeadroom * protocodus::dsp::math::TanhFast(normalized));
             }
         }
         const double gain = c.vcaControl.valid()
@@ -13509,7 +13447,7 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
             if (c.character != 0 && gain > 0)
             {
                 const double tail = c.peakTailAmps * gain;
-                const double pair = polyZonedTanhImpl(drive / static_cast<double>(c.vcaHeadroom));
+                const double pair = protocodus::dsp::math::TanhFast(drive / static_cast<double>(c.vcaHeadroom));
                 const double psd = OtaShotNoise::currentPsd(tail, pair)
                     + (c.has(Context::Mirror) ? Ba662Noise::outputMirrorCurrentPsd(tail, pair) : 0.0)
                     + (c.has(Context::TailMirror) ? Ba662Noise::tailMirrorCurrentPsd(tail, pair, c.kelvin) : 0.0);
@@ -13981,7 +13919,7 @@ OutputSummerAntialias::Context YouKnowEngine::outputSummerHostNoiseContext() noe
     const double downstream = totalLatencySamples(oversampling_)
         - static_cast<double>(correctionHalfWidth)/oversampling_
         + static_cast<double>(oversampling_-1)/oversampling_ + latencyPadSamples_;
-    const int whole = static_cast<int>(std::floor(downstream));
+    const int whole = static_cast<int>(protocodus::dsp::math::Floor(downstream));
     const double fraction = downstream-whole;
     const auto a = outputSummerHostContexts_[static_cast<std::size_t>(
         (w-whole+latencyPadRingSize)&(latencyPadRingSize-1))];
@@ -14116,7 +14054,7 @@ void YouKnowEngine::processOutputSummer(float& wetLeft,float& wetRight,
                 / (1.0 + outputSummerFeedbackOhms / outputSummerDryInputOhms
                        + ratio * outputSummerFeedbackOhms / outputSummerWetInputOhms);
             outputFiniteWetPole_ = OutputJackLowPass::coefficients(corner, oversampledRate_);
-            outputFiniteWetBandwidthBlend_ = static_cast<float>(1.0 - std::exp(
+            outputFiniteWetBandwidthBlend_ = static_cast<float>(1.0 - protocodus::dsp::math::Exp(
                 -2.0 * numbers::pi * corner / oversampledRate_));
             outputFiniteWetRatio_ = ratio;
         }
@@ -14199,7 +14137,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
         // here; ceil() used to disagree with the float crumb the subtraction
         // leaves at 8, 48, 192, 384 and 768 kHz and split a second time.
         const int samplesUntilZero = std::max(
-            1, static_cast<int>(std::floor(
+            1, static_cast<int>(protocodus::dsp::math::Floor(
                    rateTransitionGain_ / rateTransitionStep_ + 0.5f)));
         if (samplesUntilZero < numSamples)
         {
@@ -14227,7 +14165,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
     // every nonlinear circuit's input voltage unchanged.
     const float unisonOutputTarget = activeParameters_.keyMode == KeyMode::Unison
         ? unisonOutputLevel : 1.0f;
-    const double outputTrimTargetGain = std::pow(
+    const double outputTrimTargetGain = protocodus::dsp::math::Pow(
         10.0, static_cast<double>(activeParameters_.outputTrimDb) / 20.0);
     if (!panelGlidePrimed_)
     {
@@ -14242,7 +14180,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
     {
         unisonOutputTarget_ = unisonOutputTarget;
         unisonOutputSamplesRemaining_ = std::max(1, static_cast<int>(
-            std::ceil(unisonOutputTransitionSeconds * sampleRate_)));
+            protocodus::dsp::math::Ceil(unisonOutputTransitionSeconds * sampleRate_)));
         unisonOutputStep_ = (unisonOutputTarget_ - unisonOutputGain_)
             / static_cast<float>(unisonOutputSamplesRemaining_);
     }
@@ -14638,8 +14576,6 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             // magnitude path removes most of the raw TPT reference's extra
             // Nyquist-zero loss (3.85dB at16k, 8.59dB at20k on48k/1x).
             // The source calibration and Gaussian draws stay unchanged.
-            if (noiseState_ == 0u)
-                noiseState_ = 0x6d2b79f5u;
             const float rawNoise =
                 gaussianFromNoiseState() * noiseRateScale_
                 * mainNoiseSourceScale;
@@ -15303,7 +15239,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             const float outputCouplingCorner = 1.0f
                 / (twoPi * outputCouplingCapacitanceF
                    * outputCouplingNetwork.resistance);
-            outputCouplingG_ = std::tan(
+            outputCouplingG_ = protocodus::dsp::math::Tan(
                 pi * outputCouplingCorner * inverseSampleRate_);
             // Preserve the above-Nyquist circuit's in-band magnitude at
             // ordinary host rates; derivation in YouKnowOutputJack.h.
@@ -15315,11 +15251,11 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                 : 0.0f;
             outputCouplingCacheKey = outputCouplingKey;
             outputCouplingCacheGain = outputCouplingGain;
-            const float passiveNoiseDensity = std::sqrt(
+            const float passiveNoiseDensity = protocodus::dsp::math::Sqrt(
                 4.0f * boltzmannConstant * outputNoiseTemperatureKelvin
                 * outputJackNoiseResistance(glidedVolume_));
             outputPassiveNoiseScale = passiveNoiseDensity
-                * std::sqrt(1.5f * static_cast<float>(sampleRate_))
+                * protocodus::dsp::math::Sqrt(1.5f * static_cast<float>(sampleRate_))
                 * voltsToSample;
             outputCouplingCacheNoiseScale = outputPassiveNoiseScale;
             outputCouplingCacheValid = true;
@@ -15354,7 +15290,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
         const float openScale = coefficients.outputSummerMutedNoiseScale;
         const float closedScale = coefficients.outputSummerNoiseScale;
         const float summerNoiseScale = (continuousWetNoise
-            ? static_cast<float>(std::sqrt(openScale*openScale
+            ? static_cast<float>(protocodus::dsp::math::Sqrt(openScale*openScale
                 + summerHostContext.wetRatio*(closedScale*closedScale-openScale*openScale)))
             : (summerWetConnected ? closedScale : openScale)) * jackBoardJohnsonScale_;
         outputLeft += outputNoiseLeft * summerNoiseScale;
@@ -15506,9 +15442,7 @@ double YouKnowEngine::serialRangeClockPhase(
     const double advanced = std::max(0.0, seconds) * frequency;
     const double tolerance = std::max(1.0e-15, (1.0 / oversampledRate_) * 1.0e-9) * frequency;
     const auto phase = [tolerance](double clocks) {
-        double result = std::fmod(clocks, 1.0);
-        if (result < 0.0)
-            result += 1.0;
+        double result = clocks - protocodus::dsp::math::Floor(clocks);
         return result <= tolerance || 1.0 - result <= tolerance ? 1.0 : result;
     };
     if (!clock.pending)
@@ -15595,7 +15529,7 @@ void YouKnowEngine::applySerialVoiceRange(
         addDcoSlope(voice, dcoCorrectionSlope((newSlope - oldSlope) / oversampledRate_), samplesAgo);
     if (dco.pitState != Dco::PitState::stopped && dco.pitClocksToEvent > 0.0)
         dco.pitClocksToEvent = newFalling
-            + std::max(0.0, std::round(dco.pitClocksToEvent - oldFalling));
+            + std::max(0.0, protocodus::dsp::math::Round(dco.pitClocksToEvent - oldFalling));
     updateActiveDcoPeriod(dco, next);
 }
 

@@ -1,7 +1,8 @@
 #include "YouKnowSysEx.h"
 
+#include "ProtocodusDSP/Math/Builtins.h"
+
 #include <algorithm>
-#include <cmath>
 
 namespace youknow::sysex
 {
@@ -23,12 +24,13 @@ std::uint8_t byteFromTravel(float travel) noexcept
     // as whatever byte this platform's rounding happens to produce.
     // Infinities clamp to the nearer end of the travel like any other
     // out-of-range value.
-    if (std::isnan(travel))
+    if (!(travel == travel))
         return 0;
     const float clamped = std::clamp(travel, 0.0f, 1.0f);
     // Round rather than truncate, so a value written and read back lands on the
     // same step instead of drifting a step down every trip.
-    const int scaled = static_cast<int>(std::lround(clamped * fullScale));
+    const int scaled = static_cast<int>(protocodus::dsp::math::Lround(
+        static_cast<double>(clamped * fullScale)));
     return static_cast<std::uint8_t>(std::clamp(scaled, 0, 127));
 }
 

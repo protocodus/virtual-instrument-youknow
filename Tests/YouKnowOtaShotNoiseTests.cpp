@@ -30,12 +30,12 @@ struct YouKnowTestAccess {
     static auto establishedRandom(const YouKnowEngine&e) {
         std::array<std::uint32_t,YouKnowEngine::maxVoices> cards{};
         for(int i=0;i<YouKnowEngine::maxVoices;++i)cards[i]=e.voices_[i].noiseState;
-        return std::tuple{e.noiseState_,e.noiseGaussianSpare_,e.noiseGaussianSpareValid_,cards};
+        return std::tuple{bitCast<std::uint64_t>(e.noiseRandom_),cards};
     }
     static auto deviceRandom(const YouKnowEngine&e) {
-        std::array<std::tuple<std::uint32_t,double,bool>,YouKnowEngine::maxVoices*2> cards{};
+        std::array<std::uint64_t,YouKnowEngine::maxVoices*2> cards{};
         for(int i=0;i<YouKnowEngine::maxVoices;++i){const auto&a=e.voices_[i].filterShotRandom;const auto&b=e.voices_[i].vcaShotRandom;
-            cards[2*i]={a.state,a.spare,a.hasSpare};cards[2*i+1]={b.state,b.spare,b.hasSpare};}
+            cards[2*i]=bitCast<std::uint64_t>(a.rng);cards[2*i+1]=bitCast<std::uint64_t>(b.rng);}
         return cards;
     }
     static double filter(YouKnowEngine&e,double fc,double feedback=0) {

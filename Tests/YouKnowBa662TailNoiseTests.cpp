@@ -33,8 +33,8 @@ struct YouKnowTestAccess {
         YouKnowEngine::VoiceFilterFrame frame;frame.shotNoiseOrigin=f.state;frame.shotNoiseHeadroom=2*.026*(68000+560)/560;
         frame.shotNoiseFeedback=k;frame.shotNoiseOmega=2*std::numbers::pi*248/e.oversampledRate_;
         (void)e.applyVoiceFilterShotNoise(v,frame,static_cast<float>(f.state[3]));return v.filterShotCache.d[0];}
-    static auto streams(const YouKnowEngine&e){std::array<std::tuple<std::uint32_t,double,bool,std::uint32_t,double,bool,std::uint32_t>,YouKnowEngine::maxVoices>r{};
-        for(std::size_t i=0;i<r.size();++i){const auto&v=e.voices_[i];r[i]={v.filterShotRandom.state,v.filterShotRandom.spare,v.filterShotRandom.hasSpare,v.vcaShotRandom.state,v.vcaShotRandom.spare,v.vcaShotRandom.hasSpare,v.noiseState};}return std::pair{e.noiseState_,r};}
+    static auto streams(const YouKnowEngine&e){std::array<std::tuple<std::uint64_t,std::uint64_t,std::uint32_t>,YouKnowEngine::maxVoices>r{};
+        for(std::size_t i=0;i<r.size();++i){const auto&v=e.voices_[i];r[i]={bitCast<std::uint64_t>(v.filterShotRandom.rng),bitCast<std::uint64_t>(v.vcaShotRandom.rng),v.noiseState};}return std::pair{bitCast<std::uint64_t>(e.noiseRandom_),r};}
 };
 }
 namespace {

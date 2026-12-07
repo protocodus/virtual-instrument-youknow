@@ -31,11 +31,11 @@
 #include "YouKnowDcoReset.h"
 #include "YouKnowOriginalPerformance.h"
 
+#include "ProtocodusDSP/Math/Random.h"
 #include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
 
 #include <array>
 #include "YouKnowCompatibility.h"
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -4389,11 +4389,7 @@ private:
     // and C41 against R79 loads the OTA's output with a 4.82 kHz pole. Both
     // run at the internal rate; their states are physical node voltages, so
     // they survive a quality change like the coupling capacitors do.
-    std::uint32_t noiseState_ { 0x6d2b79f5u };
-    // Marsaglia's polar method yields two Gaussian deviates per accepted
-    // pair; the second waits here for the next internal sample.
-    float noiseGaussianSpare_ { 0.0f };
-    bool noiseGaussianSpareValid_ { false };
+    protocodus::dsp::math::Random noiseRandom_ { 0x6d2b79f5u };
     HighPass noiseSourceHighPass_;
     HighPass noiseSourceLowPass_;
     NoiseC41LowPass noiseSourceMagnitude_;
@@ -4445,7 +4441,7 @@ private:
     std::uint32_t headphoneIntrinsicNoiseStateLeft_ { 0x91ac6e27u };
     std::uint32_t headphoneIntrinsicNoiseStateRight_ { 0x2e735bd1u };
     std::uint32_t commonVcaNoiseState_ { 0x7f4a7c15u };
-    OtaShotNoise::Random commonVcaControlRandom_ {0x6412b9a7u};
+    OtaShotNoise::Random commonVcaControlRandom_ {protocodus::dsp::math::Random(0x6412b9a7u)};
     CommonVcaControlNoise commonVcaControlNoise_ {};
 
     float displayEnvelope_ { 0.0f };

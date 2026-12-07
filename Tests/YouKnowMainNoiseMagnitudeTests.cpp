@@ -28,7 +28,7 @@ struct YouKnowTestAccess
     static double previousSource(const YouKnowEngine& e)
     { return e.noiseSourceMagnitude_.previousSource; }
     static auto random(const YouKnowEngine& e)
-    { return std::tuple {e.noiseState_, e.noiseGaussianSpare_, e.noiseGaussianSpareValid_}; }
+    { return bitCast<std::uint64_t>(e.noiseRandom_); }
     static bool rebuildAtQualifiedSilence(YouKnowEngine& e, int factor)
     {
         // Isolate the rebuild boundary after the existing silence/fade policy
@@ -166,7 +166,7 @@ void chargeAndControl()
 struct Render
 {
     std::vector<float> left;
-    std::tuple<std::uint32_t, float, bool> random;
+    std::uint64_t random {};
 };
 Render render(double rate, bool corrected, int block)
 {
