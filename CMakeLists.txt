@@ -185,6 +185,7 @@ if(YOUKNOW_BUILD_FUZZER)
     endif()
     add_executable(YouKnowDspFuzz Tests/DspFuzz.cpp ${YOUKNOW_DSP_SOURCES})
     target_include_directories(YouKnowDspFuzz PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_link_libraries(YouKnowDspFuzz PRIVATE Protocodus::DSP)
     target_compile_features(YouKnowDspFuzz PRIVATE cxx_std_20)
     target_compile_options(YouKnowDspFuzz PRIVATE
         -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
