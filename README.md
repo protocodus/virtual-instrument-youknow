@@ -63,10 +63,14 @@ see [local listening renders](#local-listening-renders).
   renders differ sample for sample with unchanged ensemble moments and preset
   calibration; chorus BBD `xorshift32` streams remain unchanged for deterministic
   clock/packet oracle parity.
-- Delegated `YouKnowEngine::HighPass` to `OnePole::ProcessShelfFromTan` and
-  paired jack/headphone output Vicanek filters (`OutputNetwork`, `HeadphoneOutput`)
-  to `VicanekOnePolePair` (bit-identical on finite non-denormal audio, adding
-  denormal/non-finite state hygiene while preserving rollback semantics).
+- Delegated `YouKnowEngine::HighPass` to `OnePole::ProcessShelfFromTan` (now
+  returning `0.0f` cleanly on non-finite input and flushing states below
+  `1e-100` while preserving non-finite state reset to `0.0`), and delegated
+  the paired jack/headphone output Vicanek filters (`OutputNetwork`,
+  `HeadphoneOutput`) to `VicanekOnePolePair` (rounding consistently with their
+  scalar fallbacks: ~1 ULP FMA difference on Apple Silicon relative to `1.4.13`,
+  bit-identical on x86-64 SSE2, flushing differences below `1e-100` with
+  existing finite-output rollback preserved).
 
 ### 1.4.13 — 2026-12-07 — ProtocodusDSP v0.25.0 noise and math precision
 

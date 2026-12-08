@@ -15300,7 +15300,9 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             unitRms * wiperDrawRight);
         // Advance the independent PHONES route even while LINE is selected:
         // returning to it cannot resurrect stale capacitor/noise history. Its
-        // RNGs are separate, preserving every historical LINE random sequence.
+        // Random streams are separate from the LINE output/wiper streams
+        // (while Chorus retains xorshift32 for deterministic BBD clock/packet
+        // oracles).
         (void) headphoneOutput_.setVolume(glidedVolume_);
         (void) headphoneOutput_.setNoise(jackBoardCelsius_ + 273.15, parameters.calibration);
         const auto headphoneOutput = headphoneOutput_.process(

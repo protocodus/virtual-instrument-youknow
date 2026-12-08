@@ -641,6 +641,16 @@ struct YouKnowTestAccess
         return filter.process(input, g, shelfGain, highGain);
     }
 
+    static std::pair<float, double> highPassStep(
+        double initialState, float input, float g, float shelfGain,
+        float highGain) noexcept
+    {
+        YouKnowEngine::HighPass filter;
+        filter.state = initialState;
+        const float output = filter.process(input, g, shelfGain, highGain);
+        return { output, filter.state };
+    }
+
     static void forceNoiseSourceProcessingQuality(
         YouKnowEngine& engine, bool enabled) noexcept
     {
@@ -5041,18 +5051,29 @@ void testHighPassStateGuardSelfHeals()
            "HighPass::process did not reset a negative-infinite state to 0.0");
 
     // The healed state has to let the filter recover, not just stop the
-    // member itself from being NaN forever: the *next* call on the same
-    // object, after the poisoned one, must return a normal, finite output
-    // rather than continuing to propagate the poison through `low`/`high`
-    // indefinitely. (The poisoning call's own output is deliberately left
-    // unspecified here -- a future change that also sanitizes it would be
-    // strictly safer, not a regression.)
+    // member itself from being NaN forever: the poisoning call itself returns
+    // 0.0f, and the *next* call on the same object must return a normal, finite
+    // output rather than continuing to propagate poison indefinitely.
+    const auto poisonedStep = YouKnowTestAccess::highPassStep(
+        std::numeric_limits<double>::quiet_NaN(), 1.0f, g, 0.0f, 1.0f);
+    expect(poisonedStep.first == 0.0f && poisonedStep.second == 0.0,
+           "HighPass::process did not return 0.0f and reset state on NaN state");
+
+    const auto nonFiniteInputStep = YouKnowTestAccess::highPassStep(
+        0.25, std::numeric_limits<float>::quiet_NaN(), g, 0.0f, 1.0f);
+    expect(nonFiniteInputStep.first == 0.0f && nonFiniteInputStep.second == 0.0,
+           "HighPass::process did not return 0.0f and reset state on NaN input");
+
     const float recovered =
         YouKnowTestAccess::highPassOutputAfterPoisonedCallHeals(
             std::numeric_limits<double>::quiet_NaN(), 1.0f, g, 0.0f, 1.0f);
     expect(std::isfinite(recovered),
            "HighPass::process did not recover a finite output on the call "
            "after its state healed");
+    const float recoveredFromInput =
+        YouKnowTestAccess::highPassStep(nonFiniteInputStep.second, 1.0f, g, 0.0f, 1.0f).first;
+    expect(std::isfinite(recoveredFromInput),
+           "HighPass::process did not recover a finite output after NaN input");
 }
 
 void testBoostBranchMatchesItsNetworkAndKeepsItsCharge()
