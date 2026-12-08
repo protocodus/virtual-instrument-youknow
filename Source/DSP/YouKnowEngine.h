@@ -3492,7 +3492,7 @@ private:
         float agingCutoffCounts { 0.0f };
         float driftPhase { 0.0f };
         float driftValue { 0.0f };
-        std::uint32_t driftState { 1u };
+        protocodus::dsp::math::Random driftRandom { 1u };
         // Per-stage input offsets *of the differential pairs*, in volts at
         // the pair. The cascade's arithmetic runs in module-node volts, where
         // the pair sees everything through the anchored 560/68560 divider, so
@@ -3730,7 +3730,7 @@ private:
         bool pulseThresholdPrimed { false };
 
         float energy { 0.0f };
-        std::uint32_t noiseState { 1u };
+        protocodus::dsp::math::Random noiseRandom { 1u };
         OtaShotNoise::Random filterShotRandom {}, vcaShotRandom {};
         OtaShotNoise::Cache filterShotCache {};
         // The island frame whose first local interval last refreshed
@@ -3784,17 +3784,6 @@ private:
     static EngineParameters sanitise(const EngineParameters& parameters) noexcept;
     static std::uint32_t hash32(std::uint32_t value) noexcept;
     static float hashBipolar(std::uint32_t value) noexcept;
-    // The xorshift32 step shared by the shared noise generator, each card's
-    // microscopic filter excitation and the per-card analogue drift wander:
-    // three call sites advanced this identical 13/17/5 shift-xor sequence on
-    // their own state word by hand before this was pulled out.
-    [[nodiscard]] static std::uint32_t xorshift32(std::uint32_t state) noexcept;
-    // A generator state's top 24 bits read as a signed unit value, -1..+1.
-    // hashBipolar and both 24-bit noise call sites below all performed this
-    // identical bit extraction inline; the drift wander keeps its own 16-bit
-    // read local to updateVoiceCardDrift, which is the only place that
-    // resolution is used.
-    [[nodiscard]] static float bipolarFromState(std::uint32_t state) noexcept;
     [[nodiscard]] float gaussianFromNoiseState() noexcept;
     // The oversampled lookup addStep and addSlope both walk: same ring index,
     // same subsample offset, same clamp/lerp arithmetic, only the table
@@ -4430,17 +4419,17 @@ private:
     OutputSummerAntialias::Context outputSummerDelayedContext_ {};
     std::array<OutputSummerAntialias::Context, latencyPadRingSize> outputSummerHostContexts_ {};
     int outputSummerHostContextWrite_ {};
-    std::uint32_t outputNoiseStateLeft_ { 0x91e10da5u };
-    std::uint32_t outputNoiseStateRight_ { 0xd1b54a35u };
-    std::uint32_t outputWiperNoiseStateLeft_ { 0x94d049bbu };
-    std::uint32_t outputWiperNoiseStateRight_ { 0x8538ecadu };
-    std::uint32_t headphoneNoiseStateLeft_ { 0x7c159e37u };
-    std::uint32_t headphoneNoiseStateRight_ { 0xe1a6b82du };
-    std::uint32_t headphoneOutputNoiseStateLeft_ { 0x3b71c92du };
-    std::uint32_t headphoneOutputNoiseStateRight_ { 0x8d4e6a13u };
-    std::uint32_t headphoneIntrinsicNoiseStateLeft_ { 0x91ac6e27u };
-    std::uint32_t headphoneIntrinsicNoiseStateRight_ { 0x2e735bd1u };
-    std::uint32_t commonVcaNoiseState_ { 0x7f4a7c15u };
+    protocodus::dsp::math::Random outputNoiseRandomLeft_ { 0x91e10da5u };
+    protocodus::dsp::math::Random outputNoiseRandomRight_ { 0xd1b54a35u };
+    protocodus::dsp::math::Random outputWiperNoiseRandomLeft_ { 0x94d049bbu };
+    protocodus::dsp::math::Random outputWiperNoiseRandomRight_ { 0x8538ecadu };
+    protocodus::dsp::math::Random headphoneNoiseRandomLeft_ { 0x7c159e37u };
+    protocodus::dsp::math::Random headphoneNoiseRandomRight_ { 0xe1a6b82du };
+    protocodus::dsp::math::Random headphoneOutputNoiseRandomLeft_ { 0x3b71c92du };
+    protocodus::dsp::math::Random headphoneOutputNoiseRandomRight_ { 0x8d4e6a13u };
+    protocodus::dsp::math::Random headphoneIntrinsicNoiseRandomLeft_ { 0x91ac6e27u };
+    protocodus::dsp::math::Random headphoneIntrinsicNoiseRandomRight_ { 0x2e735bd1u };
+    protocodus::dsp::math::Random commonVcaNoiseRandom_ { 0x7f4a7c15u };
     OtaShotNoise::Random commonVcaControlRandom_ {protocodus::dsp::math::Random(0x6412b9a7u)};
     CommonVcaControlNoise commonVcaControlNoise_ {};
 

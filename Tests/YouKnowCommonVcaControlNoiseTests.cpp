@@ -50,16 +50,20 @@ struct YouKnowTestAccess
     }
     static auto legacyStreams(const YouKnowEngine& e)
     {
-        using Card = std::tuple<std::uint32_t, std::uint64_t, std::uint64_t>;
+        using Card = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
         std::array<Card, YouKnowEngine::maxVoices> cards {};
         for (std::size_t i = 0; i < cards.size(); ++i) {
             const auto& v = e.voices_[i];
-            cards[i] = {v.noiseState, bitCast<std::uint64_t>(v.filterShotRandom.rng),
+            cards[i] = {bitCast<std::uint64_t>(v.noiseRandom),
+                bitCast<std::uint64_t>(v.filterShotRandom.rng),
                 bitCast<std::uint64_t>(v.vcaShotRandom.rng)};
         }
-        return std::tuple {bitCast<std::uint64_t>(e.noiseRandom_), e.commonVcaNoiseState_,
-            e.outputNoiseStateLeft_, e.outputNoiseStateRight_,
-            e.outputWiperNoiseStateLeft_, e.outputWiperNoiseStateRight_, cards};
+        return std::tuple {bitCast<std::uint64_t>(e.noiseRandom_),
+            bitCast<std::uint64_t>(e.commonVcaNoiseRandom_),
+            bitCast<std::uint64_t>(e.outputNoiseRandomLeft_),
+            bitCast<std::uint64_t>(e.outputNoiseRandomRight_),
+            bitCast<std::uint64_t>(e.outputWiperNoiseRandomLeft_),
+            bitCast<std::uint64_t>(e.outputWiperNoiseRandomRight_), cards};
     }
 };
 }

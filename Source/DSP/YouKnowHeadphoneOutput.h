@@ -2,6 +2,7 @@
 
 #include "YouKnowOutputJack.h"
 
+#include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/FastMath.h"
@@ -164,14 +165,15 @@ public:
         Double2 ampOutNext = idealAmplifier;
         if (amplifierDynamics_)
         {
-            const Double2 ampPrev = double2Pack(channels_[0].amplifierPreviousInput,
+            protocodus::dsp::filters::VicanekOnePolePair ampPair;
+            ampPair.Set(amplifierPole_);
+            ampPair.previousInput = double2Pack(channels_[0].amplifierPreviousInput,
                                                 channels_[1].amplifierPreviousInput);
-            const Double2 ampDiff = double2Pack(channels_[0].amplifierDifference,
-                                                channels_[1].amplifierDifference);
-            ampDiffNext = double2MulSub(
-                double2Splat(amplifierPole_.correction) * (idealAmplifier - ampPrev),
-                double2Splat(amplifierPole_.a1), ampDiff);
-            const Double2 target = idealAmplifier + ampDiffNext;
+            ampPair.difference = double2Pack(channels_[0].amplifierDifference,
+                                             channels_[1].amplifierDifference);
+            const Double2 target = ampPair.Process(idealAmplifier);
+            ampPrevNext = ampPair.previousInput;
+            ampDiffNext = ampPair.difference;
             const double maximumStep = amplifierSlewVoltsPerSecond / sampleRate_;
             const Double2 ampOutPrev = double2Pack(channels_[0].amplifierOutput,
                                                    channels_[1].amplifierOutput);

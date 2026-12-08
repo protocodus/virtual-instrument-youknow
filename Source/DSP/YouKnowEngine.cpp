@@ -3,6 +3,7 @@
 #include "YouKnowReferenceVcf.h"
 #include "YouKnowFinite.h"
 
+#include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 
@@ -2439,19 +2440,6 @@ std::uint32_t YouKnowEngine::hash32(std::uint32_t value) noexcept
     return value;
 }
 
-std::uint32_t YouKnowEngine::xorshift32(std::uint32_t state) noexcept
-{
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
-    return state;
-}
-
-float YouKnowEngine::bipolarFromState(std::uint32_t state) noexcept
-{
-    return static_cast<float>(state & 0xffffffu) * (2.0f / 16777215.0f) - 1.0f;
-}
-
 float YouKnowEngine::gaussianFromNoiseState() noexcept
 {
     // Tr21's reverse-biased emitter-base junction is an avalanche source:
@@ -2476,7 +2464,7 @@ float YouKnowEngine::gaussianFromNoiseState() noexcept
 
 float YouKnowEngine::hashBipolar(std::uint32_t value) noexcept
 {
-    return bipolarFromState(hash32(value));
+    return static_cast<float>(hash32(value) & 0xffffffu) * (2.0f / 16777215.0f) - 1.0f;
 }
 
 float YouKnowEngine::resetFraction(double periodSeconds) noexcept
@@ -6038,16 +6026,14 @@ float YouKnowEngine::HighPass::process(float input, float g,
     // unity and discard the low band; the boost leg is a real shelf, lifting
     // the low band strongly and the high band slightly, as the derived
     // branch does.
-    const double v = (static_cast<double>(input) - state)
-                   * static_cast<double>(g)
-                   / (1.0 + static_cast<double>(g));
-    const double low = v + state;
-    state = low + v;
     if (!finiteValue(state))
+    {
         state = 0.0;
-    const double high = static_cast<double>(input) - low;
-    return static_cast<float>(static_cast<double>(highGain) * high
-                            + static_cast<double>(shelfGain) * low);
+        return 0.0f;
+    }
+    return static_cast<float>(protocodus::dsp::filters::OnePole::ProcessShelfFromTan(
+        static_cast<double>(input), state, static_cast<double>(g),
+        static_cast<double>(shelfGain), static_cast<double>(highGain)));
 }
 
 void YouKnowEngine::BoostBranch::reset() noexcept
@@ -6343,7 +6329,7 @@ void YouKnowEngine::buildVoiceCards() noexcept
         }
         card.resonanceOtaOffset = 0.0015f * hashBipolar(seed + 14u);
         card.driftValue = 0.0f;
-        card.driftState = seed | 1u;
+        card.driftRandom = protocodus::dsp::math::Random(seed | 1u);
     }
 }
 
@@ -6772,7 +6758,7 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     processingCoefficients_.outputSummerMutedBandwidthBlend = 1.0f - protocodus::dsp::math::Exp(
         -2.0f * numbers::pi_v<float> * outputSummerBandwidthHz(false)
         / oversampledRate_);
-    // bipolarFromState() is uniform [-1,1] with RMS 1/sqrt(3). Integrating a
+    // Random::Bipolar() is uniform (-1,1) with RMS 1/sqrt(3). Integrating a
     // one-sided V/sqrt(Hz) density to the host Nyquist frequency therefore
     // needs sqrt(3*Fs/2). Noise is generated after decimation: doing it in
     // every quality domain would change its physical bandwidth and waste CPU.
@@ -7107,17 +7093,17 @@ void YouKnowEngine::clearOutputPath() noexcept
     outputJackRight_.reset();
     outputNetwork_.reset();
     headphoneOutput_.reset();
-    headphoneNoiseStateLeft_ = 0x7c159e37u;
-    headphoneNoiseStateRight_ = 0xe1a6b82du;
-    headphoneOutputNoiseStateLeft_ = 0x3b71c92du;
-    headphoneOutputNoiseStateRight_ = 0x8d4e6a13u;
-    headphoneIntrinsicNoiseStateLeft_ = 0x91ac6e27u;
-    headphoneIntrinsicNoiseStateRight_ = 0x2e735bd1u;
-    outputNoiseStateLeft_ = 0x91e10da5u;
-    outputNoiseStateRight_ = 0xd1b54a35u;
-    outputWiperNoiseStateLeft_ = 0x94d049bbu;
-    outputWiperNoiseStateRight_ = 0x8538ecadu;
-    commonVcaNoiseState_ = 0x7f4a7c15u;
+    headphoneNoiseRandomLeft_ = protocodus::dsp::math::Random(0x7c159e37u);
+    headphoneNoiseRandomRight_ = protocodus::dsp::math::Random(0xe1a6b82du);
+    headphoneOutputNoiseRandomLeft_ = protocodus::dsp::math::Random(0x3b71c92du);
+    headphoneOutputNoiseRandomRight_ = protocodus::dsp::math::Random(0x8d4e6a13u);
+    headphoneIntrinsicNoiseRandomLeft_ = protocodus::dsp::math::Random(0x91ac6e27u);
+    headphoneIntrinsicNoiseRandomRight_ = protocodus::dsp::math::Random(0x2e735bd1u);
+    outputNoiseRandomLeft_ = protocodus::dsp::math::Random(0x91e10da5u);
+    outputNoiseRandomRight_ = protocodus::dsp::math::Random(0xd1b54a35u);
+    outputWiperNoiseRandomLeft_ = protocodus::dsp::math::Random(0x94d049bbu);
+    outputWiperNoiseRandomRight_ = protocodus::dsp::math::Random(0x8538ecadu);
+    commonVcaNoiseRandom_ = protocodus::dsp::math::Random(0x7f4a7c15u);
     commonVcaControlRandom_.seed(0x6412b9a7u);
     commonVcaControlNoise_.reset();
 }
@@ -7317,8 +7303,8 @@ void YouKnowEngine::reset()
         voice.cardIndex = index;
         // Microscopic filter excitation belongs to the continuously powered
         // card, so seed it once per slot rather than once per MIDI assignment.
-        voice.noiseState = hash32(static_cast<std::uint32_t>(index)
-                                  * 2246822519u + 1u) | 1u;
+        voice.noiseRandom = protocodus::dsp::math::Random(
+            hash32(static_cast<std::uint32_t>(index) * 2246822519u + 1u) | 1u);
         voice.filterShotRandom.seed(hash32(static_cast<std::uint32_t>(index)
             * 2246822519u + 0x53484f54u));
         voice.vcaShotRandom.seed(hash32(static_cast<std::uint32_t>(index)
@@ -8693,8 +8679,8 @@ void YouKnowEngine::silenceVoice(Voice& voice) noexcept
         voice.coupledMixer.reset();
         voice.vcaInputCoupling.reset();
         voice.vcaInputVolts = 0.0f;
-        voice.noiseState = hash32(
-            static_cast<std::uint32_t>(voice.cardIndex) * 2246822519u + 1u) | 1u;
+        voice.noiseRandom = protocodus::dsp::math::Random(
+            hash32(static_cast<std::uint32_t>(voice.cardIndex) * 2246822519u + 1u) | 1u);
         voice.filterShotRandom.seed(hash32(static_cast<std::uint32_t>(voice.cardIndex)
             * 2246822519u + 0x53484f54u));
         voice.vcaShotRandom.seed(hash32(static_cast<std::uint32_t>(voice.cardIndex)
@@ -9842,9 +9828,7 @@ void YouKnowEngine::updateVoiceCardDrift(VoiceCard& card) noexcept
     // 1. Neither number is measured Juno thermal behavior. Do not add a second
     // thermal wander on top without separating compensated cutoff response
     // from this existing prior. The DCOs have a separate, shared clock.
-    card.driftState = xorshift32(card.driftState);
-    const float excitation =
-        static_cast<float>(card.driftState & 0xffffu) * (2.0f / 65535.0f) - 1.0f;
+    const float excitation = static_cast<float>(card.driftRandom.Bipolar());
     card.driftValue = card.driftValue * 0.9992f + excitation * 0.004f;
 }
 
@@ -12116,10 +12100,10 @@ void YouKnowEngine::freewheelVoiceCard(Voice& voice) noexcept
         cards_[static_cast<std::size_t>(voice.cardIndex)].johnsonTemperatureScale;
     for (int stage = 0; stage < draws; ++stage)
     {
-        voice.noiseState = xorshift32(voice.noiseState);
+        const double draw = voice.noiseRandom.Bipolar();
         if (activeParameters_.enableCardJohnsonFloor)
             stageNoise[static_cast<std::size_t>(stage)] =
-                bipolarFromState(voice.noiseState) * filterNoiseVoltsDerived
+                draw * filterNoiseVoltsDerived
                 * noiseRateScale_ * temperatureScale;
     }
     voice.filter.setStageNoise(stageNoise);
@@ -12331,16 +12315,16 @@ YouKnowEngine::VoiceFilterFrame YouKnowEngine::prepareVoiceFilter(
     float microscopicNoise = 0.0f;
     if (!voiceFilterRateIslandEnabled())
     {
-        voice.noiseState = xorshift32(voice.noiseState);
+        const double firstDraw = voice.noiseRandom.Bipolar();
         microscopicNoise = parameters.enableCardJohnsonFloor
-            ? 0.0f : bipolarFromState(voice.noiseState) * filterNoiseVoltsVoiced;
+            ? 0.0f : static_cast<float>(firstDraw) * filterNoiseVoltsVoiced;
         std::array<double, 4> stageNoise {};
         if (parameters.enableCardJohnsonFloor)
             for (std::size_t stage = 0; stage < stageNoise.size(); ++stage)
             {
-                if (stage != 0)
-                    voice.noiseState = xorshift32(voice.noiseState);
-                stageNoise[stage] = bipolarFromState(voice.noiseState)
+                const double draw = stage == 0 ? firstDraw
+                                               : voice.noiseRandom.Bipolar();
+                stageNoise[stage] = draw
                     * filterNoiseVoltsDerived * noiseRateScale_
                     * card.johnsonTemperatureScale;
             }
@@ -12857,9 +12841,9 @@ void YouKnowEngine::restVoiceFilterIsland(Voice& voice,
     {
         for (std::size_t stage = 0; stage < (johnson ? 4u : 1u); ++stage)
         {
-            voice.noiseState = xorshift32(voice.noiseState);
+            const double draw = voice.noiseRandom.Bipolar();
             if (phase != 0) continue;
-            const double white = bipolarFromState(voice.noiseState) * noiseRateScale_;
+            const double white = draw * noiseRateScale_;
             if (johnson) stageNoise[stage] = white * filterNoiseVoltsDerived * card.johnsonTemperatureScale;
             else input += static_cast<float>(white * filterNoiseVoltsVoiced);
         }
@@ -13085,8 +13069,7 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
         std::array<double, 4> stageNoise {};
         for (std::size_t stage = 0; stage < (c.has(Context::Johnson) ? 4u : 1u); ++stage)
         {
-            voice.noiseState = xorshift32(voice.noiseState);
-            const double white = bipolarFromState(voice.noiseState) * voiceIslandNoiseRateScale_;
+            const double white = voice.noiseRandom.Bipolar() * voiceIslandNoiseRateScale_;
             if (c.has(Context::Johnson)) stageNoise[stage] = white * filterNoiseVoltsDerived * c.johnsonScale;
             else input += static_cast<float>(white * filterNoiseVoltsVoiced);
         }
@@ -13182,9 +13165,9 @@ void YouKnowEngine::restVoiceFilterIslandPair(
         {
             for (std::size_t stage = 0; stage < (johnson ? 4u : 1u); ++stage)
             {
-                voice.noiseState = xorshift32(voice.noiseState);
+                const double draw = voice.noiseRandom.Bipolar();
                 if (phase != 0) continue;
-                const double white = bipolarFromState(voice.noiseState) * noiseRateScale_;
+                const double white = draw * noiseRateScale_;
                 if (johnson) stageNoise[stage] = white * filterNoiseVoltsDerived * card.johnsonTemperatureScale;
                 else input += static_cast<float>(white * filterNoiseVoltsVoiced);
             }
@@ -13411,8 +13394,7 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
         std::array<double, 4> stageNoise {};
         for (std::size_t stage = 0; stage < (c.has(Context::Johnson) ? 4u : 1u); ++stage)
         {
-            voice.noiseState = xorshift32(voice.noiseState);
-            const double white = bipolarFromState(voice.noiseState) * voiceIslandNoiseRateScale_;
+            const double white = voice.noiseRandom.Bipolar() * voiceIslandNoiseRateScale_;
             if (c.has(Context::Johnson)) stageNoise[stage] = white * filterNoiseVoltsDerived * c.johnsonScale;
             else input += static_cast<float>(white * filterNoiseVoltsVoiced);
         }
@@ -15112,8 +15094,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             // silence calibrated nominal, exactly as the resistor floors do.
             if (parameters.enableCommonVcaNoise)
             {
-                commonVcaNoiseState_ = xorshift32(commonVcaNoiseState_);
-                levelled += bipolarFromState(commonVcaNoiseState_)
+                levelled += static_cast<float>(commonVcaNoiseRandom_.Bipolar())
                           * coefficients.commonVcaNoiseScale
                           * parameters.calibration;
             }
@@ -15265,15 +15246,13 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             outputCouplingGain = outputCouplingCacheGain;
             outputPassiveNoiseScale = outputCouplingCacheNoiseScale;
         }
-        outputNoiseStateLeft_ = xorshift32(outputNoiseStateLeft_);
-        outputNoiseStateRight_ = xorshift32(outputNoiseStateRight_);
         // Unit Character zero is the project's deterministic calibrated-
         // nominal reference, including an exact digital silence floor; one is
         // the declared physical reference. Keep that established endpoint
         // contract while introducing the derived real-resistor floor.
-        const float outputNoiseLeft = bipolarFromState(outputNoiseStateLeft_)
+        const float outputNoiseLeft = static_cast<float>(outputNoiseRandomLeft_.Bipolar())
                                     * parameters.calibration;
-        const float outputNoiseRight = bipolarFromState(outputNoiseStateRight_)
+        const float outputNoiseRight = static_cast<float>(outputNoiseRandomRight_.Bipolar())
                                      * parameters.calibration;
         // An open series wet switch removes the 39k resistor's output
         // current-noise contribution too. Preserve the same host-rate white
@@ -15305,44 +15284,38 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             outputLeft, outputCouplingG_, 0.0f, outputCouplingGain);
         outputRight = outputCouplingRight_.process(
             outputRight, outputCouplingG_, 0.0f, outputCouplingGain);
-        outputWiperNoiseStateLeft_ = xorshift32(outputWiperNoiseStateLeft_);
-        outputWiperNoiseStateRight_ = xorshift32(outputWiperNoiseStateRight_);
+        const double wiperDrawLeft = outputWiperNoiseRandomLeft_.Bipolar();
+        const double wiperDrawRight = outputWiperNoiseRandomRight_.Bipolar();
         (void) outputNetwork_.setVolume(glidedVolume_);
         (void) outputNetwork_.setNoise(jackBoardCelsius_ + 273.15,
                                 parameters.calibration);
-        // bipolarFromState() is uniform [-1, 1] with RMS 1/sqrt(3); these
+        // Random::Bipolar() is uniform (-1, 1) with RMS 1/sqrt(3); these
         // stages take unit-RMS draws. One folded constant rather than eight
         // libm calls per host sample under -fno-builtin.
         const double unitRms = inlineSqrt(3.0);
         const auto selectedOutput = outputNetwork_.process(
             networkInputLeft * internalVoltsPerUnit,
             networkInputRight * internalVoltsPerUnit,
-            unitRms * bipolarFromState(outputWiperNoiseStateLeft_),
-            unitRms * bipolarFromState(outputWiperNoiseStateRight_));
+            unitRms * wiperDrawLeft,
+            unitRms * wiperDrawRight);
         // Advance the independent PHONES route even while LINE is selected:
         // returning to it cannot resurrect stale capacitor/noise history. Its
         // RNGs are separate, preserving every historical LINE random sequence.
-        headphoneNoiseStateLeft_ = xorshift32(headphoneNoiseStateLeft_);
-        headphoneNoiseStateRight_ = xorshift32(headphoneNoiseStateRight_);
-        headphoneOutputNoiseStateLeft_ = xorshift32(headphoneOutputNoiseStateLeft_);
-        headphoneOutputNoiseStateRight_ = xorshift32(headphoneOutputNoiseStateRight_);
-        headphoneIntrinsicNoiseStateLeft_ = xorshift32(headphoneIntrinsicNoiseStateLeft_);
-        headphoneIntrinsicNoiseStateRight_ = xorshift32(headphoneIntrinsicNoiseStateRight_);
         (void) headphoneOutput_.setVolume(glidedVolume_);
         (void) headphoneOutput_.setNoise(jackBoardCelsius_ + 273.15, parameters.calibration);
         const auto headphoneOutput = headphoneOutput_.process(
             networkInputLeft * internalVoltsPerUnit, networkInputRight * internalVoltsPerUnit,
-            unitRms * bipolarFromState(headphoneNoiseStateLeft_),
-            unitRms * bipolarFromState(headphoneNoiseStateRight_),
-            unitRms * bipolarFromState(headphoneOutputNoiseStateLeft_),
-            unitRms * bipolarFromState(headphoneOutputNoiseStateRight_),
-            unitRms * bipolarFromState(headphoneIntrinsicNoiseStateLeft_),
-            unitRms * bipolarFromState(headphoneIntrinsicNoiseStateRight_));
+            unitRms * headphoneNoiseRandomLeft_.Bipolar(),
+            unitRms * headphoneNoiseRandomRight_.Bipolar(),
+            unitRms * headphoneOutputNoiseRandomLeft_.Bipolar(),
+            unitRms * headphoneOutputNoiseRandomRight_.Bipolar(),
+            unitRms * headphoneIntrinsicNoiseRandomLeft_.Bipolar(),
+            unitRms * headphoneIntrinsicNoiseRandomRight_.Bipolar());
         const float passiveNoiseScale =
             outputPassiveNoiseScale * jackBoardJohnsonScale_;
-        outputLeft += bipolarFromState(outputWiperNoiseStateLeft_)
+        outputLeft += static_cast<float>(wiperDrawLeft)
                     * parameters.calibration * passiveNoiseScale;
-        outputRight += bipolarFromState(outputWiperNoiseStateRight_)
+        outputRight += static_cast<float>(wiperDrawRight)
                      * parameters.calibration * passiveNoiseScale;
         // C22/C21 with R64/R65: the jack node the plug sees. The signal,
         // wiper noise and R64/R65's own series noise share this pole.

@@ -66,7 +66,7 @@ struct YouKnowTestAccess
     {
         auto engine = std::make_unique<YouKnowEngine>();
         YouKnowEngine::VoiceCard card;
-        card.driftState = 17;
+        card.driftRandom = protocodus::dsp::math::Random(17);
         double sum = 0, squares = 0;
         constexpr int count = 1000000;
         for (int n = -10000; n < count; ++n)

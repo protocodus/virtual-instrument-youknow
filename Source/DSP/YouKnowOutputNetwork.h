@@ -2,6 +2,7 @@
 
 #include "YouKnowOutputJack.h"
 
+#include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/FastMath.h"
@@ -154,12 +155,11 @@ public:
         const Double2 nLowNext = noiseLow + noiseV;
         const Double2 mixed = double2MulAdd(
             signal + white, double2Splat(coefficients_.noiseLowGain - 1.0), noiseLow);
-        const Double2 jPrev = double2Pack(channels_[0].jackPreviousInput, channels_[1].jackPreviousInput);
-        const Double2 jDiffPrev = double2Pack(channels_[0].jackDifference, channels_[1].jackDifference);
-        const Double2 jDiffNext = double2MulSub(
-            double2Splat(jackCoefficients_.correction) * (mixed - jPrev),
-            double2Splat(jackCoefficients_.a1), jDiffPrev);
-        const Double2 output = mixed + jDiffNext;
+        protocodus::dsp::filters::VicanekOnePolePair jackPair;
+        jackPair.Set(jackCoefficients_);
+        jackPair.previousInput = double2Pack(channels_[0].jackPreviousInput, channels_[1].jackPreviousInput);
+        jackPair.difference = double2Pack(channels_[0].jackDifference, channels_[1].jackDifference);
+        const Double2 output = jackPair.Process(mixed);
         double out0 = double2Low(output);
         double out1 = double2High(output);
         if (finiteValue(out0) && finiteValue(out1))
@@ -168,10 +168,10 @@ public:
             channels_[1].signalLow = double2High(sLowNext);
             channels_[0].noiseLow = double2Low(nLowNext);
             channels_[1].noiseLow = double2High(nLowNext);
-            channels_[0].jackPreviousInput = double2Low(mixed);
-            channels_[1].jackPreviousInput = double2High(mixed);
-            channels_[0].jackDifference = double2Low(jDiffNext);
-            channels_[1].jackDifference = double2High(jDiffNext);
+            channels_[0].jackPreviousInput = double2Low(jackPair.previousInput);
+            channels_[1].jackPreviousInput = double2High(jackPair.previousInput);
+            channels_[0].jackDifference = double2Low(jackPair.difference);
+            channels_[1].jackDifference = double2High(jackPair.difference);
             if (configuration_.mono)
                 out0 = out1 = 0.5 * (out0 + out1);
             return { out0, out1 };

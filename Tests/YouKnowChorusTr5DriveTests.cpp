@@ -28,7 +28,7 @@ struct YouKnowTestAccess {
     static void nodes(Chorus& c,const std::array<double,3>& x) {c.muteDriveNodeVolts_=x[0];c.muteDriveHoldVolts_=x[1];c.clockMuteVolts_=x[2];}
     static auto buckets(const Chorus& c) {return c.lineA_.cells;}
     static auto rng(const Chorus& c) {return std::array{c.lineA_.noiseState,c.lineB_.noiseState,c.lineA_.transferNoiseState,c.lineB_.transferNoiseState};}
-    static auto engineRng(const YouKnowEngine& e) {return std::array{e.outputNoiseStateLeft_,e.outputNoiseStateRight_,e.commonVcaNoiseState_,e.chorus_.lineA_.noiseState,e.chorus_.lineB_.noiseState};}
+    static auto engineRng(const YouKnowEngine& e) {return std::array<std::uint64_t,5>{bitCast<std::uint64_t>(e.outputNoiseRandomLeft_),bitCast<std::uint64_t>(e.outputNoiseRandomRight_),bitCast<std::uint64_t>(e.commonVcaNoiseRandom_),e.chorus_.lineA_.noiseState,e.chorus_.lineB_.noiseState};}
     static auto builds(const Chorus& c) {return c.supportBuildCount_;}
     static auto generator(const Chorus& c,std::size_t region) {return c.support_.clockMuteTransitions[(region&16u)?16u+(region&7u):region].generator;}
 }; }
@@ -149,7 +149,7 @@ void stoppedBucketMemory() {
     for(int n=0;n<32;++n)process(*c,ChorusMode::One);
     require(YouKnowTestAccess::rng(*c)!=rng,"physical clock restart failed to advance event noise");
 }
-struct Render {std::vector<float> audio;std::array<std::uint32_t,5> rng;};
+struct Render {std::vector<float> audio;decltype(YouKnowTestAccess::engineRng(std::declval<YouKnowEngine&>())) rng{};};
 Render render(int block,bool finite,int quality=1,float chorusNoise=.3f) {
     auto e=std::make_unique<YouKnowEngine>();ProductFidelityProfile::configureBeforePrepare(*e);e->prepare(48000,256,quality);EngineParameters p;ProductFidelityProfile::applyTo(p);p.enableChorusFiniteTr5Drive=finite;p.chorus=ChorusMode::One;p.chorusNoise=chorusNoise;e->setParameters(p);for(int note:{48,55,60,64,67,72})e->noteOn(note,.7f);
     Render r;r.audio.resize(43200);std::vector<float> right(r.audio.size());

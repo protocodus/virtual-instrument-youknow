@@ -53,6 +53,21 @@ see [local listening renders](#local-listening-renders).
 
 ## Version history
 
+### 1.4.14 — 2026-12-08 — ProtocodusDSP v0.26.0 shared filters and PRNGs
+
+- Migrated the remaining engine `xorshift32` streams (per-card cutoff drift,
+  microscopic VCF noise, common VCA floor, output summer, output wiper/network,
+  and headphone output/intrinsic noise) to `ProtocodusDSP` v0.26.0 (`2fcb6b8`)
+  `SplitMix64` (`Math/Random.h::Random::Bipolar()`), retaining existing seeds
+  and RMS/variance scalings (`1/sqrt(3)` uniform `(-1, 1)`). Noise and drift
+  renders differ sample for sample with unchanged ensemble moments and preset
+  calibration; chorus BBD `xorshift32` streams remain unchanged for deterministic
+  clock/packet oracle parity.
+- Delegated `YouKnowEngine::HighPass` to `OnePole::ProcessShelfFromTan` and
+  paired jack/headphone output Vicanek filters (`OutputNetwork`, `HeadphoneOutput`)
+  to `VicanekOnePolePair` (bit-identical on finite non-denormal audio, adding
+  denormal/non-finite state hygiene while preserving rollback semantics).
+
 ### 1.4.13 — 2026-12-07 — ProtocodusDSP v0.25.0 noise and math precision
 
 - Switched the main avalanche noise source from an xorshift32 Marsaglia polar
@@ -2320,11 +2335,11 @@ void state-restore API has no result for the wrapper to forward. Native
 Windows/Linux CI, actual DAW sessions, and signed installer installation and
 upgrade checks still need to pass for the release candidate being sold.
 
-Local builds default to `1.4.13-build.1`. To identify a local build, pass
+Local builds default to `1.4.14-build.1`. To identify a local build, pass
 `-DYOUKNOW_BUILD_NUMBER=42` (or a two-part number such as `42.2`) when configuring
 CMake. CI automatically uses the workflow's `GITHUB_RUN_NUMBER`; the configured
-number is saved in the build directory. The current host version is `1.4.13`,
-and its signed-release tag would be `v1.4.13`. Archive names and the
+number is saved in the build directory. The current host version is `1.4.14`,
+and its signed-release tag would be `v1.4.14`. Archive names and the
 About box include the build number; macOS bundle and installer build metadata
 carry it too.
 
@@ -2360,7 +2375,7 @@ tree, a dated release-history entry and a matching `v<version>` tag
 at HEAD. It validates prerequisites before a fresh universal build, then
 signs, notarizes and staples the installer. The installer includes the MIT
 license and dependency notices and requires macOS 11 or later. Version
-1.4.13 development packages remain distinct from a signed production release.
+1.4.14 development packages remain distinct from a signed production release.
 
 ### Local listening renders
 

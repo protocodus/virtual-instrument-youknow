@@ -1143,16 +1143,18 @@ struct YouKnowTestAccess
             filter.state[stage] = static_cast<double>(state[stage]);
     }
 
-    static std::uint32_t microscopicNoiseState(
+    static std::uint64_t microscopicNoiseState(
         const YouKnowEngine& engine, int slot) noexcept
     {
-        return engine.voices_[static_cast<std::size_t>(slot)].noiseState;
+        return bitCast<std::uint64_t>(
+            engine.voices_[static_cast<std::size_t>(slot)].noiseRandom);
     }
 
     static void setMicroscopicNoiseState(YouKnowEngine& engine, int slot,
-                                         std::uint32_t state) noexcept
+                                         std::uint64_t state) noexcept
     {
-        engine.voices_[static_cast<std::size_t>(slot)].noiseState = state;
+        engine.voices_[static_cast<std::size_t>(slot)].noiseRandom =
+            protocodus::dsp::math::Random(state);
     }
 
     static void initialiseVoice(YouKnowEngine& engine, int slot,
@@ -1950,7 +1952,7 @@ struct YouKnowTestAccess
                 voice.pulsePinnedHigh, voice.rampCurrentScale,
                 voice.rampServiceScale, voice.previousPulseThresholdVolts,
                 voice.previousPulsePinnedHigh, voice.pulseThresholdPrimed,
-                voice.energy, voice.noiseState, voice.vcaInputVolts);
+                voice.energy, voice.vcaInputVolts);
         };
         const auto envelope = [](const auto& state) {
             return std::tie(state.stage, state.level, state.value,
@@ -2003,6 +2005,8 @@ struct YouKnowTestAccess
                 || filter(a.filter) != filter(b.filter)
                 || random(a.filterShotRandom) != random(b.filterShotRandom)
                 || random(a.vcaShotRandom) != random(b.vcaShotRandom)
+                || bitCast<std::uint64_t>(a.noiseRandom)
+                    != bitCast<std::uint64_t>(b.noiseRandom)
                 || noiseCache(a.filterShotCache) != noiseCache(b.filterShotCache)
                 || a.moduleCoupling.state != b.moduleCoupling.state
                 || a.coupledMixer.capacitorVolts()
@@ -8390,7 +8394,7 @@ void testPhysicalCardStateSurvivesVoiceAssignments()
     engine.prepare(48000.0, blockSize, false);
     engine.setParameters(plainPatch());
 
-    std::array<std::uint32_t, YouKnowEngine::hardwareVoices> seeds {};
+    std::array<std::uint64_t, YouKnowEngine::hardwareVoices> seeds {};
     for (int slot = 0; slot < YouKnowEngine::hardwareVoices; ++slot)
         seeds[static_cast<std::size_t>(slot)] =
             YouKnowTestAccess::microscopicNoiseState(engine, slot);
@@ -8413,29 +8417,31 @@ void testPhysicalCardStateSurvivesVoiceAssignments()
     const std::array<float, 4> filterMarker {
         0.125f, -0.25f, 0.375f, -0.5f
     };
-    constexpr std::uint32_t noiseMarker = 0x12345679u;
+    constexpr std::uint64_t noiseMarker = 0x12345679ull;
     YouKnowTestAccess::setFilterState(engine, slot, filterMarker);
     YouKnowTestAccess::setMicroscopicNoiseState(engine, slot, noiseMarker);
+    const auto appliedNoiseMarker =
+        YouKnowTestAccess::microscopicNoiseState(engine, slot);
 
     YouKnowTestAccess::initialiseVoice(engine, slot, 60);
     expect(YouKnowTestAccess::filterState(engine, slot) == filterMarker,
            "note activation reset the continuously powered filter state");
     expect(YouKnowTestAccess::microscopicNoiseState(engine, slot)
-               == noiseMarker,
+               == appliedNoiseMarker,
            "note activation reseeded the card's microscopic excitation");
 
     YouKnowTestAccess::silenceVoice(engine, slot);
     expect(YouKnowTestAccess::filterState(engine, slot) == filterMarker,
            "voice retirement reset the continuously powered filter state");
     expect(YouKnowTestAccess::microscopicNoiseState(engine, slot)
-               == noiseMarker,
+               == appliedNoiseMarker,
            "voice retirement reseeded the card's microscopic excitation");
 
     YouKnowTestAccess::initialiseVoice(engine, slot, 67);
     expect(YouKnowTestAccess::filterState(engine, slot) == filterMarker,
            "reassigning a retired card discarded its previous filter state");
     expect(YouKnowTestAccess::microscopicNoiseState(engine, slot)
-               == noiseMarker,
+               == appliedNoiseMarker,
            "reassigning a card used a per-note microscopic-excitation seed");
 
     // An extension slot is deliberately unlike those six powered cards. Once

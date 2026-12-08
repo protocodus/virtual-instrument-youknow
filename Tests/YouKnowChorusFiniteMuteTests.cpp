@@ -30,7 +30,7 @@ struct YouKnowTestAccess {
     static auto postDepth(const Chorus& c) {return c.lineA_.nonlinearOutput.currentHistoryDepth;}
     static auto postTopology(const Chorus& c) {return c.lineA_.nonlinearOutput.topology;}
     static void advancePost(Chorus& c) {c.lineA_.held=.01f;c.lineA_.process(0,0,c.sampleRate_,c.finiteWetTransition(),0);}
-    static auto engineRng(const YouKnowEngine& e) { return std::array{e.outputNoiseStateLeft_,e.outputNoiseStateRight_,e.commonVcaNoiseState_,e.chorus_.lineA_.noiseState,e.chorus_.lineB_.noiseState}; }
+    static auto engineRng(const YouKnowEngine& e) { return std::tuple{bitCast<std::uint64_t>(e.outputNoiseRandomLeft_),bitCast<std::uint64_t>(e.outputNoiseRandomRight_),bitCast<std::uint64_t>(e.commonVcaNoiseRandom_),e.chorus_.lineA_.noiseState,e.chorus_.lineB_.noiseState}; }
 }; }
 namespace {
 using namespace youknow;
@@ -121,7 +121,7 @@ void outputHistory()
                                   "open/reopen introduced a discontinuous capacitor reset");
     }
 }
-struct Result{std::vector<float> l;std::array<std::uint32_t,5> rng;};
+struct Result{std::vector<float> l;decltype(YouKnowTestAccess::engineRng(std::declval<YouKnowEngine&>())) rng{};};
 Result render(int block,bool finite){auto e=std::make_unique<YouKnowEngine>();ProductFidelityProfile::configureBeforePrepare(*e);e->prepare(48000,256,1);EngineParameters p;ProductFidelityProfile::applyTo(p);p.enableChorusFiniteMuteDrive=finite;p.chorus=ChorusMode::One;p.chorusNoise=.3f;e->setParameters(p);e->noteOn(60,1);Result r;r.l.resize(24000);std::vector<float> right(r.l.size());for(std::size_t i=0;i<r.l.size();){if(i==9600){p.chorus=ChorusMode::Off;e->setParameters(p);}if(i==19200){p.chorus=ChorusMode::One;e->setParameters(p);}const auto boundary=i<9600?9600:i<19200?19200:r.l.size();int n=std::min<int>(block,boundary-i);countAllocations=true;e->process(r.l.data()+i,right.data()+i,n);countAllocations=false;i+=n;}r.rng=YouKnowTestAccess::engineRng(*e);return r;}
 void engine(){allocationCount=0;require(!EngineParameters{}.enableChorusFiniteMuteDrive,"raw reference changed");EngineParameters p;ProductFidelityProfile::applyTo(p);require(p.enableChorusFiniteMuteDrive,"product did not select finite collector");auto a=render(1,true),b=render(173,true),raw=render(173,false);require(a.l==b.l&&a.rng==b.rng,"finite drive depends on block partition");require(a.rng==raw.rng,"finite drive changed independent clock/RNG chronology");double d=0,s=0;for(std::size_t i=0;i<a.l.size();++i){require(std::isfinite(a.l[i]),"nonfinite finite-gate output");d+=std::pow(a.l[i]-raw.l[i],2);s+=std::pow(raw.l[i],2);}require(d>0,"finite gate absent from deterministic signal difference");require(allocationCount==0,"finite-gate audio callback allocated");std::cout<<"Full switched engine delta "<<10*std::log10(d/s)<<" dBc\n";}
 }

@@ -18,9 +18,11 @@ struct YouKnowTestAccess
     static bool gate(const YouKnowEngine& engine) { return engine.chorus_.isWetInputConnected(); }
     static auto randomStates(const YouKnowEngine& engine)
     {
-        return std::array {engine.outputNoiseStateLeft_, engine.outputNoiseStateRight_,
-                           engine.outputWiperNoiseStateLeft_, engine.outputWiperNoiseStateRight_,
-                           engine.commonVcaNoiseState_};
+        return std::array {bitCast<std::uint64_t>(engine.outputNoiseRandomLeft_),
+                           bitCast<std::uint64_t>(engine.outputNoiseRandomRight_),
+                           bitCast<std::uint64_t>(engine.outputWiperNoiseRandomLeft_),
+                           bitCast<std::uint64_t>(engine.outputWiperNoiseRandomRight_),
+                           bitCast<std::uint64_t>(engine.commonVcaNoiseRandom_)};
     }
 };
 }
@@ -95,7 +97,7 @@ void delayedGate()
 struct Render
 {
     std::vector<float> left;
-    std::array<std::uint32_t, 5> randomStates {};
+    std::array<std::uint64_t, 5> randomStates {};
 };
 
 Render silence(bool corrected, bool commonNoise, int block)

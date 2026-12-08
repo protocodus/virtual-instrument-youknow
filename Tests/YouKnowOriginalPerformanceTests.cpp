@@ -51,7 +51,7 @@ struct YouKnowTestAccess {
         return std::tuple{v.active,v.keyDown,v.sustained,v.envelope.level,
             v.currentMidi,v.dcoCv,v.dco.rampValue,v.dco.pitClocksToEvent,
             v.cutoffCounts,v.filter.state,v.vcaControl,v.vca,v.energy,
-            v.noiseState,v.vcaInputVolts};
+            bitCast<std::uint64_t>(v.noiseRandom),v.vcaInputVolts};
     }
 };
 }

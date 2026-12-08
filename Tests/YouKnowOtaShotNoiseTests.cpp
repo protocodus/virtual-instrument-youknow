@@ -28,8 +28,8 @@ struct YouKnowTestAccess {
     static constexpr double h=2.*.026*(68000.+560.)/560.;
     static double rate(const YouKnowEngine&e){return e.oversampledRate_;}
     static auto establishedRandom(const YouKnowEngine&e) {
-        std::array<std::uint32_t,YouKnowEngine::maxVoices> cards{};
-        for(int i=0;i<YouKnowEngine::maxVoices;++i)cards[i]=e.voices_[i].noiseState;
+        std::array<std::uint64_t,YouKnowEngine::maxVoices> cards{};
+        for(int i=0;i<YouKnowEngine::maxVoices;++i)cards[i]=bitCast<std::uint64_t>(e.voices_[i].noiseRandom);
         return std::tuple{bitCast<std::uint64_t>(e.noiseRandom_),cards};
     }
     static auto deviceRandom(const YouKnowEngine&e) {

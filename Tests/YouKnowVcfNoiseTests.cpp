@@ -27,7 +27,8 @@ struct YouKnowTestAccess
         {
             const auto& first = a.voices_[card];
             const auto& second = b.voices_[card];
-            if (first.noiseState != second.noiseState
+            if (bitCast<std::uint64_t>(first.noiseRandom)
+                    != bitCast<std::uint64_t>(second.noiseRandom)
                 || first.filter.stageNoiseHistory != second.filter.stageNoiseHistory
                 || a.cards_[card].johnsonTemperatureScale
                        != b.cards_[card].johnsonTemperatureScale)
