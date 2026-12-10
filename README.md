@@ -53,6 +53,14 @@ see [local listening renders](#local-listening-renders).
 
 ## Version history
 
+### 1.4.16 — 2026-12-10 — The Rack Extension's tables match their builders again
+
+- Ten of the embedded tables the Rack Extension reads had differed in their
+  last bits from the builders the plug-in runs since 1.4.12, when the
+  builders moved from the C library's functions to ProtocodusDSP's. They are
+  regenerated from the builders. A four-second chord through both choruses
+  renders bit-identically; the plug-in is unchanged.
+
 ### 1.4.15 — 2026-12-10 — No denormal stall on a held silent key
 
 - A key held through a zero sustain no longer leaves its card's
