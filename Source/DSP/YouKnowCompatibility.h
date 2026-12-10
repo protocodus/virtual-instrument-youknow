@@ -51,6 +51,11 @@ namespace youknow
 // (movapd) that fault on 8-aligned heap members.
 #if defined(PROTOCODUSDSP_VECTOR_LANES)
 #define YOUKNOW_HAS_DOUBLE2_SIMD 1
+#endif
+// Compilers without GNU vectors (MSVC) get ProtocodusDSP's two-double array,
+// with the same interface and the same per-lane arithmetic, so code written
+// only in Double2 builds everywhere. YOUKNOW_HAS_DOUBLE2_SIMD still selects
+// the paths that keep a separate scalar form.
 using Double2 = protocodus::dsp::math::Double2;
 static_assert(sizeof(Double2) == 16 && alignof(Double2) == 8,
               "unaligned 128-bit SIMD vector");
@@ -95,7 +100,6 @@ inline void double2Store(double* ptr, Double2 value) noexcept
 {
     return protocodus::dsp::math::MulSub(minuend, a, b);
 }
-#endif
 
 // Shared DSP is also consumed by C++17 hosts. Keep C++20 clients' span API,
 // and supply only the dynamic view operations used by the firmware paths on
