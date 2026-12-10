@@ -1,5 +1,6 @@
 #include "YouKnowEngine.h"
 #include "YouKnowVcaControl.h"
+#include "YouKnowWrightOmega.h"
 #include "YouKnowReferenceVcf.h"
 #include "YouKnowFinite.h"
 
@@ -2088,12 +2089,8 @@ const VcaControlCircuit& YouKnowEngine::voiceVcaControlCircuit(bool evidence) no
 const std::array<float, YouKnowEngine::VoiceVcaControlLaw::tableSteps + 1>&
 YouKnowEngine::VoiceVcaControlLaw::exactGainTable()
 {
-    // y + ln y = v solved by Newton in double precision, then normalised on
-    // the full-scale entry. From y0 = e^v (v <= 1) or v - ln v (v > 1) the
-    // first step lands at or below the root and every later one climbs
-    // monotonically towards it, so the iterate never leaves y > 0; a dozen
-    // steps are far more than the quadratic tail needs. Built once, off the
-    // audio thread, by prepare().
+    // y + ln y = v (wrightOmega), then normalised on the full-scale entry.
+    // Built once, off the audio thread, by prepare().
 #if defined(YOUKNOW_EMBEDDED_TARGET)
     static constexpr std::array<float, tableSteps + 1> table =
 #include "FrozenTables/VoiceVcaGain.inc"
@@ -2107,15 +2104,7 @@ YouKnowEngine::VoiceVcaControlLaw::exactGainTable()
         {
             const double v = (static_cast<double>(i) / tableSteps * spanVolts
                               - turnOnVolts) / static_cast<double>(thermalVoltage);
-            double y = v > 1.0 ? v - protocodus::dsp::math::Log(v) : protocodus::dsp::math::Exp(v);
-            for (int step = 0; step < 12; ++step)
-            {
-                const double delta = (y + protocodus::dsp::math::Log(y) - v) * y / (y + 1.0);
-                y -= delta;
-                if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y)
-                    break;
-            }
-            solved[static_cast<std::size_t>(i)] = y;
+            solved[static_cast<std::size_t>(i)] = wrightOmega(v);
         }
         std::array<float, tableSteps + 1> result {};
         const double fullScale = solved[tableSteps];
@@ -10600,14 +10589,7 @@ double YouKnowEngine::CircuitDerivedResonanceProfile::junctionCollectorCurrent(
     const double scale = alpha * junctionThermalVolts / rs;
     const double v = protocodus::dsp::math::Log(is / scale) + holdVolts / junctionThermalVolts
                    + is / scale;
-    double y = v > 1.0 ? v - protocodus::dsp::math::Log(v) : protocodus::dsp::math::Exp(v);
-    for (int iteration = 0; iteration < 12; ++iteration)
-    {
-        const double delta = (y + protocodus::dsp::math::Log(y) - v) * y / (y + 1.0);
-        y -= delta;
-        if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y) break;
-    }
-    return scale * y - is;
+    return scale * wrightOmega(v) - is;
 }
 
 const std::array<float,
@@ -10681,15 +10663,7 @@ double YouKnowEngine::CircuitDerivedNoiseLevelProfile::junctionCollectorCurrent(
     const double v = protocodus::dsp::math::Log(scaleAmps / currentScale)
         + (holdVolts / trimSeriesOhms - static_cast<double>(negativeRailVolts) / r114Ohms
            + scaleAmps / alpha) / (conductance * junctionThermalVolts);
-    double y = v > 1.0 ? v - protocodus::dsp::math::Log(v) : protocodus::dsp::math::Exp(v);
-    for (int iteration = 0; iteration < 12; ++iteration)
-    {
-        const double delta = (y + protocodus::dsp::math::Log(y) - v) * y / (y + 1.0);
-        y -= delta;
-        if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y)
-            break;
-    }
-    return currentScale * y - scaleAmps;
+    return currentScale * wrightOmega(v) - scaleAmps;
 }
 
 const std::array<float,

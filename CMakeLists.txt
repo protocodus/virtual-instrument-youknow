@@ -137,6 +137,7 @@ set(YOUKNOW_DSP_HEADERS
     Source/DSP/YouKnowEvidenceVca.h
     Source/DSP/YouKnowCoupledMixer.h
     Source/DSP/YouKnowSubLevel.h
+    Source/DSP/YouKnowWrightOmega.h
     Source/DSP/YouKnowReferenceVcf.h
     Source/DSP/YouKnowChorus.h
     Source/DSP/YouKnowNoiseCalibration.h

@@ -1,11 +1,16 @@
 #include "../Source/DSP/YouKnowCoupledMixer.h"
+#include "../Source/DSP/YouKnowEngine.h"
+#include "../Source/DSP/YouKnowVcaControl.h"
+#include "../Source/DSP/YouKnowWrightOmega.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace
@@ -184,6 +189,146 @@ double settledSubFundamentalEquivalentSwing(const Mixer::Calibration& c, double 
     // unlike raw extrema this is not raised by C56's within-cycle droop.
     return std::acos(-1.0) * std::hypot(real, imaginary) / 4800.0;
 }
+
+// Hides a constant from the optimiser. Clang folds a constant a*b + c with
+// one rounding even where the target then computes it with two, so a solve
+// of constants could differ from the same solve at run time.
+double opaque(double value)
+{
+    volatile double hidden = value;
+    return hidden;
+}
+
+// Records below were taken at run time on x86-64 (GCC 13, SSE2 doubles,
+// nothing contracted). A target that fuses a*b + c (AArch64) moves the
+// junction argument by an ulp, up to 1.1e-13 of e^v at |v| <= 708, as the
+// frozen tables' last bits show; there a record holds to 2^-40.
+bool matchesRecord(double actual, double recorded)
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    return sameBits(actual, recorded);
+#else
+    return std::abs(actual - recorded) <= 0x1p-40 * std::abs(recorded);
+#endif
+}
+
+// y + ln y = v by the Newton iteration the engine's junction solves used
+// before e^v's underflow was handled.
+double unguardedWrightOmega(double v)
+{
+    using namespace protocodus::dsp::math;
+    double y = v > 1.0 ? v - Log(v) : Exp(v);
+    for (int iteration = 0; iteration < 12; ++iteration)
+    {
+        const double delta = (y + Log(y) - v) * y / (y + 1.0);
+        y -= delta;
+        if (Abs(delta) <= 1.0e-15 * y)
+            break;
+    }
+    return y;
+}
+
+// The Wright omega solve (wrightOmega, shared by the SUB law, both VCA
+// control tables and the resonance and noise junctions) and the SUB diode's
+// own per-sample solve. e^v underflows to 0 below v = -708.39; there the
+// root is 0 to double precision and must not become NaN. Wherever the
+// unguarded solve was finite, the result keeps its value.
+void testWrightOmegaUnderflow()
+{
+    using youknow::wrightOmega;
+    using Law = youknow::SubLevelDiodeLaw;
+    constexpr double infinity = std::numeric_limits<double>::infinity();
+
+    constexpr std::array<std::array<double, 2>, 13> omega { {
+        { -0x1.6231eb851eb84p+9, 0x1.01a5ff6ed4b6fp-1022 },
+        { -0x1.62p+9, 0x1.7c8ab2288c9abp-1022 },
+        { -0x1.5ep+9, 0x1.14f2b0fb9307fp-1010 },
+        { -0x1.9p+6, 0x1.a8c1f14e2af5dp-145 },
+        { -0x1.0cp+5, 0x1.973c0b00b76cbp-49 },
+        { -0x1.6cccccccccccdp+2, 0x1.b51a2fc1a5cf1p-9 },
+        { -0x1p+0, 0x1.1d25cf210482ep-2 },
+        { 0x0p+0, 0x1.22609af8e9657p-1 },
+        { 0x1p+0, 0x1p+0 },
+        { 0x1.8p+0, 0x1.43d46674b2433p+0 },
+        { 0x1.9p+5, 0x1.71577d25559b8p+5 },
+        { 0x1.7fp+8, 0x1.79114ca227261p+8 },
+        { 0x1.e848p+19, 0x1.e84645e773603p+19 } } };
+    for (const auto& [v, y] : omega)
+        require(matchesRecord(wrightOmega(opaque(v)), y), "Wright omega moved for an ordinary argument");
+    const auto prepared = Law::prepareForwardCurrent(60000.0, 0.026, 8.0e-5, 0.6);
+    constexpr std::array<std::array<double, 2>, 10> forward { {
+        { -0x1.1p+4, 0x1.bcbb7827dc521p-991 },
+        { -0x1.4p+2, 0x1.9364aa1304655p-325 },
+        { -0x1p+0, 0x1.867c5cc280559p-103 },
+        { 0x0p+0, 0x1.11e1213f57ccp-47 },
+        { 0x1.3333333333333p-2, 0x1.abf24e3ecfcb3p-31 },
+        { 0x1.3333333333333p-1, 0x1.c1b4bb9dfd2c6p-20 },
+        { 0x1p+0, 0x1.01c41f981aa96p-17 },
+        { 0x1.4p+2, 0x1.33bd508f603abp-14 },
+        { 0x1.3d70a3d70a3d7p+3, 0x1.4528020a82052p-13 },
+        { 0x1.ep+4, 0x1.007d5ec1af031p-11 } } };
+    for (const auto& [volts, amps] : forward)
+        require(matchesRecord(Law::forwardCurrent(opaque(volts), prepared), amps),
+                "SUB diode current moved for an ordinary voltage");
+    constexpr std::array<std::array<double, 2>, 4> gain { {
+        { 0x1.0624dd2f1a9fcp-10, 0x1.8b838e40f0c6cp-57 },
+        { 0x1.999999999999ap-4, 0x1.3f746274bbd8cp-7 },
+        { 0x1p-1, 0x1.c7621b6c7c4dp-2 },
+        { 0x1.ff7ced916872bp-1, 0x1.ff6e3d508bdf7p-1 } } };
+    for (const auto& [control, value] : gain)
+        require(matchesRecord(Law::exactGain(opaque(control)), value), "SUB law moved for an ordinary control");
+    using Resonance = youknow::YouKnowEngine::CircuitDerivedResonanceProfile;
+    using Noise = youknow::YouKnowEngine::CircuitDerivedNoiseLevelProfile;
+    require(matchesRecord(Resonance::junctionCollectorCurrent(opaque(0x1p+0)), 0x1.87b395a7a711fp-17)
+                && matchesRecord(Noise::junctionCollectorCurrent(opaque(0x1p+0)), 0x1.46f4f67889d8ap-15),
+            "junction collector current moved for an ordinary hold");
+    const youknow::VcaControlCircuit circuit(0.026, 10.0, 0.0015);
+    require(matchesRecord(circuit.capacitorCoordinate(opaque(0x1.0624dd2f1a9fcp-10)), 0x1.372712ff32e29p-11),
+            "VCA control circuit moved for an ordinary control");
+
+    // Below the underflow: exactly +0, and the same limit at every call site.
+    for (const double v : { -708.39, -708.4, -740.0, -745.2, -1.0e4, -1.0e300, -infinity })
+        require(sameBits(wrightOmega(v), 0.0), "Wright omega below e^v's underflow is not +0");
+    for (const double volts : { -18.0, -18.5, -30.0, -1.0e6 })
+        require(sameBits(Law::forwardCurrent(volts, prepared), 0.0),
+                "deeply reverse-biased SUB diode current is not +0");
+    const youknow::VcaControlCircuit cutOff(0.001, 100.0, 1.0);
+    require(cutOff.capacitorCoordinate(0.0) == 0.0 && cutOff.capacitorCoordinate(0.5) == 0.5,
+            "VCA control circuit far below its knee is not the bare RC coordinate");
+    for (const auto current : { &Resonance::junctionCollectorCurrent, &Noise::junctionCollectorCurrent })
+    {
+        const double reverse = current(-30.0);
+        require(std::isfinite(reverse) && reverse < 0.0 && reverse > -1.0e-12
+                    && sameBits(reverse, current(-1000.0)) && reverse <= current(0.0),
+                "reverse-biased junction does not settle on its saturation current");
+    }
+
+    // The same bits as the unguarded solve wherever it was finite.
+    for (int step = -708 * 4096; step <= 50 * 4096; ++step)
+    {
+        const double v = step / 4096.0 + 0x1p-20;
+        const double before = unguardedWrightOmega(v);
+        require(!std::isfinite(before) || sameBits(wrightOmega(v), before),
+                "Wright omega moved where the unguarded solve was finite");
+    }
+
+    // Monotone and finite across the underflow.
+    double previous = -1.0;
+    for (int step = 0; step <= 4096; ++step)
+    {
+        const double y = wrightOmega(-710.0 + step / 1024.0);
+        require(std::isfinite(y) && y >= previous, "Wright omega not monotone across underflow");
+        previous = y;
+    }
+    previous = -1.0;
+    for (int step = 0; step <= 4000; ++step)
+    {
+        const double amps = Law::forwardCurrent(-20.0 + step * 1.0e-3, prepared);
+        require(std::isfinite(amps) && amps >= previous,
+                "SUB diode current not monotone across underflow");
+        previous = amps;
+    }
+}
 }
 
 int main()
@@ -311,6 +456,7 @@ int main()
             && std::abs(mixer.capacitorVolts() - chargeBefore) < 0.01,
             "rate change replaced retained C56 voltage");
         testPreparedTrajectory();
+        testWrightOmegaUnderflow();
         std::cout << "soft coupled mixer: cases=" << cases
                   << " worst_node_error_V=" << worstVolts
                   << " worst_KCL_A=" << worstAmps

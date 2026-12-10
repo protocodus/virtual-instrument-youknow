@@ -2,6 +2,7 @@
 
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "YouKnowWrightOmega.h"
 
 #include <array>
 
@@ -41,14 +42,7 @@ public:
         {
             const double u = static_cast<double>(index) / tableSteps;
             const double v = (u - knee) * scale;
-            double y = v > 1.0 ? v - protocodus::dsp::math::Log(v) : protocodus::dsp::math::Exp(v);
-            for (int iteration = 0; iteration < 12; ++iteration)
-            {
-                const double delta = (y + protocodus::dsp::math::Log(y) - v) * y / (y + 1.0);
-                y -= delta;
-                if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y)
-                    break;
-            }
+            const double y = wrightOmega(v);
             const double current = y * thermalVolts / (inputOhms + emitterOhms);
             // q is C58 voltage/span, apart from the constant +0.26V standoff.
             // u is the equivalent settled CV coordinate used by the unchanged

@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include "YouKnowCompatibility.h"
+#include "YouKnowWrightOmega.h"
 
 namespace youknow
 {
@@ -65,9 +66,11 @@ public:
     {
         const double z = coefficients.logScale
             + (voltage - coefficients.referenceDropVolts) / coefficients.slopeVolts;
-        if (z < -740.0)
-            return 0.0;
         double y = z > 1.0 ? z - protocodus::dsp::math::Log(z) : protocodus::dsp::math::Exp(z);
+        // e^z underflows to 0 below z of about -708.4: no current to double
+        // precision, and ln 0 would turn the Newton step into NaN.
+        if (y == 0.0)
+            return 0.0;
         for (int iteration = 0; iteration < 12; ++iteration)
         {
             const double delta = (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
@@ -95,15 +98,7 @@ public:
         const double z = protocodus::dsp::math::Log(scale)
             + (fullScaleVolts * (control - 1.0) + referenceSeriesSpanVolts)
                 / junctionSlopeVolts;
-        double y = z > 1.0 ? z - protocodus::dsp::math::Log(z) : protocodus::dsp::math::Exp(z);
-        for (int iteration = 0; iteration < 12; ++iteration)
-        {
-            const double delta = (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
-            y -= delta;
-            if (protocodus::dsp::math::Abs(delta) <= 1.0e-15 * y)
-                break;
-        }
-        return y / scale;
+        return wrightOmega(z) / scale;
     }
 
     [[nodiscard]] static const std::array<float, tableSteps + 1>& table() noexcept
