@@ -2811,7 +2811,13 @@ private:
     // times faster with HQ on than with it off -- a quality setting is not
     // allowed to change what the supply does. Expressed against the same
     // 192 kHz compatibility reference as the noise densities, so the existing
-    // 48 kHz HQ render keeps the behaviour it had.
+    // 48 kHz HQ render keeps the behaviour it had. A voice whose amplifier is
+    // shut (a key held at sustain 0) feeds the follower an exact zero, and
+    // the decay would park in subnormals about 0.5 s later; without
+    // flush-to-zero, which the Rack sets nowhere, every later update costs
+    // tens of times more. So every update of voice.energy passes through
+    // FlushDenormal; its 1e-20 floor is hundreds of dB below any level
+    // the follower tracks, so ordinary playing does not move.
     static constexpr float voiceEnergyFollowerSeconds =
         static_cast<float>(1000.0 / noiseReferenceRateHz);
     // Cutoff counts the reference moves per volt of rail deviation. Named so

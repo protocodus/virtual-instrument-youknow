@@ -12755,6 +12755,7 @@ float YouKnowEngine::finishVoiceFilter(Voice& voice,
             && voiceVcaAntialiasKernel_.factor > 1)
         ? shape(drive) * voice.vca * serviceGain * voltsToSample : output;
     voice.energy += voiceEnergyFollower_ * (protocodus::dsp::math::Abs(energyOutput) - voice.energy);
+    voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
     return finiteValue(output) ? output : 0.0f;
 }
 
@@ -12853,6 +12854,7 @@ void YouKnowEngine::restVoiceFilterIsland(Voice& voice,
             (void) voice.vcaShotRandom.next();
         }
         voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
+        voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
     }
     // The card's filter and C59 keep running behind the shut amplifier, one
     // internal-grid step per frame, as the direct (non-island) path does.
@@ -13118,6 +13120,7 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
         // transport delay; no duplicate coarse-grid VCF is invented for it.
         // Component/noise chronology stays at the reconstructed timestamp.
         voice.energy += voiceIslandEnergyFollower_ * (inlineAbs(signal) - voice.energy);
+        voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
         return static_cast<float>(signal + outputNoise);
     };
     const float output = voice.filterIsland.process(frame.input, context,
@@ -13177,6 +13180,7 @@ void YouKnowEngine::restVoiceFilterIslandPair(
                 (void) voice.vcaShotRandom.next();
             }
             voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
+            voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
         }
         voice.filter.setStageNoise(stageNoise);
         return input;
@@ -13438,6 +13442,7 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
             }
         }
         voice.energy += voiceIslandEnergyFollower_ * (inlineAbs(signal) - voice.energy);
+        voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
         return static_cast<float>(signal + outputNoise);
     };
 

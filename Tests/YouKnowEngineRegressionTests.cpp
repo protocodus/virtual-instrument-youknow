@@ -31,6 +31,11 @@ struct YouKnowTestAccess
             -static_cast<float>(seconds)
             / static_cast<float>(YouKnowEngine::thermalWarmupTimeConstantSeconds));
     }
+
+    static float voiceEnergy(const YouKnowEngine& engine, std::size_t voice) noexcept
+    {
+        return engine.voices_[voice].energy;
+    }
 };
 } // namespace youknow
 
@@ -253,6 +258,31 @@ void testChorusSettlesWithoutHostDenormalPolicy()
         }
     }
 }
+
+void testHeldSilentVoiceEnergySettlesWithoutHostDenormalPolicy()
+{
+    // A key held through a zero sustain shuts the amplifier on a live voice,
+    // and its supply-loading follower then chases an exact zero. Without
+    // the Rack setting flush-to-zero it used to park in subnormals.
+    for (const CircuitRate rate : { CircuitRate::Max, CircuitRate::Normal })
+    {
+        YouKnowEngine engine;
+        engine.setInitialCircuitRate(rate);
+        engine.prepare(48000.0, blockSize, 4);
+        auto parameters = plainPatch();
+        parameters.decay = 0.1f;
+        parameters.sustain = 0.0f;
+        engine.setParameters(parameters);
+        engine.noteOn(60, 1.0f);
+        renderExact(engine, 48000 * 3 / 2);
+        for (std::size_t voice = 0; voice < 6; ++voice)
+            expect(YouKnowTestAccess::voiceEnergy(engine, voice) == 0.0f,
+                   "held silent voice energy did not settle to exact zero "
+                   "without host FTZ (circuit rate "
+                       + std::to_string(static_cast<int>(rate)) + ", voice "
+                       + std::to_string(voice) + ")");
+    }
+}
 } // namespace
 
 int main()
@@ -261,5 +291,6 @@ int main()
     testVoiceVcaServiceGainIsFrozenBitExactly();
     testWarmOutputIsIndependentOfBlockPartition();
     testChorusSettlesWithoutHostDenormalPolicy();
-    std::puts("engine regressions passed (4 groups)");
+    testHeldSilentVoiceEnergySettlesWithoutHostDenormalPolicy();
+    std::puts("engine regressions passed (5 groups)");
 }

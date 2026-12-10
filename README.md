@@ -53,6 +53,14 @@ see [local listening renders](#local-listening-renders).
 
 ## Version history
 
+### 1.4.15 — 2026-12-10 — No denormal stall on a held silent key
+
+- A key held through a zero sustain no longer leaves its card's
+  supply-loading follower decaying into subnormals, which made every later
+  sample of that voice many times slower in the Rack Extension (no host
+  flush-to-zero there); the follower now lands on exact zero. Renders are
+  bit-identical to 1.4.14.
+
 ### 1.4.14 — 2026-12-08 — ProtocodusDSP v0.26.0 shared filters and PRNGs
 
 - Migrated the remaining engine `xorshift32` streams (per-card cutoff drift,
