@@ -627,9 +627,8 @@ struct YouKnowTestAccess
             engine->nextConverterWrite_ =
                 YouKnowEngine::converterWritesPerPass;
             engine->passiveHoldEventLatch_ = {};
-            engine->latencyPadLeft_.fill(0.0f);
-            engine->latencyPadRight_.fill(0.0f);
-            engine->latencyPadWriteIndex_ = 0;
+            engine->latencyPadLeft_.Clear();
+            engine->latencyPadRight_.Clear();
             engine->outputCouplingLeft_.reset();
             engine->outputCouplingRight_.reset();
             engine->outputSlewStateLeft_ = 0.0f;

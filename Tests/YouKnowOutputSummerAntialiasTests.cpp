@@ -39,7 +39,7 @@ struct YouKnowTestAccess {
   const auto zero=[](auto x){return x==0;};const auto& a=e.outputSummerAntialias_;
   return a.write==0 && std::all_of(a.left.inputs.begin(),a.left.inputs.end(),zero) && std::all_of(a.right.outputs.begin(),a.right.outputs.end(),zero)
    && e.outputSummerHostContextWrite_==0 && std::all_of(e.outputSummerHostContexts_.begin(),e.outputSummerHostContexts_.end(),[](auto x){return x.wetRatio==0&&!x.wetConnected;})
-   && std::all_of(e.latencyPadLeft_.begin(),e.latencyPadLeft_.end(),zero);
+   && [&]{for(std::size_t i=0;i<e.latencyPadLeft_.kCapacity;++i) if(e.latencyPadLeft_.ReadTap(i)!=0) return false; return true;}();
  }
  static auto physical(const YouKnowEngine& e) {return std::tuple{e.outputSlewStateLeft_,e.outputSlewStateRight_,e.outputSummerMagnitudeLeft_.previousInput,e.outputSummerMagnitudeLeft_.difference};}
  static int write(const YouKnowEngine& e) {return e.outputSummerAntialias_.write;}

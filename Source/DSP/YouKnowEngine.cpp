@@ -7056,9 +7056,8 @@ void YouKnowEngine::clearRateDependentOutputPath(
         noiseSourceLowPass_.reset();
         noiseSourceMagnitude_.reset();
     }
-    latencyPadLeft_.fill(0.0f);
-    latencyPadRight_.fill(0.0f);
-    latencyPadWriteIndex_ = 0;
+    latencyPadLeft_.Clear();
+    latencyPadRight_.Clear();
 }
 
 void YouKnowEngine::clearOutputPath() noexcept
@@ -7214,9 +7213,8 @@ void YouKnowEngine::refreshLatencyPad() noexcept
     latencyPadSamples_ = std::clamp(static_cast<int>(protocodus::dsp::math::Floor(
         maximumLatencySamples() - runningLatencySamples(oversampling_) + 0.5)),
         0, latencyPadRingSize - 1);
-    latencyPadLeft_.fill(0.0f);
-    latencyPadRight_.fill(0.0f);
-    latencyPadWriteIndex_ = 0;
+    latencyPadLeft_.Clear();
+    latencyPadRight_.Clear();
 }
 
 int YouKnowEngine::getProcessingLatencySamples() const noexcept
@@ -7239,14 +7237,10 @@ void YouKnowEngine::applyLatencyPad(float& left, float& right) noexcept
     if (latencyPadSamples_ <= 0)
         return;
 
-    latencyPadLeft_[static_cast<std::size_t>(latencyPadWriteIndex_)] = left;
-    latencyPadRight_[static_cast<std::size_t>(latencyPadWriteIndex_)] = right;
-    const int readIndex =
-        (latencyPadWriteIndex_ - latencyPadSamples_ + latencyPadRingSize)
-        % latencyPadRingSize;
-    left = latencyPadLeft_[static_cast<std::size_t>(readIndex)];
-    right = latencyPadRight_[static_cast<std::size_t>(readIndex)];
-    latencyPadWriteIndex_ = (latencyPadWriteIndex_ + 1) % latencyPadRingSize;
+    latencyPadLeft_.Write(left);
+    latencyPadRight_.Write(right);
+    left = latencyPadLeft_.ReadTap(static_cast<std::size_t>(latencyPadSamples_));
+    right = latencyPadRight_.ReadTap(static_cast<std::size_t>(latencyPadSamples_));
 }
 
 void YouKnowEngine::reset()

@@ -32,7 +32,7 @@ struct YouKnowTestAccess {
   // Exercise the actual decimator/pad state installed by the selector. Do
   // not call refreshLatencyPad here: that would conceal a missed refresh.
   e.firstDecimator_.reset();e.secondDecimator_.reset();
-  e.latencyPadLeft_.fill(0);e.latencyPadRight_.fill(0);e.latencyPadWriteIndex_=0;
+  e.latencyPadLeft_.Clear();e.latencyPadRight_.Clear();
   double sum=0,moment=0;
   for(int frame=0;frame<256;++frame){
    std::array<float,4> stage{};

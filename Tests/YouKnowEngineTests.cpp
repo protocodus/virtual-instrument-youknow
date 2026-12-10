@@ -1493,9 +1493,8 @@ struct YouKnowTestAccess
     {
         engine.firstDecimator_.reset();
         engine.secondDecimator_.reset();
-        engine.latencyPadLeft_.fill(0.0f);
-        engine.latencyPadRight_.fill(0.0f);
-        engine.latencyPadWriteIndex_ = 0;
+        engine.latencyPadLeft_.Clear();
+        engine.latencyPadRight_.Clear();
         const int factor = engine.oversampling_;
         double weighted = 0.0;
         double total = 0.0;

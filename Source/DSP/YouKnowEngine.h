@@ -31,6 +31,7 @@
 #include "YouKnowDcoReset.h"
 #include "YouKnowOriginalPerformance.h"
 
+#include "ProtocodusDSP/Filters/DelayLine.h"
 #include "ProtocodusDSP/Math/Random.h"
 #include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
 
@@ -4459,9 +4460,8 @@ private:
     HalfbandDecimator firstDecimator_ {};
     HalfbandDecimator secondDecimator_ {};
     std::array<float, halfbandTaps> halfbandKernel_ {};
-    std::array<float, latencyPadRingSize> latencyPadLeft_ {};
-    std::array<float, latencyPadRingSize> latencyPadRight_ {};
-    int latencyPadWriteIndex_ { 0 };
+    protocodus::dsp::filters::DelayLine<float, latencyPadRingSize> latencyPadLeft_ {};
+    protocodus::dsp::filters::DelayLine<float, latencyPadRingSize> latencyPadRight_ {};
     int latencyPadSamples_ { 0 };
 
     int driftControlCountdown_ { 0 };
