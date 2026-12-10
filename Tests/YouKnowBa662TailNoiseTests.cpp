@@ -1,6 +1,7 @@
 #include "DSP/YouKnowEngine.h"
 #include "DSP/YouKnowProductFidelity.h"
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <memory>

@@ -6886,7 +6886,7 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
         && previousProcessingRate > 0.0)
     {
         driftControlCountdown_ = std::max(
-            1, static_cast<int>(std::llround(
+            1, static_cast<int>(protocodus::dsp::math::RoundToInt64(
                    driftControlCountdown_ * oversampledRate_
                    / previousProcessingRate)));
     }

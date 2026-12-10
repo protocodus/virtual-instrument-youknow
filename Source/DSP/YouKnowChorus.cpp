@@ -34,6 +34,18 @@ namespace
 // independently; one file-scope constant keeps them from drifting apart.
 constexpr double pi = 3.14159265358979323846;
 
+// The sign bit of a float or double, as std::signbit, read from its
+// representation so that no <cmath> or libm is needed (the Rack builds with
+// -fno-builtin).
+[[nodiscard]] inline bool signBit(double value) noexcept
+{
+    return (protocodus::dsp::math::BitsOf(value) >> 63) != 0;
+}
+[[nodiscard]] inline bool signBit(float value) noexcept
+{
+    return (protocodus::dsp::math::BitsOf(value) >> 31) != 0;
+}
+
 // Aggregate charge-transfer inefficiency of the whole line, condensed to one
 // pole advanced at the BBD clock rate. The MN3009's 12 kHz bandwidth row at a
 // 40 kHz clock describes the complete part, including the rectangular output
@@ -3203,7 +3215,7 @@ const Chorus::SupportChain::ExactTransition& Chorus::finiteWetTransition(
 void Chorus::advanceClockMuteDrive(bool commandMute) noexcept
 {
     const auto same = [](double a, double b) noexcept {
-        return a == b && std::signbit(a) == std::signbit(b);
+        return a == b && signBit(a) == signBit(b);
     };
     auto& fixed = clockMuteFixedPoint_;
     if (fixed.valid && fixed.commandMute == commandMute && fixed.finiteTr5 == finiteTr5DriveEnabled_
@@ -3533,9 +3545,9 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
             || noiseTransferFraction != bucketNoiseTransferFraction_
             || noiseTransferCorrelation != bucketNoiseTransferCorrelation_
             || (noiseTransferFraction == 0.0f
-                && std::signbit(noiseTransferFraction) != std::signbit(bucketNoiseTransferFraction_))
+                && signBit(noiseTransferFraction) != signBit(bucketNoiseTransferFraction_))
             || (noiseTransferCorrelation == 0.0f
-                && std::signbit(noiseTransferCorrelation) != std::signbit(bucketNoiseTransferCorrelation_)))
+                && signBit(noiseTransferCorrelation) != signBit(bucketNoiseTransferCorrelation_)))
         {
             const auto mix = ChorusBucketNoise::coefficients(
                 noiseTransferFraction, noiseTransferCorrelation);
