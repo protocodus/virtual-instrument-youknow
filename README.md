@@ -384,7 +384,7 @@ see [local listening renders](#local-listening-renders).
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 103](https://github.com/protocodus/virtual-instrument-youknow/actions/runs/48615433054/artifacts/16450255868)**, built from [`3fb807c19819`](https://github.com/protocodus/virtual-instrument-youknow/commit/3fb807c19819343ab0c0728b775ff7c4ba10f40e). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 104](https://github.com/protocodus/virtual-instrument-youknow/actions/runs/48853038472/artifacts/16565300892)**, built from [`e27167fb1eee`](https://github.com/protocodus/virtual-instrument-youknow/commit/e27167fb1eee8817870560ac34c0cdc7a721da08). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 Each main build holds the macOS universal `.pkg` installer and manual-install
