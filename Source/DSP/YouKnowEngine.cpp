@@ -7,6 +7,7 @@
 #include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/RandomBits.h"
 
 #include <algorithm>
 #include <limits>
@@ -2419,16 +2420,6 @@ float YouKnowEngine::outputJackCornerHz(float volumePosition) noexcept
 // Small helpers
 // ---------------------------------------------------------------------------
 
-std::uint32_t YouKnowEngine::hash32(std::uint32_t value) noexcept
-{
-    value ^= value >> 16;
-    value *= 0x7feb352du;
-    value ^= value >> 15;
-    value *= 0x846ca68bu;
-    value ^= value >> 16;
-    return value;
-}
-
 float YouKnowEngine::gaussianFromNoiseState() noexcept
 {
     // Tr21's reverse-biased emitter-base junction is an avalanche source:
@@ -2453,7 +2444,7 @@ float YouKnowEngine::gaussianFromNoiseState() noexcept
 
 float YouKnowEngine::hashBipolar(std::uint32_t value) noexcept
 {
-    return static_cast<float>(hash32(value) & 0xffffffu) * (2.0f / 16777215.0f) - 1.0f;
+    return static_cast<float>(protocodus::dsp::math::Mix32(value) & 0xffffffu) * (2.0f / 16777215.0f) - 1.0f;
 }
 
 float YouKnowEngine::resetFraction(double periodSeconds) noexcept
@@ -7287,10 +7278,10 @@ void YouKnowEngine::reset()
         // Microscopic filter excitation belongs to the continuously powered
         // card, so seed it once per slot rather than once per MIDI assignment.
         voice.noiseRandom = protocodus::dsp::math::Random(
-            hash32(static_cast<std::uint32_t>(index) * 2246822519u + 1u) | 1u);
-        voice.filterShotRandom.seed(hash32(static_cast<std::uint32_t>(index)
+            protocodus::dsp::math::Mix32(static_cast<std::uint32_t>(index) * 2246822519u + 1u) | 1u);
+        voice.filterShotRandom.seed(protocodus::dsp::math::Mix32(static_cast<std::uint32_t>(index)
             * 2246822519u + 0x53484f54u));
-        voice.vcaShotRandom.seed(hash32(static_cast<std::uint32_t>(index)
+        voice.vcaShotRandom.seed(protocodus::dsp::math::Mix32(static_cast<std::uint32_t>(index)
             * 2246822519u + 0x56434153u));
     }
     refreshVoiceRampCurrentScales();
@@ -8663,10 +8654,10 @@ void YouKnowEngine::silenceVoice(Voice& voice) noexcept
         voice.vcaInputCoupling.reset();
         voice.vcaInputVolts = 0.0f;
         voice.noiseRandom = protocodus::dsp::math::Random(
-            hash32(static_cast<std::uint32_t>(voice.cardIndex) * 2246822519u + 1u) | 1u);
-        voice.filterShotRandom.seed(hash32(static_cast<std::uint32_t>(voice.cardIndex)
+            protocodus::dsp::math::Mix32(static_cast<std::uint32_t>(voice.cardIndex) * 2246822519u + 1u) | 1u);
+        voice.filterShotRandom.seed(protocodus::dsp::math::Mix32(static_cast<std::uint32_t>(voice.cardIndex)
             * 2246822519u + 0x53484f54u));
-        voice.vcaShotRandom.seed(hash32(static_cast<std::uint32_t>(voice.cardIndex)
+        voice.vcaShotRandom.seed(protocodus::dsp::math::Mix32(static_cast<std::uint32_t>(voice.cardIndex)
             * 2246822519u + 0x56434153u));
         voice.filterShotCache = {};
         voice.filterShotFactorFrame = -1;

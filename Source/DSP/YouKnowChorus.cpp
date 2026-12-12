@@ -7,6 +7,7 @@
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Oscillators/Blep.h"
 
 #include <algorithm>
@@ -1454,10 +1455,7 @@ std::uint32_t nextNoiseState(std::uint32_t state) noexcept
 {
     if (state == 0u)
         state = 0xd1b54a35u;
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
-    return state;
+    return protocodus::dsp::math::XorShift32(state);
 }
 
 float noiseFromState(std::uint32_t state) noexcept
@@ -2951,16 +2949,12 @@ float Chorus::lineInsertionGainDraw() noexcept
     // One fixed-seed bipolar draw, from line A's own noise seed, so the same
     // instrument renders every launch. Plain integer hash; no claim of a
     // distribution shape.
-    std::uint32_t x = 0x9e3779b9u;
-    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
-    return static_cast<float>(x & 0xffffffu) * (2.0f / 16777215.0f) - 1.0f;
+    return noiseFromState(protocodus::dsp::math::Mix32(0x9e3779b9u));
 }
 
 float Chorus::componentDraw(std::uint32_t designator) noexcept
 {
-    std::uint32_t x = designator * 0x9e3779b9u + 0x632be5abu;
-    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
-    return static_cast<float>(x & 0xffffffu) * (2.0f / 16777215.0f) - 1.0f;
+    return noiseFromState(protocodus::dsp::math::Mix32(designator * 0x9e3779b9u + 0x632be5abu));
 }
 
 double Chorus::drawnResistance(double nominalOhms, std::uint32_t designator,

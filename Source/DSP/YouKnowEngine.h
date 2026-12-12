@@ -3789,7 +3789,6 @@ private:
     };
 
     static EngineParameters sanitise(const EngineParameters& parameters) noexcept;
-    static std::uint32_t hash32(std::uint32_t value) noexcept;
     static float hashBipolar(std::uint32_t value) noexcept;
     [[nodiscard]] float gaussianFromNoiseState() noexcept;
     // The oversampled lookup addStep and addSlope both walk: same ring index,
