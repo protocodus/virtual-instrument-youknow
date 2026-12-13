@@ -105,7 +105,21 @@ enum class ChorusTimingProfile
 // The symmetric transfer, unity tangent and existing clipping ceiling remain.
 // https://www.ka-electronics.com/images/pdf/Panasonic_BBD.pdf#page=40
 // https://www.synfo.nl/servicemanuals/Roland/ROLAND_JUNO-106_SERVICE_NOTES_1st.pdf#page=19
-enum class ChorusBbdTransferProfile { Legacy, ServicedBiasEstimate };
+// ServicedBiasAsymmetric extends ServicedBiasEstimate with the physical
+// p-channel enhancement MOSFET square-law and Roland p. 19 operating-bias
+// asymmetry: servicing to maximum symmetrical clipping (-8.3 V at TP2) shifts
+// the gate bias +0.8 V from the MN3009's -9.1 V minimum-THD point toward 0 V
+// (pinch-off), while the p-channel source follower (VDD = -15 V, RL to 0 V)
+// lowers transconductance gm on positive swings and raises gm on negative
+// swings. This breaks odd symmetry organically (H2-dominant even harmonics)
+// while preserving f(0) = 0, f'(0) = 1, strict monotonicity, +/-2.924 V rails,
+// and Panasonic's 0.4235-0.4378% (0.78 Vrms) and 2.0-2.5% (2.0 Vrms) THD.
+enum class ChorusBbdTransferProfile
+{
+    Legacy,
+    ServicedBiasEstimate,
+    ServicedBiasAsymmetric
+};
 
 // Holters/Parker report that the MN3009 itself amplified by about 2.3 dB
 // when measured in their Juno-60 circuit (DAFx-18, printed p.16 / PDF p.6).
@@ -1043,6 +1057,7 @@ private:
     // result.
     [[nodiscard]] static float bbdTransfer(float input) noexcept;
     [[nodiscard]] static float bbdServicedBiasTransfer(float input) noexcept;
+    [[nodiscard]] static float bbdServicedBiasAsymmetricTransfer(float input) noexcept;
     static float transferLossStep(float& state, float input) noexcept;
     // Reconstruct the already support-filtered input at an asynchronous BBD
     // edge from the current and three preceding numerical samples.  The edge

@@ -31,8 +31,11 @@ struct ProductHardwareRealismProfile
         const auto mixer = CoupledSubMixer::evidenceCalibration();
         if (!ProductFidelityProfile::tryConfigureBeforePrepare(engine, &mixer))
             return false;
+        // Panasonic MN3009 p-channel MOSFET square-law and Roland p. 19 -8.3 V
+        // serviced-bias asymmetry: retains 0.78/2.0 Vrms THD and +/-2.924 V rails
+        // while generating organic H2-dominant even-order saturation.
         if (!engine.configureChorusBbdTransferProfile(
-                ChorusBbdTransferProfile::ServicedBiasEstimate))
+                ChorusBbdTransferProfile::ServicedBiasAsymmetric))
             return false;
         // Same MN3009, measured in a Juno-60: a named insertion-gain prior,
         // separate from the Juno-106's finite surrounding filter/follower solve.

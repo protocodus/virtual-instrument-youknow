@@ -31,6 +31,7 @@ int main(int argc, char** argv)
     };
     bbd("BbdTransfer", bbdTransferHermiteTable);
     bbd("BbdServicedBias", bbdServicedBiasHermiteTable);
+    bbd("BbdServicedBiasAsymmetric", bbdServicedBiasAsymmetricHermiteTable);
     scalar("ChorusIdealNoiseMoment", noiseMomentsFor(ChorusSupportProfile::IdealFollowers));
     scalar("ChorusFiniteNoiseMoment", noiseMomentsFor(ChorusSupportProfile::Nominal2SA1015));
 }

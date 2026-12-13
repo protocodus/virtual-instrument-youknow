@@ -81,7 +81,8 @@ void activeProductPromotion()
     require(Probe::coupledMixer(*active)
             && Probe::mixerCalibration(*active).sourceOhms
                 == CoupledSubMixer::evidenceCalibration(CoupledSubMixer::SourcePrior::UpperRoot).sourceOhms
-            && Probe::chorusTransfer(*active) == ChorusBbdTransferProfile::ServicedBiasEstimate
+            // Product profile now selects the asymmetric MN3009 serviced-bias transfer (OQ-03/04).
+            && Probe::chorusTransfer(*active) == ChorusBbdTransferProfile::ServicedBiasAsymmetric
             && Probe::chorusInsertion(*active) == ChorusBbdInsertionGainProfile::HoltersParkerJuno60Estimate
             && applied.chorusTimingProfile == ChorusTimingProfile::HardwareEvidence
             && applied.enableEvidenceVcaCalibration && applied.useOriginalCardVcfCalibration
@@ -191,7 +192,8 @@ void selections(const YouKnowEngine& engine)
     require(std::abs(engine.oscillatorLevelScale() - 0.738f) < 1e-7f
             && std::abs(engine.pulseLevelScale() - 0.857f) < 1e-7f,
             "combined profile did not keep the stated oscillator/pulse source levels");
-    require(Probe::chorusTransfer(engine) == ChorusBbdTransferProfile::ServicedBiasEstimate
+    // Product profile selects the asymmetric MN3009 serviced-bias transfer (OQ-03/04).
+    require(Probe::chorusTransfer(engine) == ChorusBbdTransferProfile::ServicedBiasAsymmetric
             && Probe::chorusInsertion(engine) == ChorusBbdInsertionGainProfile::HoltersParkerJuno60Estimate
             && Probe::chorusSupport(engine) == ChorusSupportProfile::Nominal2SA1015Nonlinear,
             "combined profile lost the BBD operating prior or nonlinear support");

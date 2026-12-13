@@ -101,6 +101,21 @@ constexpr float bbdSaturationExponent = 12.9395323f;
 // https://www.synfo.nl/servicemanuals/Roland/ROLAND_JUNO-106_SERVICE_NOTES_1st.pdf#page=19
 constexpr float bbdServicedBiasCurvature = 1.8116256f;
 
+// Asymmetric MN3009 p-channel enhancement MOSFET + Roland p. 19 serviced bias:
+// Servicing TP2 to symmetrical clipping biases the MN3009 near -8.3 V,
+// shifted +0.8 V from the -9.1 V minimum-THD bias (delta_V / V_rail ~= 0.274),
+// and the p-channel source follower (VDD = -15 V, Vth ~= -2 V, RL = 47 kOhm
+// to 0 V, small-signal gain ~0.85) has square-law overdrive asymmetry
+// kappa_2 = V_unit / (4 * (sqrt(s) - 1) * V_0) ~= 0.0207 per unit.
+// In f(x) = x / (1 + c1*(x/L) + c2*(x/L)^2 + |x/L|^p)^(1/p),
+// c1/(p*L) = kappa_2 supplies the quadratic asymmetry, c2 ensures global
+// strict monotonicity (4*c2*(1-2/p) > c1^2*(1-1/p)^2) with balanced small-signal
+// cubic curvature, and p governs near-rail bucket saturation at +/-2.924 V
+// so 0.78 Vrms (~0.432% THD) and 2.0 Vrms (~2.21% THD) match Panasonic p. 38-40.
+constexpr float bbdAsymmetricBiasLinear = 0.240f;
+constexpr float bbdAsymmetricBiasQuadratic = 0.300f;
+constexpr float bbdAsymmetricExponent = 10.3f;
+
 #if !defined(YOUKNOW_EMBEDDED_TARGET)
 double bbdTransferBase(double normalised) noexcept
 {
@@ -120,6 +135,8 @@ double bbdTransferBase(double normalised) noexcept
 // the original float result to one ULP while remaining monotone.
 constexpr std::size_t bbdTransferHermiteIntervals = 512u;
 constexpr double bbdTransferHermiteLimit = 4.0;
+constexpr std::size_t bbdAsymmetricHermiteIntervals = 1024u;
+constexpr double bbdAsymmetricHermiteLimit = 4.0;
 
 struct BbdTransferHermiteNode
 {
@@ -200,6 +217,66 @@ double interpolatedBbdTransfer(double normalised,
                            / static_cast<double>(bbdTransferHermiteIntervals);
     const auto& first = table[index];
     const auto& second = table[index + 1u];
+    return (2.0 * cubic - 3.0 * squared + 1.0) * first.value
+         + (cubic - 2.0 * squared + fraction) * width * first.slope
+         + (-2.0 * cubic + 3.0 * squared) * second.value
+         + (cubic - squared) * width * second.slope;
+}
+
+#if defined(YOUKNOW_EMBEDDED_TARGET)
+constexpr std::array<BbdTransferHermiteNode,
+                     bbdAsymmetricHermiteIntervals + 1u> bbdServicedBiasAsymmetricHermiteTable =
+#include "FrozenTables/BbdServicedBiasAsymmetric.inc"
+;
+#else
+const std::array<BbdTransferHermiteNode,
+                 bbdAsymmetricHermiteIntervals + 1u> bbdServicedBiasAsymmetricHermiteTable = [] {
+    std::array<BbdTransferHermiteNode,
+               bbdAsymmetricHermiteIntervals + 1u> result {};
+    const double c1 = static_cast<double>(bbdAsymmetricBiasLinear);
+    const double c2 = static_cast<double>(bbdAsymmetricBiasQuadratic);
+    const double exponent = static_cast<double>(bbdAsymmetricExponent);
+    for (std::size_t index = 0; index < result.size(); ++index)
+    {
+        const double r = -bbdAsymmetricHermiteLimit
+            + (2.0 * bbdAsymmetricHermiteLimit)
+                  * static_cast<double>(index)
+                  / static_cast<double>(bbdAsymmetricHermiteIntervals);
+        if (index == bbdAsymmetricHermiteIntervals / 2u)
+        {
+            result[index].value = 0.0;
+            result[index].slope = 1.0;
+            continue;
+        }
+        const double absR = protocodus::dsp::math::Abs(r);
+        const double base = 1.0 + c1 * r + c2 * r * r
+            + protocodus::dsp::math::Pow(absR, exponent);
+        const double denominator = protocodus::dsp::math::Pow(base, 1.0 / exponent);
+        result[index].value = r / denominator;
+        result[index].slope =
+            (1.0 + c1 * (1.0 - 1.0 / exponent) * r
+                 + c2 * (1.0 - 2.0 / exponent) * r * r)
+            / (base * denominator);
+    }
+    return result;
+}();
+#endif
+
+double interpolatedAsymmetricBbdTransfer(double normalised) noexcept
+{
+    const double position = (normalised + bbdAsymmetricHermiteLimit)
+        * static_cast<double>(bbdAsymmetricHermiteIntervals)
+        / (2.0 * bbdAsymmetricHermiteLimit);
+    std::size_t index = position <= 0.0 ? 0u : static_cast<std::size_t>(position);
+    if (index >= bbdAsymmetricHermiteIntervals)
+        index = bbdAsymmetricHermiteIntervals - 1u;
+    const double fraction = position - static_cast<double>(index);
+    const double squared = fraction * fraction;
+    const double cubic = squared * fraction;
+    constexpr double width = (2.0 * bbdAsymmetricHermiteLimit)
+                           / static_cast<double>(bbdAsymmetricHermiteIntervals);
+    const auto& first = bbdServicedBiasAsymmetricHermiteTable[index];
+    const auto& second = bbdServicedBiasAsymmetricHermiteTable[index + 1u];
     return (2.0 * cubic - 3.0 * squared + 1.0) * first.value
          + (cubic - 2.0 * squared + fraction) * width * first.slope
          + (-2.0 * cubic + 3.0 * squared) * second.value
@@ -1793,6 +1870,35 @@ float Chorus::bbdServicedBiasTransfer(float input) noexcept
         static_cast<double>(bbdSaturationLevel) / correction), input);
 }
 
+float Chorus::bbdServicedBiasAsymmetricTransfer(float input) noexcept
+{
+    if (!finiteValue(input))
+        return 0.0f;
+    if (input == 0.0f)
+        return 0.0f;
+    const double level = static_cast<double>(bbdSaturationLevel);
+    const double normalised = static_cast<double>(input) / level;
+    if (normalised > -bbdAsymmetricHermiteLimit
+        && normalised < bbdAsymmetricHermiteLimit)
+    {
+        return static_cast<float>(level * interpolatedAsymmetricBbdTransfer(normalised));
+    }
+    const double absR = protocodus::dsp::math::Abs(normalised);
+    const double inverse = 1.0 / absR;
+    const double sign = normalised < 0.0 ? -1.0 : 1.0;
+    const double c1 = static_cast<double>(bbdAsymmetricBiasLinear);
+    const double c2 = static_cast<double>(bbdAsymmetricBiasQuadratic);
+    const double exponent = static_cast<double>(bbdAsymmetricExponent);
+    const double correction = protocodus::dsp::math::Pow(
+        1.0
+            + c1 * sign * protocodus::dsp::math::Pow(inverse, exponent - 1.0)
+            + c2 * protocodus::dsp::math::Pow(inverse, exponent - 2.0)
+            + protocodus::dsp::math::Pow(inverse, exponent),
+        1.0 / exponent);
+    return protocodus::dsp::math::Copysign(
+        static_cast<float>(level / correction), input);
+}
+
 float Chorus::transferLossStep(float& state, float input) noexcept
 {
     // One fixed per-transfer coefficient, advanced once per clock edge. The
@@ -2581,10 +2687,22 @@ float Chorus::Line::processClockedCore(float limitedInput, double clockHz,
                     ageInSamples);
             // Charge acquisition/overload happens only at the input edge.
             writeIndex = writeIndex + 1 < cellPairs ? writeIndex + 1 : 0;
-            cells[static_cast<std::size_t>(writeIndex)] =
-                transferProfile == ChorusBbdTransferProfile::ServicedBiasEstimate
-                    ? Chorus::bbdServicedBiasTransfer(atEdge)
-                    : Chorus::bbdTransfer(atEdge);
+            switch (transferProfile)
+            {
+                case ChorusBbdTransferProfile::ServicedBiasAsymmetric:
+                    cells[static_cast<std::size_t>(writeIndex)] =
+                        Chorus::bbdServicedBiasAsymmetricTransfer(atEdge);
+                    break;
+                case ChorusBbdTransferProfile::ServicedBiasEstimate:
+                    cells[static_cast<std::size_t>(writeIndex)] =
+                        Chorus::bbdServicedBiasTransfer(atEdge);
+                    break;
+                case ChorusBbdTransferProfile::Legacy:
+                default:
+                    cells[static_cast<std::size_t>(writeIndex)] =
+                        Chorus::bbdTransfer(atEdge);
+                    break;
+            }
             continue;
         }
 
@@ -2741,7 +2859,8 @@ bool Chorus::configureBbdTransferProfile(ChorusBbdTransferProfile profile) noexc
 {
     if (supportProfilePrepared_
         || (profile != ChorusBbdTransferProfile::Legacy
-            && profile != ChorusBbdTransferProfile::ServicedBiasEstimate))
+            && profile != ChorusBbdTransferProfile::ServicedBiasEstimate
+            && profile != ChorusBbdTransferProfile::ServicedBiasAsymmetric))
         return false;
     lineA_.transferProfile = lineB_.transferProfile = profile;
     return true;

@@ -22,6 +22,7 @@
 #include <new>
 #include <numbers>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -46,8 +47,16 @@ struct YouKnowTestAccess
 {
     static float transfer(float input, ChorusBbdTransferProfile profile)
     {
-        return profile == ChorusBbdTransferProfile::Legacy
-            ? Chorus::bbdTransfer(input) : Chorus::bbdServicedBiasTransfer(input);
+        switch (profile)
+        {
+            case ChorusBbdTransferProfile::ServicedBiasAsymmetric:
+                return Chorus::bbdServicedBiasAsymmetricTransfer(input);
+            case ChorusBbdTransferProfile::ServicedBiasEstimate:
+                return Chorus::bbdServicedBiasTransfer(input);
+            case ChorusBbdTransferProfile::Legacy:
+            default:
+                return Chorus::bbdTransfer(input);
+        }
     }
     static auto settings(ChorusMode mode, ChorusTimingProfile profile)
     { return Chorus::settingsFor(mode, profile); }
@@ -119,6 +128,7 @@ using youknow::ChorusTimingProfile;
 using Probe = youknow::YouKnowTestAccess;
 constexpr auto legacy = ChorusBbdTransferProfile::Legacy;
 constexpr auto serviced = ChorusBbdTransferProfile::ServicedBiasEstimate;
+constexpr auto servicedAsymmetric = ChorusBbdTransferProfile::ServicedBiasAsymmetric;
 constexpr auto unityInsertion = ChorusBbdInsertionGainProfile::UnityReference;
 constexpr auto siblingInsertion = ChorusBbdInsertionGainProfile::HoltersParkerJuno60Estimate;
 constexpr double voltsPerUnit = 2.6;
@@ -128,7 +138,7 @@ void require(bool condition, const char* message)
 
 struct Spectrum
 {
-    double thd {}, second {}, fundamentalGain {};
+    double thd {}, second {}, third {}, fundamentalGain {};
 };
 Spectrum spectrum(double inputVrms, ChorusBbdTransferProfile profile)
 {
@@ -147,6 +157,7 @@ Spectrum spectrum(double inputVrms, ChorusBbdTransferProfile profile)
         higherPower += std::norm(harmonics[harmonic]);
     return { std::sqrt(higherPower / std::norm(harmonics[1])),
              std::abs(harmonics[2] / harmonics[1]),
+             std::abs(harmonics[3] / harmonics[1]),
              2.0 * std::abs(harmonics[1]) / (frames * amplitude) };
 }
 
@@ -413,6 +424,139 @@ void evidenceTiming()
               << "Hz center=" << one.centreDelaySeconds * 1000
               << "ms depth=" << one.sweepSeconds * 1000 << "ms\n";
 }
+
+void asymmetricHarmonicsAndModeOne()
+{
+    const auto nominal = spectrum(0.78, servicedAsymmetric);
+    const auto loud = spectrum(2.0, servicedAsymmetric);
+    require(nominal.thd > 0.004235 && nominal.thd < 0.004379,
+            "asymmetric serviced-bias harmonics miss the conditional noise-deembedded bracket");
+    require(loud.thd > 0.02 && loud.thd < 0.025,
+            "asymmetric high-level THD left the approximate Panasonic graph bracket");
+    require(nominal.second > nominal.third * 4.0,
+            "asymmetric transfer failed to produce H2-dominant even-order distortion");
+    require(spectrum(0.001, servicedAsymmetric).fundamentalGain > 0.999999,
+            "asymmetric transfer changed small-signal unity slope");
+
+    // Verify 1 kHz / -12 dBFS Mode I chorus path produces warm H2-dominant
+    // saturation (target H2 in [-53, -46] dBc, H2 >= H3 + 10 dB).
+    constexpr double rate = 48000.0;
+    auto chorus = std::make_unique<Chorus>();
+    require(chorus->configureSupportProfile(ChorusSupportProfile::Nominal2SA1015Nonlinear),
+            "failed to configure nonlinear chorus support");
+    require(chorus->configureBbdTransferProfile(servicedAsymmetric),
+            "failed to configure asymmetric BBD transfer");
+    require(chorus->configureBbdInsertionGainProfile(siblingInsertion),
+            "failed to configure sibling insertion gain");
+    chorus->prepareSupportRates(rate);
+    chorus->prepare(rate);
+
+    constexpr int settle = static_cast<int>(rate * 0.5);
+    constexpr int frames = static_cast<int>(rate * 2.0);
+    constexpr double inputPeak = 0.391; // ~ -12 dBFS RMS out at Mode I chorus
+    std::vector<double> samples(frames);
+    for (int n = 0; n < settle + frames; ++n)
+    {
+        const double phase = 2.0 * std::numbers::pi * 1000.0 * n / rate;
+        const float in = static_cast<float>(inputPeak * std::sin(phase));
+        float left {}, right {};
+        chorus->process(in, ChorusMode::One, 0.0f, left, right,
+                        0.0f, true, true, true, ChorusTimingProfile::HardwareEvidence,
+                        true, true, true, 0.35f, 0.5f, true, true, true, true, true, true, true, false, true);
+        if (n >= settle)
+            samples[static_cast<std::size_t>(n - settle)] = left;
+    }
+    const auto bandPower = [&](double centerHz) {
+        double power = 0.0;
+        for (int df = -40; df <= 40; ++df)
+        {
+            const double frequency = centerHz + df * 0.5;
+            std::complex<double> acc {};
+            for (int n = 0; n < frames; ++n)
+                acc += samples[static_cast<std::size_t>(n)]
+                    * std::polar(1.0 / frames, -2.0 * std::numbers::pi * frequency * n / rate);
+            power += std::norm(acc);
+        }
+        return power;
+    };
+    const double p1 = bandPower(1000.0);
+    const double p2 = bandPower(2000.0);
+    const double p3 = bandPower(3000.0);
+    const double h2Db = 10.0 * std::log10(std::max(p2 / p1, 1e-30));
+    const double h3Db = 10.0 * std::log10(std::max(p3 / p1, 1e-30));
+    require(h2Db >= -53.0 && h2Db <= -46.0,
+            "Mode I -12 dBFS H2 outside target [-53, -46] dBc window");
+    require(h2Db >= h3Db + 10.0,
+            "Mode I -12 dBFS H2 did not exceed H3 by at least 10 dB");
+    std::cout << std::setprecision(9)
+              << "BBD Asymmetric THD 0.78Vrms=" << nominal.thd * 100
+              << "% 2.0Vrms=" << loud.thd * 100
+              << "% ModeI(-12dBFS) H2=" << h2Db
+              << " dBc H3=" << h3Db << " dBc\n";
+}
+
+void asymmetricMonotonicityAndHeadroom()
+{
+    require(Probe::transfer(0.0f, servicedAsymmetric) == 0.0f
+            && Probe::transfer(-0.0f, servicedAsymmetric) == 0.0f,
+            "asymmetric transfer does not pass zero exactly");
+    float previous = -std::numeric_limits<float>::infinity();
+    for (int index = -32000; index <= 32000; ++index)
+    {
+        const float input = 8.0f * index / 32000.0f;
+        const float output = Probe::transfer(input, servicedAsymmetric);
+        const bool strictlyRisingInActiveBand = input > -2.0f && input <= 2.0f;
+        require(std::isfinite(output)
+                && (strictlyRisingInActiveBand ? output > previous : output >= previous)
+                && std::abs(output) <= 1.1246614f,
+                "asymmetric transfer is nonmonotonic or exceeds retained +/-2.924 V headroom");
+        previous = output;
+    }
+    // Verify genuine positive/negative asymmetry at moderate signal drive.
+    const float pos = Probe::transfer(0.5f, servicedAsymmetric);
+    const float neg = Probe::transfer(-0.5f, servicedAsymmetric);
+    require(std::abs(pos + neg) > 1e-3f,
+            "asymmetric transfer failed to break +/- symmetry");
+    const float maximum = std::numeric_limits<float>::max();
+    require(Probe::transfer(maximum, servicedAsymmetric) == Probe::transfer(maximum, legacy)
+            && Probe::transfer(-maximum, servicedAsymmetric) == Probe::transfer(-maximum, legacy),
+            "asymmetric transfer changed the finite extreme clipping ceiling");
+    require(Probe::transfer(std::numeric_limits<float>::infinity(), servicedAsymmetric) == 0.0f
+            && Probe::transfer(-std::numeric_limits<float>::infinity(), servicedAsymmetric) == 0.0f
+            && Probe::transfer(std::numeric_limits<float>::quiet_NaN(), servicedAsymmetric) == 0.0f,
+            "nonfinite asymmetric transfer input is not contained");
+}
+
+void asymmetricCaptureAndLifecycle()
+{
+    auto candidate = std::make_unique<Chorus>();
+    require(candidate->configureBbdTransferProfile(servicedAsymmetric),
+            "pre-prepare asymmetric profile rejected");
+    candidate->prepare(192000);
+    require(!candidate->configureBbdTransferProfile(serviced),
+            "live asymmetric operating point was reinterpreted");
+    constexpr float input = 0.7f;
+    allocations = 0;
+    countAllocations = true;
+    Probe::capture(*candidate, input);
+    countAllocations = false;
+    require(allocations == 0, "asymmetric BBD candidate capture allocates");
+    for (bool right : { false, true })
+    {
+        require(Probe::bucket(*candidate, right) == Probe::transfer(input, servicedAsymmetric)
+                && Probe::bucket(*candidate, right) != Probe::transfer(input, serviced)
+                && Probe::bucket(*candidate, right) != Probe::transfer(input, legacy),
+                "asymmetric prior does not reach real BBD capture");
+    }
+    candidate->reset();
+    require(!candidate->configureBbdTransferProfile(legacy),
+            "reset bypasses asymmetric profile lifecycle");
+    candidate->prepare(384000, true);
+    require(candidate->getBbdTransferProfile() == servicedAsymmetric
+            && Probe::lineProfile(*candidate, false) == servicedAsymmetric
+            && Probe::lineProfile(*candidate, true) == servicedAsymmetric,
+            "rate change/reset discarded asymmetric line operating prior");
+}
 }
 
 int main()
@@ -426,6 +570,9 @@ int main()
         insertionGainPrecedesFollowerDrive();
         insertionNoiseAndLifecycle();
         evidenceTiming();
+        asymmetricHarmonicsAndModeOne();
+        asymmetricMonotonicityAndHeadroom();
+        asymmetricCaptureAndLifecycle();
         std::cout << "Chorus hardware-evidence candidates passed\n";
         return 0;
     }
