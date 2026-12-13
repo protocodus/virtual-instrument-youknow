@@ -6051,10 +6051,9 @@ void YouKnowEngine::updateBoostBranchCoefficients() noexcept
     c.m11 = i10 * q01 + i11 * q11;
 }
 
-float YouKnowEngine::processBoostBranch(float coupled,
+float YouKnowEngine::processBoostBranch(BoostBranch& b, float coupled,
                                            bool selected) noexcept
 {
-    auto& b = boostBranch_;
     const auto& c = boostBranchCoefficients_;
     const double u = static_cast<double>(coupled);
 
@@ -7024,6 +7023,17 @@ void YouKnowEngine::clearRateDependentOutputPath(
         chorus_.reset(false);
     if (!preserveFreeRunningState)
     {
+        sideVoiceBusCoupling_.reset();
+        sideHighPass_.reset();
+        sideHighPassTwoLeg_.reset();
+        sideHighPassThreeLeg_.reset();
+        sideBoostBranch_.reset();
+        sideCommonVcaInputCoupling_.reset();
+        unisonSpreadPathActive_ = false;
+    }
+    sideCommonVcaOutputPole_.reset();
+    if (!preserveFreeRunningState)
+    {
         voiceBusCoupling_.reset();
         highPassSwitch_.reset();
         highPass_.reset();
@@ -7280,6 +7290,9 @@ void YouKnowEngine::reset()
     refreshVoiceVcaCoupling();
     refreshAgedUnitState();
 
+    // Host reset clears performance controllers cleanly, including channel aftertouch.
+    channelAftertouch_ = 0.0f;
+    channelAftertouchTarget_ = 0.0f;
     clearOutputPath();
     clearHeldNotes();
     rateTransition_ = RateTransition::Idle;
@@ -7450,6 +7463,12 @@ EngineParameters YouKnowEngine::sanitise(const EngineParameters& parameters) noe
     result.outputTrimDb = finiteValue(result.outputTrimDb)
         ? std::clamp(result.outputTrimDb, -48.0f, 48.0f) : 0.0f;
     fix01(result.velocityDepth, 0.0f);
+    fix01(result.aftertouchVcfDepth, 0.0f);
+    fix01(result.aftertouchVcaDepth, 0.0f);
+    fix01(result.aftertouchLfoDepth, 0.0f);
+    fix01(result.velocityVcfDepth, 0.0f);
+    fix01(result.velocityPwmDepth, 0.0f);
+    fix01(result.unisonSpread, 0.0f);
     fix01(result.aging, 0.0f);
     if (static_cast<unsigned>(result.outputRoute) > 1u)
         result.outputRoute = HeadphoneOutput::Route::Line;
@@ -7779,6 +7798,7 @@ void YouKnowEngine::setOriginalPerformanceMode(bool enabled) noexcept
     if (enabled == originalPerformanceEnabled_) return;
     const float bend = pitchBendTarget_;
     const float modulation = modWheelTarget_;
+    const float aftertouch = channelAftertouchTarget_;
     const bool hold = originalPerformanceEnabled_
         ? originalSustainPedalTarget_ : sustainPedalDown_;
     if (enabled) {
@@ -7797,6 +7817,7 @@ void YouKnowEngine::setOriginalPerformanceMode(bool enabled) noexcept
         // the external wheel is held. Later queued UI gestures still win.
         setPitchBend(bend);
         setModWheel(modulation);
+        setChannelAftertouch(aftertouch);
         setSustainPedal(hold);
     }
 }
@@ -9140,8 +9161,11 @@ float YouKnowEngine::firmwareConverterTarget(const ConverterWrite& write) const 
         return pwmDacVolts(firmwareConverterCodes_[ordinal]);
     if (write.destination == ConverterDestination::Vcf)
     {
-        // Keep the optional velocity path an explicit product extension.
-        if (activeParameters_.velocityDepth != 0)
+        // Keep the optional velocity and aftertouch paths explicit product extensions.
+        if (activeParameters_.velocityDepth != 0
+            || activeParameters_.velocityVcfDepth != 0.0f
+            || (activeParameters_.aftertouchVcfDepth != 0.0f
+                && channelAftertouch_ != 0.0f))
             return voiceVcfTarget(voices_[static_cast<std::size_t>(write.voice)], activeParameters_);
         const float counts = code * 4.0f;
         return counts + vcfConverterCarryCounts(counts)
@@ -9245,6 +9269,20 @@ void YouKnowEngine::assignHeldNote(int midiNote, float velocity) noexcept
         // different stored glide words. Only the product extension that
         // widens an established stack adopts its existing position.
         const int limit = voiceLimit();
+        bool hadUnisonKeyDown = false;
+        if (activeParameters_.unisonSync)
+        {
+            for (int slot = 0; slot < limit; ++slot)
+            {
+                const auto& existingVoice = voices_[static_cast<std::size_t>(slot)];
+                if (existingVoice.active && existingVoice.unisonMember
+                    && existingVoice.keyDown)
+                {
+                    hadUnisonKeyDown = true;
+                    break;
+                }
+            }
+        }
         float stackMidi = 0.0f;
         bool haveStackMidi = false;
         for (int slot = 0; slot < limit && !haveStackMidi; ++slot)
@@ -9277,6 +9315,18 @@ void YouKnowEngine::assignHeldNote(int midiNote, float velocity) noexcept
                 && voice.glideSemitonesPerScan > 0.0f)
                 voice.currentMidi = stackMidi;
             voice.unisonMember = true;
+        }
+        if (activeParameters_.unisonSync && !hadUnisonKeyDown)
+        {
+            // Phase-align all newly triggered unison DCO ramps, sub dividers,
+            // and comparator histories cleanly without disturbing card trims.
+            for (int slot = 0; slot < limit; ++slot)
+            {
+                auto& voice = voices_[static_cast<std::size_t>(slot)];
+                voice.dco.reset();
+                voice.dcoResetPending = true;
+                voice.pulseThresholdPrimed = false;
+            }
         }
         // A voice count lowered while a wider stack was sounding leaves slots
         // above the new count still keyed to the old note. They leave the stack
@@ -9517,6 +9567,8 @@ void YouKnowEngine::releaseAllNotes()
 
 void YouKnowEngine::allNotesOff()
 {
+    channelAftertouch_ = 0.0f;
+    channelAftertouchTarget_ = 0.0f;
     if (originalPerformanceEnabled_) { resetForHostStop(); return; }
     if (activeConverterTimingProfile_ == ConverterTimingProfile::FirmwareSerialReplay)
         return;
@@ -9545,11 +9597,13 @@ void YouKnowEngine::allSoundOff()
     // latest requested controls ahead of any subsequent notes on that wire.
     const float bend = pitchBendTarget_;
     const float modulation = modWheelTarget_;
+    const float aftertouch = channelAftertouchTarget_;
     const bool hold = originalPerformanceEnabled_
         ? originalSustainPedalTarget_ : sustainPedalDown_;
     allNotesOff();
     setPitchBend(bend);
     setModWheel(modulation);
+    setChannelAftertouch(aftertouch);
     setSustainPedal(hold);
 }
 
@@ -9582,6 +9636,11 @@ void YouKnowEngine::setModWheel(float amount) noexcept
     if (activeConverterTimingProfile_ == ConverterTimingProfile::FirmwareSerialReplay)
         return;
     modWheelTarget_ = clamp01(sanitised(amount, 0.0f));
+}
+
+void YouKnowEngine::setChannelAftertouch(float pressure) noexcept
+{
+    channelAftertouchTarget_ = clamp01(sanitised(pressure, 0.0f));
 }
 
 void YouKnowEngine::setSustainPedal(bool down) noexcept
@@ -10016,6 +10075,12 @@ float YouKnowEngine::voiceVcfTarget(
     counts += envelopeSign * static_cast<float>(vcfEnvelopeCountsWord(
                   voice.envelope.level, storedControlByte(parameters.envDepth)))
             * velocityGain(parameters, voice);
+    if (parameters.velocityVcfDepth != 0.0f && voice.active)
+        counts += (voice.velocity - 0.5f) * 2.0f
+                * (3.0f * vcfCountsPerOctave) * parameters.velocityVcfDepth;
+    if (parameters.aftertouchVcfDepth != 0.0f && channelAftertouch_ != 0.0f)
+        counts += parameters.aftertouchVcfDepth * channelAftertouch_
+                * (3.0f * vcfCountsPerOctave);
     // The LFO term is the pass-held B-2 word, not a fraction of its maximum:
     // the doubled panel byte and the onset byte truncate to one depth byte
     // before the accumulator multiply, so panel byte 1 reaches 15 counts
@@ -10954,7 +11019,11 @@ void YouKnowEngine::updatePulseComparator(
         trim.serviceScale = cardCurrent;
         trim.character = parameters.calibration;
     }
-    const float threshold = static_cast<float>(pwmVolts_) + trim.volts;
+    float pwmTargetVolts = static_cast<float>(pwmVolts_);
+    if (parameters.velocityPwmDepth != 0.0f && parameters.pulseEnabled && voice.active)
+        pwmTargetVolts = std::max(0.35f,
+            pwmTargetVolts - parameters.velocityPwmDepth * voice.velocity * 5.0f);
+    const float threshold = pwmTargetVolts + trim.volts;
     voice.pulseThresholdVolts = sanitised(threshold, 6.0f);
     voice.pulsePinnedHigh = voice.pulseThresholdVolts < 0.0f;
     // The event walk crosses this threshold as it stands, so the duty it
@@ -11564,7 +11633,12 @@ void YouKnowEngine::advanceDcoPitAndRamp(
         && voice.cardIndex >= 0 && voice.cardIndex < hardwareVoices;
     if (serialReplay)
         range = firmwareSerialWalkRange_ = firmwareSerialIntervalStartRange_;
-    double pitClockHz = actualRangeClockHz(range);
+    const double atLfoPitchFactor = (serialReplay && activeParameters_.aftertouchLfoDepth != 0.0f
+                                     && channelAftertouch_ != 0.0f)
+        ? protocodus::dsp::math::Exp2(static_cast<double>(
+              lfoValue_ * activeParameters_.aftertouchLfoDepth * channelAftertouch_ * (1.0f / 12.0f)))
+        : 1.0;
+    double pitClockHz = actualRangeClockHz(range) * atLfoPitchFactor;
     auto serialClock = firmwareSerialClockStart_;
     double serialClockOrigin = 0.0;
     const double thresholdStart = finiteValue(previousThresholdVolts)
@@ -11960,7 +12034,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
                 applySerialVoiceRange(voice, range, next, oldFalling, serialClock.falling,
                                       eventSamplesAgo(elapsed), addCorrections);
                 range = next;
-                pitClockHz = actualRangeClockHz(range);
+                pitClockHz = actualRangeClockHz(range) * atLfoPitchFactor;
                 serialClockOrigin = elapsed;
             }
             // LSB is retained by the bus adapter; CE changes only on a complete pair.
@@ -14078,7 +14152,58 @@ ChorusRateIsland::Controls YouKnowEngine::chorusRateControls(
     c.measuredModeHiss=p.useMeasuredChorusModeHissLevels;
     c.clockFeedthrough=p.enableChorusClockFeedthrough;
     c.measuredLineBalance=p.useMeasuredChorusLineBalance;
+    c.monoWet=p.chorusMono;
     return c;
+}
+
+float YouKnowEngine::stepHighPassBus(
+    HighPass& coupling, HighPass& shared, HighPass& twoLeg, HighPass& threeLeg,
+    BoostBranch& boost, float busIn, const EngineParameters& parameters) noexcept
+{
+    const float coupled = coupling.process(
+        busIn, voiceBusCouplingG_, 0.0f, 1.0f);
+    // IC3 selects which leg IC4a's summing node is driven from, but
+    // it does not disconnect the leg it just left: that leg's 47 kOhm
+    // is unswitched, so its capacitor keeps discharging through its
+    // own 1 MOhm bleed into the same summing node. Boost has its own
+    // three-capacitor branch; One reads the shared filter's bare wire.
+    const float sharedLeg = shared.process(coupled,
+                                           highPassG_,
+                                           highPassShelf_,
+                                           highPassHigh_);
+    const bool twoActive =
+        parameters.highPass == HighPassMode::Two;
+    const bool threeActive =
+        parameters.highPass == HighPassMode::Three;
+    const bool boostActive =
+        parameters.highPass == HighPassMode::Boost;
+    // Runs in both configurations: driven while selected, and
+    // discharging its stored charge into the same summing node
+    // while not. Its selected output replaces the shelf.
+    const float boostLeg = processBoostBranch(boost, coupled, boostActive);
+    const float twoLegOut = twoActive
+        ? twoLeg.process(coupled, highPassG_, 0.0f, 1.0f)
+        : twoLeg.process(0.0f, highPassTwoDepartG_,
+                         1.0f, 0.0f);
+    const float threeLegOut = threeActive
+        ? threeLeg.process(coupled, highPassG_, 0.0f, 1.0f)
+        : threeLeg.process(0.0f, highPassThreeDepartG_,
+                           1.0f, 0.0f);
+    float shaped = twoActive ? twoLegOut
+                 : threeActive ? threeLegOut
+                 : boostActive ? boostLeg
+                 : sharedLeg;
+    // output = +R29 * i and the departing current is
+    // i = -Vc / (R_bleed + R_sum), hence the sign.
+    if (!twoActive)
+        shaped -= highPassDepartRatio * twoLegOut;
+    if (!threeActive)
+        shaped -= highPassDepartRatio * threeLegOut;
+    // The boost branch's node voltages already carry their own
+    // sign into the summing node, selected or not.
+    if (!boostActive)
+        shaped += boostLeg;
+    return shaped;
 }
 
 void YouKnowEngine::processOutputSummer(float& wetLeft,float& wetRight,
@@ -14370,6 +14495,13 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
+        if (channelAftertouch_ != channelAftertouchTarget_)
+        {
+            channelAftertouch_ += (channelAftertouchTarget_ - channelAftertouch_)
+                                * coefficients.outputGlide;
+            if (std::abs(channelAftertouchTarget_ - channelAftertouch_) < 1.0e-6f)
+                channelAftertouch_ = channelAftertouchTarget_;
+        }
         if (originalPerformanceEnabled_)
             updateOriginalUnisonCardGains(false);
 #if defined(YOUKNOW_WORK_AUDIT)
@@ -14493,6 +14625,16 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     storedControlByte(parameters.dcoLfoDepth),
                     storedControlByte(modWheelTarget_),
                     controlAdcByte(parameters.benderLfoDepth));
+                if (parameters.aftertouchLfoDepth != 0.0f && channelAftertouch_ != 0.0f)
+                {
+                    const std::uint32_t atDepth = static_cast<std::uint32_t>(
+                        std::clamp(protocodus::dsp::math::Lround(
+                            255.0f * clamp01(parameters.aftertouchLfoDepth * channelAftertouch_)),
+                            0l, 255l));
+                    const std::int32_t atWord = static_cast<std::int32_t>(
+                        (std::min<std::uint32_t>(lfoAccumulator_, 0x1fffu) * atDepth) >> 11u);
+                    dcoLfoPitchWord_ += lfoPolarity_ >= 0.0f ? atWord : -atWord;
+                }
                 vcfLfoCountsWord_ = vcfLfoCountsWord(
                     lfoAccumulator_, lfoPolarity_ >= 0.0f, lfoDelayByte_,
                     storedControlByte(parameters.vcfLfoDepth));
@@ -14754,6 +14896,12 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             powerSupplyDroop_ = totalVoiceEnergy * 0.0015f;
 
             float mono = 0.0f;
+            float side = 0.0f;
+            const bool unisonSpreadActive = parameters.unisonSpread > 0.0f
+                && parameters.keyMode == KeyMode::Unison;
+            const int unisonSpreadSlots = unisonSpreadActive
+                ? (originalPerformanceEnabled_ ? std::min(hardwareVoices, voiceLimit()) : voiceLimit())
+                : 0;
             float loudestEnvelope = 0.0f;
 
             // Every slot, not just the first `limit` of them. The voice count
@@ -14957,7 +15105,17 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     // Preserve the six-card path's exact arithmetic. Reducing
                     // a stack changes its drive into all shared circuits,
                     // rather than compensating a six-card sound at the output.
-                    mono += cardGain == 1.0f ? output : output * cardGain;
+                    const float voiceOut = cardGain == 1.0f ? output : output * cardGain;
+                    mono += voiceOut;
+                    if (unisonSpreadSlots > 1 && voice.cardIndex >= 0
+                        && voice.cardIndex < unisonSpreadSlots
+                        && (originalPerformanceEnabled_ || voice.unisonMember))
+                    {
+                        const float norm = -1.0f
+                            + 2.0f * static_cast<float>(voice.cardIndex)
+                                / static_cast<float>(unisonSpreadSlots - 1);
+                        side -= norm * parameters.unisonSpread * voiceOut;
+                    }
                     loudestEnvelope = std::max(
                         loudestEnvelope, voice.envelope.value * cardGain);
                 }
@@ -15160,49 +15318,9 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             // following it, because what the high-pass removes is what the
             // resonance would otherwise have had to work on.
             const float busIn = voiceBusInput(mono);
-            const float coupled = voiceBusCoupling_.process(
-                busIn, voiceBusCouplingG_, 0.0f, 1.0f);
-            // IC3 selects which leg IC4a's summing node is driven from, but
-            // it does not disconnect the leg it just left: that leg's 47 kOhm
-            // is unswitched, so its capacitor keeps discharging through its
-            // own 1 MOhm bleed into the same summing node. Boost has its own
-            // three-capacitor branch; One reads the shared filter's bare wire.
-            const float sharedLeg = highPass_.process(coupled,
-                                                      highPassG_,
-                                                      highPassShelf_,
-                                                      highPassHigh_);
-            const bool twoActive =
-                parameters.highPass == HighPassMode::Two;
-            const bool threeActive =
-                parameters.highPass == HighPassMode::Three;
-            const bool boostActive =
-                parameters.highPass == HighPassMode::Boost;
-            // Runs in both configurations: driven while selected, and
-            // discharging its stored charge into the same summing node
-            // while not. Its selected output replaces the shelf.
-            const float boostLeg = processBoostBranch(coupled, boostActive);
-            const float twoLeg = twoActive
-                ? highPassTwoLeg_.process(coupled, highPassG_, 0.0f, 1.0f)
-                : highPassTwoLeg_.process(0.0f, highPassTwoDepartG_,
-                                          1.0f, 0.0f);
-            const float threeLeg = threeActive
-                ? highPassThreeLeg_.process(coupled, highPassG_, 0.0f, 1.0f)
-                : highPassThreeLeg_.process(0.0f, highPassThreeDepartG_,
-                                            1.0f, 0.0f);
-            float shaped = twoActive ? twoLeg
-                         : threeActive ? threeLeg
-                         : boostActive ? boostLeg
-                         : sharedLeg;
-            // output = +R29 * i and the departing current is
-            // i = -Vc / (R_bleed + R_sum), hence the sign.
-            if (!twoActive)
-                shaped -= highPassDepartRatio * twoLeg;
-            if (!threeActive)
-                shaped -= highPassDepartRatio * threeLeg;
-            // The boost branch's node voltages already carry their own
-            // sign into the summing node, selected or not.
-            if (!boostActive)
-                shaped += boostLeg;
+            float shaped = stepHighPassBus(
+                voiceBusCoupling_, highPass_, highPassTwoLeg_,
+                highPassThreeLeg_, boostBranch_, busIn, parameters);
 
             if (highPassSwitchResistance_ > 0)
                 shaped = static_cast<float>(highPassSwitch_.process(
@@ -15228,6 +15346,38 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                 patchLevelCacheValid = true;
             }
             float levelled = vcaInput * patchLevelCacheValue;
+            if (parameters.aftertouchVcaDepth != 0.0f && channelAftertouch_ != 0.0f)
+                levelled *= (1.0f + parameters.aftertouchVcaDepth * channelAftertouch_);
+            float sideLevelled = 0.0f;
+            if (unisonSpreadActive || unisonSpreadPathActive_)
+            {
+                unisonSpreadPathActive_ = true;
+                const float sideBusIn = voiceBusInput(side);
+                const float sideShaped = stepHighPassBus(
+                    sideVoiceBusCoupling_, sideHighPass_, sideHighPassTwoLeg_,
+                    sideHighPassThreeLeg_, sideBoostBranch_, sideBusIn, parameters);
+                const float sideVcaInput = sideCommonVcaInputCoupling_.process(
+                    sideShaped, commonVcaInputCouplingG_, 0.0f, 1.0f);
+                sideLevelled = sideVcaInput * patchLevelCacheValue;
+                if (parameters.aftertouchVcaDepth != 0.0f && channelAftertouch_ != 0.0f)
+                    sideLevelled *= (1.0f + parameters.aftertouchVcaDepth * channelAftertouch_);
+                if (parameters.enableCommonVcaOutputPole)
+                    sideLevelled = sideCommonVcaOutputPole_.process(
+                        sideLevelled, coefficients.commonVcaOutputPole);
+                if (!unisonSpreadActive && std::abs(side) == 0.0f
+                    && std::abs(sideLevelled) < 1.0e-12f)
+                {
+                    sideVoiceBusCoupling_.reset();
+                    sideHighPass_.reset();
+                    sideHighPassTwoLeg_.reset();
+                    sideHighPassThreeLeg_.reset();
+                    sideBoostBranch_.reset();
+                    sideCommonVcaInputCoupling_.reset();
+                    sideCommonVcaOutputPole_.reset();
+                    sideLevelled = 0.0f;
+                    unisonSpreadPathActive_ = false;
+                }
+            }
             if (parameters.enableCommonVcaControlNoise)
                 levelled = applyCommonVcaControlNoise(levelled, parameters);
             if (parameters.enableCommonVcaOutputPole)
@@ -15265,8 +15415,10 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             // circuit still decides whether individual BBD shifts run.
             if (parameters.enableChorusRateIsland && chorusRateIslandKernel_.factor > 1)
             {
+                auto islandControls = chorusRateControls(parameters);
+                islandControls.stereoSide = sideLevelled;
                 const auto result=chorusRateIsland_.process(levelled,
-                    chorusRateControls(parameters),chorusRateIslandKernel_,chorus_,
+                    islandControls,chorusRateIslandKernel_,chorus_,
                     [](float x) { return outputSummerClip(x); });
                 wetLeft=result.left;
                 wetRight=result.right;
@@ -15309,7 +15461,14 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                                     parameters.enableChorusClockDependentHiss,
                                     parameters.useMeasuredChorusModeHissLevels,
                                     parameters.enableChorusClockFeedthrough,
-                                    parameters.useMeasuredChorusLineBalance);
+                                    parameters.useMeasuredChorusLineBalance,
+                                    parameters.chorusMono);
+                if (sideLevelled != 0.0f)
+                {
+                    const float drySide = Chorus::dryMixGain * sideLevelled;
+                    wetLeft += drySide;
+                    wetRight -= drySide;
+                }
 
                 processOutputSummer(wetLeft,wetRight,parameters);
 
@@ -15870,7 +16029,11 @@ float YouKnowEngine::firmwareSerialDacTarget(const ConverterWrite& write, unsign
         return pwmDacVolts(static_cast<std::uint16_t>(code));
     if (write.destination == ConverterDestination::Vcf)
     {
-        const float counts = static_cast<float>(code * 4);
+        float counts = static_cast<float>(code * 4);
+        if (activeParameters_.aftertouchVcfDepth != 0.0f && channelAftertouch_ != 0.0f)
+            counts = std::clamp(counts + activeParameters_.aftertouchVcfDepth
+                                    * channelAftertouch_ * (3.0f * vcfCountsPerOctave),
+                                0.0f, vcfCountsCeiling);
         return counts + vcfConverterCarryCounts(counts)
             * ((activeParameters_.useServiced439522VcfCalibration && !activeParameters_.useOriginalCardVcfCalibration) ? 1.0f : activeParameters_.calibration);
     }

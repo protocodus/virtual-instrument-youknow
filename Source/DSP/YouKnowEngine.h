@@ -232,6 +232,14 @@ struct EngineParameters
     // installed-unit PSD, stereo correlation and parasitic layers remain
     // OQ-03 rather than a fully calibrated level.
     float velocityDepth { 0.0f };  // The hardware ignores MIDI velocity.
+    float aftertouchVcfDepth { 0.0f };
+    float aftertouchVcaDepth { 0.0f };
+    float aftertouchLfoDepth { 0.0f };
+    float velocityVcfDepth { 0.0f };
+    float velocityPwmDepth { 0.0f };
+    bool unisonSync { false };
+    float unisonSpread { 0.0f };
+    bool chorusMono { false };
     // Exposed to the host as Unit Character: one master over every modelled
     // component tolerance, trimmer residual, thermal wander and optional
     // circuit non-linearity -- the IR3109 stage offsets and integrating-
@@ -817,7 +825,15 @@ struct EngineParameters
             && enableResonanceHeadroomTemperature == other.enableResonanceHeadroomTemperature
             && enableResonanceServiceTrim == other.enableResonanceServiceTrim
             && enableConverterHoldDroop == other.enableConverterHoldDroop
-            && enableRailRipple == other.enableRailRipple;
+            && enableRailRipple == other.enableRailRipple
+            && aftertouchVcfDepth == other.aftertouchVcfDepth
+            && aftertouchVcaDepth == other.aftertouchVcaDepth
+            && aftertouchLfoDepth == other.aftertouchLfoDepth
+            && velocityVcfDepth == other.velocityVcfDepth
+            && velocityPwmDepth == other.velocityPwmDepth
+            && unisonSync == other.unisonSync
+            && unisonSpread == other.unisonSpread
+            && chorusMono == other.chorusMono;
     }
     [[nodiscard]] constexpr bool operator!=(const EngineParameters& other) const noexcept
     { return !(*this == other); }
@@ -1141,6 +1157,8 @@ public:
     void setPitchBend(float normalisedBipolar) noexcept;
     void setModWheel(float amount) noexcept;
     void setSustainPedal(bool down) noexcept;
+    void setChannelAftertouch(float pressure) noexcept;
+    [[nodiscard]] float channelAftertouch() const noexcept { return channelAftertouch_; }
     void process(float* left, float* right, int numSamples);
     // For hosts that stop calling process() once the voices fall silent. With
     // no voice sounding and no assignment pending, the summed voice bus is
@@ -4411,6 +4429,8 @@ private:
     std::int32_t dcoLfoPitchWord_ { 0 };
     std::int32_t vcfLfoCountsWord_ { 0 };
     float modWheelTarget_ { 0.0f };
+    float channelAftertouchTarget_ { 0.0f };
+    float channelAftertouch_ { 0.0f };
     bool sustainPedalDown_ { false };
     // Original's host request can lead the serially delivered B-2 HOLD bit.
     // Never deduplicate a new gesture against that delayed hardware mirror.
@@ -4532,7 +4552,27 @@ private:
     BoostBranchCoefficients boostBranchCoefficients_ {};
     void updateBoostBranchCoefficients() noexcept;
     [[nodiscard]] float processBoostBranch(float coupled,
+                                           bool selected) noexcept
+    {
+        return processBoostBranch(boostBranch_, coupled, selected);
+    }
+    [[nodiscard]] float processBoostBranch(BoostBranch& branch, float coupled,
                                            bool selected) noexcept;
+    [[nodiscard]] float stepHighPassBus(HighPass& coupling, HighPass& shared,
+                                        HighPass& twoLeg, HighPass& threeLeg,
+                                        BoostBranch& boost, float busInput,
+                                        const EngineParameters& parameters) noexcept;
+
+    // Differential stereo bus state for optional Unison Stereo Spread; remains
+    // completely idle whenever unisonSpread == 0 or keyMode != Unison.
+    HighPass sideVoiceBusCoupling_ {};
+    HighPass sideHighPass_ {};
+    HighPass sideHighPassTwoLeg_ {};
+    HighPass sideHighPassThreeLeg_ {};
+    BoostBranch sideBoostBranch_ {};
+    HighPass sideCommonVcaInputCoupling_ {};
+    OutputJackLowPass sideCommonVcaOutputPole_ {};
+    bool unisonSpreadPathActive_ { false };
 
     // C12/R36 immediately before the shared uPC1252H2 VCA.
     HighPass commonVcaInputCoupling_ {};

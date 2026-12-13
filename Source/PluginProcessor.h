@@ -443,6 +443,14 @@ private:
         outputRoute,
         headphoneLoad,
         outputTrimDb,
+        aftertouchVcf,
+        aftertouchVca,
+        aftertouchLfo,
+        velocityVcf,
+        velocityPwm,
+        unisonSync,
+        unisonSpread,
+        chorusMono,
         count
     };
     static constexpr std::size_t parameterPointerCount =

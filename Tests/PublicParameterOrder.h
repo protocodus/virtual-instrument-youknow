@@ -28,7 +28,7 @@ struct PublicParameter
     bool automatable = true;
 };
 
-inline constexpr std::array<PublicParameter, 55> publicParameterOrder {{
+inline constexpr std::array<PublicParameter, 63> publicParameterOrder {{
     PublicParameter { "volume", "Volume" },
     PublicParameter { "benderDco", "Bender DCO" },
     PublicParameter { "benderVcf", "Bender VCF" },
@@ -84,6 +84,14 @@ inline constexpr std::array<PublicParameter, 55> publicParameterOrder {{
     PublicParameter { "outputRoute", "Output Route", false },
     PublicParameter { "headphoneLoad", "Headphone Load", false },
     PublicParameter { "outputTrimDb", "Output Trim" },
+    PublicParameter { "aftertouchVcf", "Aftertouch VCF" },
+    PublicParameter { "aftertouchVca", "Aftertouch VCA" },
+    PublicParameter { "aftertouchLfo", "Aftertouch LFO" },
+    PublicParameter { "velocityVcf", "Velocity VCF" },
+    PublicParameter { "velocityPwm", "Velocity PWM" },
+    PublicParameter { "unisonSync", "Unison Phase" },
+    PublicParameter { "unisonSpread", "Unison Spread" },
+    PublicParameter { "chorusMono", "Chorus Mono" },
 }};
 
 } // namespace youknow::tests

@@ -946,6 +946,28 @@ YouKnowAudioProcessor::createParameterLayout()
             {
                 return juce::jlimit (-48.0f, 48.0f, text.getFloatValue());
             })));
+
+    // Vintage-default expressive & playability extensions appended at the end
+    // so all pre-existing host/AU parameter indices remain untouched.
+    const auto extPercent = [] (const char* id, const char* name)
+    {
+        return std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { id, 15 }, name,
+            juce::NormalisableRange<float> { 0.0f, 1.0f, 0.0f }, 0.0f,
+            percentAttributes());
+    };
+    layout.add (extPercent (aftertouchVcf, "Aftertouch VCF"));
+    layout.add (extPercent (aftertouchVca, "Aftertouch VCA"));
+    layout.add (extPercent (aftertouchLfo, "Aftertouch LFO"));
+    layout.add (extPercent (velocityVcf, "Velocity VCF"));
+    layout.add (extPercent (velocityPwm, "Velocity PWM"));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { unisonSync, 15 }, "Unison Phase",
+        juce::StringArray { "Free", "Sync" }, 0));
+    layout.add (extPercent (unisonSpread, "Unison Spread"));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { chorusMono, 15 }, "Chorus Mono",
+        juce::StringArray { "Off", "On" }, 0));
     return layout;
 }
 
@@ -1012,6 +1034,14 @@ YouKnowAudioProcessor::YouKnowAudioProcessor()
         { ParameterIndex::outputRoute, outputRoute },
         { ParameterIndex::headphoneLoad, headphoneLoad },
         { ParameterIndex::outputTrimDb, outputTrimDb },
+        { ParameterIndex::aftertouchVcf, aftertouchVcf },
+        { ParameterIndex::aftertouchVca, aftertouchVca },
+        { ParameterIndex::aftertouchLfo, aftertouchLfo },
+        { ParameterIndex::velocityVcf, velocityVcf },
+        { ParameterIndex::velocityPwm, velocityPwm },
+        { ParameterIndex::unisonSync, unisonSync },
+        { ParameterIndex::unisonSpread, unisonSpread },
+        { ParameterIndex::chorusMono, chorusMono },
         { ParameterIndex::pitchBend, pitchBend },
         { ParameterIndex::modulation, modulation }
     });
@@ -1321,6 +1351,14 @@ bool YouKnowAudioProcessor::updateEngineParameters() noexcept
     engineParameters.keyTranspose = juce::roundToInt (valueOf (P::transpose));
     engineParameters.masterTuneCents = valueOf (P::masterTune);
     engineParameters.velocityDepth = valueOf (P::velocity);
+    engineParameters.aftertouchVcfDepth = valueOf (P::aftertouchVcf);
+    engineParameters.aftertouchVcaDepth = valueOf (P::aftertouchVca);
+    engineParameters.aftertouchLfoDepth = valueOf (P::aftertouchLfo);
+    engineParameters.velocityVcfDepth = valueOf (P::velocityVcf);
+    engineParameters.velocityPwmDepth = valueOf (P::velocityPwm);
+    engineParameters.unisonSync = choiceOf (P::unisonSync, 1) != 0;
+    engineParameters.unisonSpread = valueOf (P::unisonSpread);
+    engineParameters.chorusMono = choiceOf (P::chorusMono, 1) != 0;
     engineParameters.calibration = valueOf (P::calibration);
     engineParameters.aging = valueOf (P::aging);
     engineParameters.outputRoute = static_cast<youknow::HeadphoneOutput::Route> (
@@ -1700,6 +1738,9 @@ void YouKnowAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             // a new external note of the same pitch.
             uiHeldNotes.fill (0);
         }
+        else if (message.isChannelPressure())
+            engine.setChannelAftertouch (static_cast<float> (message.getChannelPressureValue())
+                                         / 127.0f);
         else if (message.isPitchWheel())
             engine.setPitchBend ((static_cast<float> (message.getPitchWheelValue())
                                   - 8192.0f) / 8192.0f);
@@ -1742,6 +1783,7 @@ void YouKnowAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 engine.setSustainPedal (false);
                 engine.setModWheel (0.0f);
                 engine.setPitchBend (0.0f);
+                engine.setChannelAftertouch (0.0f);
             }
         }
     }
@@ -2750,6 +2792,14 @@ bool YouKnowAudioProcessor::currentProgramIsEdited() const
         || juce::roundToInt (valueOf (transpose)) != expected.transpose
         || differs (valueOf (masterTune), expected.masterTune)
         || differs (valueOf (velocity), expected.velocity)
+        || differs (valueOf (aftertouchVcf), expected.aftertouchVcf)
+        || differs (valueOf (aftertouchVca), expected.aftertouchVca)
+        || differs (valueOf (aftertouchLfo), expected.aftertouchLfo)
+        || differs (valueOf (velocityVcf), expected.velocityVcf)
+        || differs (valueOf (velocityPwm), expected.velocityPwm)
+        || (choiceOf (unisonSync, 1) != 0) != expected.unisonSync
+        || differs (valueOf (unisonSpread), expected.unisonSpread)
+        || (choiceOf (chorusMono, 1) != 0) != expected.chorusMono
         || differs (valueOf (calibration), expected.calibration)
         || differs (valueOf (chorusNoise), expected.chorusNoise)
         // Numerical quality settings and Aging are deliberately absent: none
@@ -2857,6 +2907,14 @@ void YouKnowAudioProcessor::applyProgramValues (
     set (transpose, static_cast<float> (controls.transpose));
     set (masterTune, controls.masterTune);
     set (velocity, controls.velocity);
+    set (aftertouchVcf, controls.aftertouchVcf);
+    set (aftertouchVca, controls.aftertouchVca);
+    set (aftertouchLfo, controls.aftertouchLfo);
+    set (velocityVcf, controls.velocityVcf);
+    set (velocityPwm, controls.velocityPwm);
+    set (unisonSync, controls.unisonSync ? 1.0f : 0.0f);
+    set (unisonSpread, controls.unisonSpread);
+    set (chorusMono, controls.chorusMono ? 1.0f : 0.0f);
     set (calibration, controls.calibration);
     set (chorusNoise, controls.chorusNoise);
     set (polyphony, static_cast<float> (controls.polyphony));

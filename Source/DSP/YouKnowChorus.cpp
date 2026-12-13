@@ -3933,7 +3933,8 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
                      bool enableClockDependentHiss,
                      bool useMeasuredModeHissLevels,
                      bool enableClockFeedthrough,
-                     bool useMeasuredLineBalance) noexcept
+                     bool useMeasuredLineBalance,
+                     bool monoWet) noexcept
 {
 #if defined(YOUKNOW_WORK_AUDIT)
     YOUKNOW_COUNT_DOMAIN_WORK(chorusFrames, 1);
@@ -4365,8 +4366,18 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
         wetB = wetMid;
     }
     updateSummerLegs(calibration, enableSummerLegSpread);
-    left = dryMixGain * (input * summerLegs_.dryLeft + wetA * wetLevel * summerLegs_.wetLeft);
-    right = dryMixGain * (input * summerLegs_.dryRight + wetB * wetLevel * summerLegs_.wetRight);
+    if (monoWet)
+    {
+        const float wetMid = 0.5f * (wetA * wetLevel * summerLegs_.wetLeft
+                                   + wetB * wetLevel * summerLegs_.wetRight);
+        left = dryMixGain * (input * summerLegs_.dryLeft + wetMid);
+        right = dryMixGain * (input * summerLegs_.dryRight + wetMid);
+    }
+    else
+    {
+        left = dryMixGain * (input * summerLegs_.dryLeft + wetA * wetLevel * summerLegs_.wetLeft);
+        right = dryMixGain * (input * summerLegs_.dryRight + wetB * wetLevel * summerLegs_.wetRight);
+    }
 }
 
 } // namespace youknow

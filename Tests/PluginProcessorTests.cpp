@@ -160,6 +160,14 @@ constexpr auto expectedParameters = std::to_array<ParameterExpectation> ({
     { parameters::outputRoute, 0.0f, 1.0e-5f },
     { parameters::headphoneLoad, 0.0f, 1.0e-5f },
     { parameters::outputTrimDb, 0.0f, 1.0e-5f },
+    { parameters::aftertouchVcf, 0.0f, 1.0e-5f },
+    { parameters::aftertouchVca, 0.0f, 1.0e-5f },
+    { parameters::aftertouchLfo, 0.0f, 1.0e-5f },
+    { parameters::velocityVcf, 0.0f, 1.0e-5f },
+    { parameters::velocityPwm, 0.0f, 1.0e-5f },
+    { parameters::unisonSync, 0.0f, 1.0e-5f },
+    { parameters::unisonSpread, 0.0f, 1.0e-5f },
+    { parameters::chorusMono, 0.0f, 1.0e-5f },
 });
 
 float parameterValue (const YouKnowAudioProcessor& processor, const char* id)
@@ -574,6 +582,14 @@ EngineParameters fidelityReferenceParameters (const YouKnowAudioProcessor& proce
     result.keyTranspose = juce::roundToInt (value (parameters::transpose));
     result.masterTuneCents = value (parameters::masterTune);
     result.velocityDepth = value (parameters::velocity);
+    result.aftertouchVcfDepth = value (parameters::aftertouchVcf);
+    result.aftertouchVcaDepth = value (parameters::aftertouchVca);
+    result.aftertouchLfoDepth = value (parameters::aftertouchLfo);
+    result.velocityVcfDepth = value (parameters::velocityVcf);
+    result.velocityPwmDepth = value (parameters::velocityPwm);
+    result.unisonSync = juce::roundToInt (value (parameters::unisonSync)) != 0;
+    result.unisonSpread = value (parameters::unisonSpread);
+    result.chorusMono = juce::roundToInt (value (parameters::chorusMono)) != 0;
     result.calibration = value (parameters::calibration);
     result.aging = value (parameters::aging);
     result.chorusNoise = value (parameters::chorusNoise);
@@ -1088,15 +1104,25 @@ void testParameterContract()
         return static_cast<juce::uint32> (a->paramID.hashCode())
              < static_cast<juce::uint32> (b->paramID.hashCode());
     });
-    expect (auParameters.size() == historicalAuOrder.size() + 14,
+    expect (auParameters.size() == historicalAuOrder.size() + 22,
             "the Audio Unit parameter contract has an unexpected size");
     if (const auto* trim = processor.parameters.getParameter (parameters::outputTrimDb))
     {
         expect (trim->getVersionHint() == 13 && trim->isAutomatable()
-                    && auParameters.back() == trim
+                    && auParameters.size() >= 9
+                    && auParameters[auParameters.size() - 9] == trim
                     && trim->getNormalisableRange().start == -48.0f
                     && trim->getNormalisableRange().end == 48.0f,
                 "output trim did not append its documented range and AU position");
+    }
+    for (const auto* extId : { parameters::aftertouchVcf, parameters::aftertouchVca,
+                               parameters::aftertouchLfo, parameters::velocityVcf,
+                               parameters::velocityPwm, parameters::unisonSync,
+                               parameters::unisonSpread, parameters::chorusMono })
+    {
+        if (const auto* ext = processor.parameters.getParameter (extId))
+            expect (ext->getVersionHint() == 15 && ext->isAutomatable(),
+                    std::string ("unexpected AU contract for ") + extId);
     }
     if (const auto* capacitance = processor.parameters.getParameter (parameters::outputCapacitance))
     {
@@ -7416,13 +7442,13 @@ void testEveryInteractiveEditorControlExplainsItself()
     };
     audit (audit, *editor);
 
-    // Eight extension knobs, twelve utility buttons plus the QUALITY and VCF
-    // SOLVER selectors, six factory/custom patch controls,
-    // twenty-one original-programmer controls, the keybed and the bender.
+    // Fourteen extension knobs, twelve utility buttons plus QUALITY, VCF SOLVER,
+    // Unison Phase and Chorus Mono selectors, six factory/custom
+    // patch controls, twenty-one original-programmer controls, the keybed and the bender.
     // Disabled hardware-only keys remain public so their help explains why
     // the immutable factory bank cannot perform that operation.
     constexpr int expectedInteractiveCount =
-        panel::controlCount + 8 + 14 + 6 + 21 + 1 + 1;
+        panel::controlCount + 14 + 16 + 6 + 21 + 1 + 1;
     expect (interactiveCount == expectedInteractiveCount,
             "the contextual-help audit did not cover every interactive control");
     expect (findDescendantButtonWithText (*editor, "SEND") == nullptr,
@@ -7776,7 +7802,7 @@ void testPersistentContextHelpAndValueBubbles()
     // fixed help presentation cannot silently remove exact values.
     std::vector<juce::Slider*> sliders;
     collectDescendantsOfType (*editor, sliders);
-    int expectedSliders = 8; // Extension knobs, including visible Output Trim.
+    int expectedSliders = 14; // Extension knobs, including visible Output Trim.
     for (const auto& control : panel::controls())
         if (control.kind == panel::ControlKind::Slider
             || control.kind == panel::ControlKind::Knob
@@ -8788,6 +8814,12 @@ void checkUtilityKnobLayout (juce::AudioProcessorEditor& editor,
         { "Aging",          "AGING" },
         { "Chorus noise",   "HISS" },
         { "Polyphony",      "VOICES" },
+        { "Aftertouch VCF", "AT VCF" },
+        { "Aftertouch VCA", "AT VCA" },
+        { "Aftertouch LFO", "AT LFO" },
+        { "Velocity VCF",   "VEL VCF" },
+        { "Velocity PWM",   "VEL PWM" },
+        { "Unison Spread",  "SPREAD" },
     });
 
     std::array<juce::Rectangle<int>, expected.size()> occupiedAreas {};
@@ -8915,6 +8947,14 @@ void checkUtilityKnobLayout (juce::AudioProcessorEditor& editor,
                      panel::voiceZoneWidth, "Voice");
     checkInsideZone ("Velocity label", panel::voiceZoneX,
                      panel::voiceZoneWidth, "Voice");
+    for (const char* name : { "Aftertouch VCF", "Aftertouch VCF label",
+                              "Aftertouch VCA", "Aftertouch VCA label",
+                              "Aftertouch LFO", "Aftertouch LFO label",
+                              "Velocity VCF",   "Velocity VCF label",
+                              "Velocity PWM",   "Velocity PWM label",
+                              "Unison Spread",  "Unison Spread label" })
+        checkInsideZone (name, panel::voiceZoneX,
+                         panel::voiceZoneWidth, "Voice");
     checkInsideZone ("Key transpose", panel::pitchZoneX,
                      panel::pitchZoneWidth, "Pitch");
     checkInsideZone ("Transpose", panel::pitchZoneX,
@@ -8925,11 +8965,19 @@ void checkUtilityKnobLayout (juce::AudioProcessorEditor& editor,
                      panel::pitchZoneWidth, "Pitch");
     checkInsideZone ("Master tune label", panel::pitchZoneX,
                      panel::pitchZoneWidth, "Pitch");
+    checkInsideZone ("Unison Phase", panel::pitchZoneX,
+                     panel::pitchZoneWidth, "Pitch");
+    checkInsideZone ("Unison Phase label", panel::pitchZoneX,
+                     panel::pitchZoneWidth, "Pitch");
     checkInsideZone ("Status display", panel::monitorZoneX,
                      panel::monitorZoneWidth, "Monitor");
     checkInsideZone ("Output Trim", panel::monitorZoneX,
                      panel::monitorZoneWidth, "Monitor");
     checkInsideZone ("Output Trim label", panel::monitorZoneX,
+                     panel::monitorZoneWidth, "Monitor");
+    checkInsideZone ("Chorus Mono", panel::monitorZoneX,
+                     panel::monitorZoneWidth, "Monitor");
+    checkInsideZone ("Chorus Mono label", panel::monitorZoneX,
                      panel::monitorZoneWidth, "Monitor");
     checkInsideZone ("PANIC", panel::operationsBarX,
                      panel::operationsGroupSplitX - panel::operationsBarX,
@@ -9556,6 +9604,130 @@ void testEditorBuildsAndRenders()
     editor.reset();
     processor.releaseResources();
 }
+
+void testPlayabilityExtensionsAndChannelPressureInPlugin()
+{
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 512;
+
+    const auto renderBlocks = [&] (const std::function<void (YouKnowAudioProcessor&)>& configure,
+                                   bool sendChannelPressure,
+                                   bool sendResetAllControllers,
+                                   float velocityNorm)
+    {
+        YouKnowAudioProcessor processor;
+        processor.prepareToPlay (sampleRate, blockSize);
+        if (configure)
+            configure (processor);
+        std::vector<float> left (blockSize * 4, 0.0f);
+        std::vector<float> right (blockSize * 4, 0.0f);
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        for (int b = 0; b < 4; ++b)
+        {
+            juce::MidiBuffer midi;
+            if (b == 0)
+            {
+                if (sendChannelPressure)
+                    midi.addEvent (juce::MidiMessage::channelPressureChange (1, 127), 0);
+                if (sendResetAllControllers)
+                    midi.addEvent (juce::MidiMessage::controllerEvent (1, 121, 0), 4);
+                midi.addEvent (juce::MidiMessage::noteOn (1, 60, velocityNorm), 8);
+            }
+            buffer.clear();
+            processor.processBlock (buffer, midi);
+            std::copy_n (buffer.getReadPointer (0), blockSize,
+                         left.data() + static_cast<std::size_t> (b * blockSize));
+            std::copy_n (buffer.getReadPointer (1), blockSize,
+                         right.data() + static_cast<std::size_t> (b * blockSize));
+        }
+        processor.releaseResources();
+        return std::pair { left, right };
+    };
+
+    const auto maxDiff = [] (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        double peak = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            peak = std::max (peak, static_cast<double> (std::abs (a[i] - b[i])));
+        return peak;
+    };
+
+    // 1. Default 0% / Free / Off remains bit-exact even under MIDI Channel Pressure.
+    {
+        const auto [plainL, plainR] = renderBlocks (
+            [] (YouKnowAudioProcessor& p) { p.setCurrentProgram (1); }, false, false, 0.7f);
+        const auto [pressureL, pressureR] = renderBlocks (
+            [] (YouKnowAudioProcessor& p) { p.setCurrentProgram (1); }, true, false, 0.7f);
+        expect (plainL == pressureL && plainR == pressureR,
+                "default plugin output changed when Channel Pressure arrived with 0% depths");
+    }
+
+    // 2. MIDI Channel Pressure drives Aftertouch VCF, VCA, LFO and is cleared by CC 121.
+    for (const char* id : { parameters::aftertouchVcf, parameters::aftertouchVca,
+                            parameters::aftertouchLfo })
+    {
+        const auto setup = [id] (YouKnowAudioProcessor& p)
+        {
+            setParameterValue (p, parameters::cutoff, 0.30f);
+            setParameterValue (p, parameters::lfoRate, 0.80f);
+            setParameterValue (p, id, 1.0f);
+        };
+        const auto [baseL, baseR] = renderBlocks (setup, false, false, 0.8f);
+        const auto [atL, atR] = renderBlocks (setup, true, false, 0.8f);
+        const auto [resetL, resetR] = renderBlocks (setup, true, true, 0.8f);
+        expect (std::max (maxDiff (baseL, atL), maxDiff (baseR, atR)) > 1.0e-3,
+                std::string ("MIDI Channel Pressure did not modulate ") + id);
+        expect (std::max (maxDiff (baseL, resetL), maxDiff (baseR, resetR)) < 1.0e-3,
+                std::string ("CC 121 Reset All Controllers did not clear ") + id);
+    }
+
+    // 3. Velocity VCF/PWM, Unison Spread/Sync, and Chorus Mono reach host audio.
+    {
+        const auto [softVcfL, softVcfR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, 0.0f);
+            setParameterValue (p, parameters::cutoff, 0.25f);
+            setParameterValue (p, parameters::velocityVcf, 1.0f);
+        }, false, false, 0.15f);
+        const auto [hardVcfL, hardVcfR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, 0.0f);
+            setParameterValue (p, parameters::cutoff, 0.25f);
+            setParameterValue (p, parameters::velocityVcf, 1.0f);
+        }, false, false, 1.0f);
+        expect (std::max (maxDiff (softVcfL, hardVcfL), maxDiff (softVcfR, hardVcfR)) > 1.0e-3,
+                "Velocity VCF did not reach plugin output");
+
+        const auto [softPwmL, softPwmR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, 0.0f);
+            setParameterValue (p, parameters::saw, 0.0f);
+            setParameterValue (p, parameters::pulse, 1.0f);
+            setParameterValue (p, parameters::velocityPwm, 1.0f);
+        }, false, false, 0.15f);
+        const auto [hardPwmL, hardPwmR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, 0.0f);
+            setParameterValue (p, parameters::saw, 0.0f);
+            setParameterValue (p, parameters::pulse, 1.0f);
+            setParameterValue (p, parameters::velocityPwm, 1.0f);
+        }, false, false, 1.0f);
+        expect (std::max (maxDiff (softPwmL, hardPwmL), maxDiff (softPwmR, hardPwmR)) > 1.0e-3,
+                "Velocity PWM did not reach plugin output");
+
+        const auto [spreadL, spreadR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::calibration, 0.0f);
+            p.setKeyModeFromUi (KeyMode::Unison);
+            setParameterValue (p, parameters::unisonSpread, 1.0f);
+        }, false, false, 0.8f);
+        expect (maxDiff (spreadL, spreadR) > 1.0e-3,
+                "Unison Spread did not produce stereo width in plugin output");
+
+        const auto [chorusMonoL, chorusMonoR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::calibration, 0.0f);
+            p.setChorusModeFromUi (ChorusMode::One);
+            setParameterValue (p, parameters::chorusMono, 1.0f);
+        }, false, false, 0.8f);
+        expect (maxDiff (chorusMonoL, chorusMonoR) < 1.0e-4,
+                "Chorus Mono did not fold chorus wet return to mono in plugin output");
+    }
+}
 } // namespace
 
 int main()
@@ -9783,6 +9955,7 @@ int main()
     testPerformanceLeverKeepsTheAxisStillHeld();
     testPolyButtonsKeepAValidFirmwareLatch();
     testPatchExportProtectsTheResolvedFilename();
+    testPlayabilityExtensionsAndChannelPressureInPlugin();
     testEditorBuildsAndRenders();
 
     if (failureCount != 0)

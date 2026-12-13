@@ -52,6 +52,14 @@ struct Preset
         int transpose { 0 };
         float masterTune { 0.0f };
         float velocity { 0.0f };
+        float aftertouchVcf { 0.0f };
+        float aftertouchVca { 0.0f };
+        float aftertouchLfo { 0.0f };
+        float velocityVcf { 0.0f };
+        float velocityPwm { 0.0f };
+        bool unisonSync { false };
+        float unisonSpread { 0.0f };
+        bool chorusMono { false };
         float calibration { 1.0f };
         float chorusNoise { Chorus::defaultNoiseScale };
         int polyphony { 6 };

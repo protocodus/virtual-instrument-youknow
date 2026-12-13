@@ -97,6 +97,15 @@ inline constexpr auto outputRoute = "outputRoute";
 inline constexpr auto headphoneLoad = "headphoneLoad";
 // Transparent product-level calibration after the physical output circuit.
 inline constexpr auto outputTrimDb = "outputTrimDb";
+// Vintage-default expressive & playability extensions.
+inline constexpr auto aftertouchVcf = "aftertouchVcf";
+inline constexpr auto aftertouchVca = "aftertouchVca";
+inline constexpr auto aftertouchLfo = "aftertouchLfo";
+inline constexpr auto velocityVcf   = "velocityVcf";
+inline constexpr auto velocityPwm   = "velocityPwm";
+inline constexpr auto unisonSync    = "unisonSync";
+inline constexpr auto unisonSpread  = "unisonSpread";
+inline constexpr auto chorusMono    = "chorusMono";
 } // namespace parameters
 
 namespace panel
@@ -173,23 +182,23 @@ inline constexpr float vectorPadWidth = 170.0f;
 // above: global model controls under the cheek, continuous voice controls
 // below VOICE MODE, and pitch controls below the DCO.
 inline constexpr float extensionDeckTop = panelHeight + keyboardHeight + 10.0f;
-inline constexpr float extensionDeckHeight = 160.0f;
+inline constexpr float extensionDeckHeight = 186.0f;
 // MODEL holds four controls on one calm row. Four SESSION actions need a
 // full-height stack with the same eight-unit gaps as VARIATION.
 inline constexpr float modelZoneX = 14.0f;
 inline constexpr float extensionZoneGap = 12.0f;
 inline constexpr float modelZoneWidth = 360.0f;
 inline constexpr float voiceZoneX = modelZoneX + modelZoneWidth + extensionZoneGap;
-inline constexpr float voiceZoneWidth = 140.0f;
+inline constexpr float voiceZoneWidth = 278.0f;
 inline constexpr float pitchZoneX = voiceZoneX + voiceZoneWidth + extensionZoneGap;
-inline constexpr float pitchZoneWidth = 232.0f;
+inline constexpr float pitchZoneWidth = 224.0f;
 inline constexpr float monitorZoneX = pitchZoneX + pitchZoneWidth + extensionZoneGap;
-inline constexpr float monitorZoneWidth = 380.0f;
+inline constexpr float monitorZoneWidth = 312.0f;
 inline constexpr float operationsBarX = monitorZoneX + monitorZoneWidth
                                       + extensionZoneGap;
 inline constexpr float operationsBarWidth = instrumentRight - operationsBarX;
 inline constexpr float extensionControlPadding = 8.0f;
-inline constexpr float operationsGroupSplitX = 1306.0f;
+inline constexpr float operationsGroupSplitX = 1368.0f;
 static_assert (operationsBarX + operationsBarWidth >= instrumentRight - 0.001f
                && operationsBarX + operationsBarWidth
                       <= instrumentRight + 0.001f);

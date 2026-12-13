@@ -61,11 +61,12 @@ struct ChorusRateIsland
         ChorusTimingProfile timing { ChorusTimingProfile::Shipping };
         float noise {}, calibration {1};
         float transferFraction {}, transferCorrelation {1};
+        float stereoSide {};
         bool narrow {}, muteDrive {}, clockMute {}, finiteMute {}, correlatedNoise {}, finiteTr5 {};
         bool continuousMuteLoading {};
         bool clockSourceSpread {}, inverterSpread {}, largeSignalWetSwitch {};
         bool summerLegSpread {}, clockDependentHiss {}, measuredModeHiss {},
-             clockFeedthrough {}, measuredLineBalance {};
+             clockFeedthrough {}, measuredLineBalance {}, monoWet {};
     };
     // Mirrored rings, as VoiceVcaAntialias keeps them: each write lands at
     // [cursor] and [cursor + size], so the FIR taps read one contiguous
@@ -222,7 +223,13 @@ struct ChorusRateIsland
                 c.correlatedNoise,c.transferFraction,c.transferCorrelation,c.finiteTr5,
                 c.continuousMuteLoading,c.clockSourceSpread,c.inverterSpread,
                 c.largeSignalWetSwitch,c.summerLegSpread,c.clockDependentHiss,
-                c.measuredModeHiss,c.clockFeedthrough,c.measuredLineBalance);
+                c.measuredModeHiss,c.clockFeedthrough,c.measuredLineBalance,c.monoWet);
+            if (c.stereoSide != 0.0f)
+            {
+                const float drySide = Chorus::dryMixGain * c.stereoSide;
+                result.left += drySide;
+                result.right -= drySide;
+            }
             const auto leftKey=bitCast<std::uint32_t>(result.left);
             const auto rightKey=bitCast<std::uint32_t>(result.right);
             result.left=clip(result.left);

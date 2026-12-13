@@ -16175,7 +16175,7 @@ void testSanitiseFallbackDefaultsMatchDeclaredDefaults()
         float EngineParameters::*member;
         const char* name;
     };
-    static const std::array<Field, 23> zeroToOneFields {{
+    static const std::array<Field, 29> zeroToOneFields {{
         { &EngineParameters::lfoRate, "lfoRate" },
         { &EngineParameters::lfoDelay, "lfoDelay" },
         { &EngineParameters::dcoLfoDepth, "dcoLfoDepth" },
@@ -16198,6 +16198,12 @@ void testSanitiseFallbackDefaultsMatchDeclaredDefaults()
         { &EngineParameters::benderLfoDepth, "benderLfoDepth" },
         { &EngineParameters::volume, "volume" },
         { &EngineParameters::velocityDepth, "velocityDepth" },
+        { &EngineParameters::aftertouchVcfDepth, "aftertouchVcfDepth" },
+        { &EngineParameters::aftertouchVcaDepth, "aftertouchVcaDepth" },
+        { &EngineParameters::aftertouchLfoDepth, "aftertouchLfoDepth" },
+        { &EngineParameters::velocityVcfDepth, "velocityVcfDepth" },
+        { &EngineParameters::velocityPwmDepth, "velocityPwmDepth" },
+        { &EngineParameters::unisonSpread, "unisonSpread" },
         { &EngineParameters::chorusNoise, "chorusNoise" },
     }};
 
@@ -17355,6 +17361,187 @@ void testCpuBudget()
            "six voices with the effect engaged cost "
                + std::to_string(realtimeRatio) + "x realtime");
 }
+
+void testVintageDefaultPlayabilityExtensions()
+{
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 512;
+
+    const auto maxChannelDiff = [](const std::vector<float>& a,
+                                   const std::vector<float>& b) {
+        double peak = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            peak = std::max(peak, static_cast<double>(std::abs(a[i] - b[i])));
+        return peak;
+    };
+
+    const auto maxStereoDiff = [&](const std::vector<float>& aL, const std::vector<float>& aR,
+                                   const std::vector<float>& bL, const std::vector<float>& bR) {
+        return std::max(maxChannelDiff(aL, bL), maxChannelDiff(aR, bR));
+    };
+
+    const auto renderAudio = [&](const EngineParameters& params,
+                                 bool sendAftertouch,
+                                 float velocityA,
+                                 bool polyNotesFirst = false) {
+        YouKnowEngine engine;
+        engine.prepare(sampleRate, blockSize, 1);
+        engine.setParameters(params);
+        std::vector<float> left(blockSize * 4, 0.0f);
+        std::vector<float> right(blockSize * 4, 0.0f);
+        if (polyNotesFirst)
+        {
+            EngineParameters poly = params;
+            poly.keyMode = KeyMode::Poly1;
+            engine.setParameters(poly);
+            engine.noteOn(48, velocityA);
+            engine.noteOn(55, velocityA);
+            std::array<float, 256> dummyL {}, dummyR {};
+            engine.process(dummyL.data(), dummyR.data(), 256);
+            engine.noteOff(48);
+            engine.noteOff(55);
+            engine.process(dummyL.data(), dummyR.data(), 256);
+            engine.setParameters(params);
+        }
+        if (sendAftertouch)
+            engine.setChannelAftertouch(1.0f);
+        engine.noteOn(60, velocityA);
+        for (int b = 0; b < 4; ++b)
+            engine.process(&left[static_cast<std::size_t>(b * blockSize)],
+                           &right[static_cast<std::size_t>(b * blockSize)], blockSize);
+        return std::pair { left, right };
+    };
+
+    // 1. Vintage defaults must remain 100% bit-exact when playability depths/switches are default.
+    {
+        EngineParameters base;
+        const auto [defL, defR] = renderAudio(base, false, 0.7f);
+        const auto [atZeroL, atZeroR] = renderAudio(base, true, 0.7f);
+        expect(defL == atZeroL && defR == atZeroR,
+               "aftertouch moved default output even when aftertouch depths are 0%");
+
+        EngineParameters uni = base;
+        uni.keyMode = KeyMode::Unison;
+        uni.chorus = ChorusMode::One;
+        const auto [uDefL, uDefR] = renderAudio(uni, false, 0.5f);
+        const auto [uAtZeroL, uAtZeroR] = renderAudio(uni, true, 0.5f);
+        expect(uDefL == uAtZeroL && uDefR == uAtZeroR,
+               "unison/chorus vintage default render was affected by zero-depth controllers");
+    }
+
+    // 2. Aftertouch VCF / VCA / LFO + reset() / allNotesOff() clearing.
+    {
+        EngineParameters p;
+        p.calibration = 0.0f;
+        p.cutoff = 0.25f;
+        p.lfoRate = 0.75f;
+        p.aftertouchVcfDepth = 1.0f;
+        const auto [noAtL, noAtR] = renderAudio(p, false, 0.8f);
+        const auto [atL, atR] = renderAudio(p, true, 0.8f);
+        expect(maxStereoDiff(noAtL, noAtR, atL, atR) > 1.0e-3,
+               "aftertouchVcfDepth did not modulate VCF cutoff on Channel Pressure");
+
+        p = EngineParameters {};
+        p.calibration = 0.0f;
+        p.aftertouchVcaDepth = 1.0f;
+        const auto [vcaOffL, vcaOffR] = renderAudio(p, false, 0.8f);
+        const auto [vcaOnL, vcaOnR] = renderAudio(p, true, 0.8f);
+        expect(maxStereoDiff(vcaOffL, vcaOffR, vcaOnL, vcaOnR) > 1.0e-3,
+               "aftertouchVcaDepth did not scale VCA level on Channel Pressure");
+
+        p = EngineParameters {};
+        p.calibration = 0.0f;
+        p.lfoRate = 0.85f;
+        p.aftertouchLfoDepth = 1.0f;
+        const auto [lfoOffL, lfoOffR] = renderAudio(p, false, 0.8f);
+        const auto [lfoOnL, lfoOnR] = renderAudio(p, true, 0.8f);
+        expect(maxStereoDiff(lfoOffL, lfoOffR, lfoOnL, lfoOnR) > 1.0e-3,
+               "aftertouchLfoDepth did not add LFO depth on Channel Pressure");
+
+        YouKnowEngine clearTest;
+        clearTest.prepare(sampleRate, 256, 1);
+        clearTest.setChannelAftertouch(0.9f);
+        std::array<float, 256> tmpL {}, tmpR {};
+        clearTest.process(tmpL.data(), tmpR.data(), 256);
+        expect(clearTest.channelAftertouch() > 0.1f,
+               "setChannelAftertouch did not advance pressure envelope");
+        clearTest.allNotesOff();
+        expect(clearTest.channelAftertouch() == 0.0f,
+               "allNotesOff did not clear channel aftertouch");
+        clearTest.setChannelAftertouch(0.9f);
+        clearTest.process(tmpL.data(), tmpR.data(), 256);
+        clearTest.reset();
+        expect(clearTest.channelAftertouch() == 0.0f,
+               "reset did not clear channel aftertouch");
+    }
+
+    // 3. Independent Velocity VCF and Velocity PWM.
+    {
+        EngineParameters p;
+        p.calibration = 0.0f;
+        p.cutoff = 0.25f;
+        p.velocityVcfDepth = 1.0f;
+        const auto [softL, softR] = renderAudio(p, false, 0.15f);
+        const auto [hardL, hardR] = renderAudio(p, false, 1.0f);
+        expect(maxStereoDiff(softL, softR, hardL, hardR) > 1.0e-3,
+               "velocityVcfDepth did not separate soft and hard velocity filter response");
+
+        p = EngineParameters {};
+        p.calibration = 0.0f;
+        p.sawEnabled = false;
+        p.pulseEnabled = true;
+        p.velocityPwmDepth = 1.0f;
+        const auto [pwmSoftL, pwmSoftR] = renderAudio(p, false, 0.15f);
+        const auto [pwmHardL, pwmHardR] = renderAudio(p, false, 1.0f);
+        expect(maxStereoDiff(pwmSoftL, pwmSoftR, pwmHardL, pwmHardR) > 1.0e-3,
+               "velocityPwmDepth did not separate soft and hard velocity PWM width");
+    }
+
+    // 4. Unison Phase Sync & Unison Stereo Spread.
+    {
+        EngineParameters freeParams;
+        freeParams.calibration = 0.0f;
+        freeParams.keyMode = KeyMode::Unison;
+        freeParams.unisonSync = false;
+        EngineParameters syncParams = freeParams;
+        syncParams.unisonSync = true;
+        const auto [freeL, freeR] = renderAudio(freeParams, false, 0.8f, true);
+        const auto [syncL, syncR] = renderAudio(syncParams, false, 0.8f, true);
+        expect(maxStereoDiff(freeL, freeR, syncL, syncR) > 1.0e-3,
+               "unisonSync did not alter unison attack oscillator alignment");
+
+        EngineParameters monoUni;
+        monoUni.calibration = 0.0f;
+        monoUni.keyMode = KeyMode::Unison;
+        monoUni.unisonSpread = 0.0f;
+        const auto [mL, mR] = renderAudio(monoUni, false, 0.8f);
+        expect(maxChannelDiff(mL, mR) == 0.0,
+               "default 0% unisonSpread produced non-identical stereo channels at nominal trim");
+
+        EngineParameters wideUni = monoUni;
+        wideUni.unisonSpread = 1.0f;
+        const auto [wL, wR] = renderAudio(wideUni, false, 0.8f);
+        expect(maxChannelDiff(wL, wR) > 1.0e-3,
+               "unisonSpread=100% did not pan unison stack into stereo");
+    }
+
+    // 5. Chorus Mono wet folding.
+    {
+        EngineParameters stereoChorus;
+        stereoChorus.calibration = 0.0f;
+        stereoChorus.chorus = ChorusMode::One;
+        stereoChorus.chorusMono = false;
+        const auto [scL, scR] = renderAudio(stereoChorus, false, 0.8f);
+        expect(maxChannelDiff(scL, scR) > 1.0e-3,
+               "stereo Chorus I produced identical L/R output");
+
+        EngineParameters monoChorus = stereoChorus;
+        monoChorus.chorusMono = true;
+        const auto [mcL, mcR] = renderAudio(monoChorus, false, 0.8f);
+        expect(maxChannelDiff(mcL, mcR) < 1.0e-5,
+               "chorusMono did not fold wet chorus return to mono");
+    }
+}
 } // namespace
 
 int main()
@@ -17747,6 +17934,7 @@ int main()
     testSettledRk4PairMatchesScalar();
     testInactiveLivePairsPreserveCardState();
     testQualityChangeRefreshesTheFilterCoefficient();
+    testVintageDefaultPlayabilityExtensions();
 
     if (failures != 0)
     {

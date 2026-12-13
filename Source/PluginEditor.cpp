@@ -2004,7 +2004,19 @@ void YouKnowAudioProcessorEditor::buildUtilityStrip()
         "Adjusts the final output level in decibels. Bundled presets recall "
         "a calibrated value to keep their levels similar. Zero leaves the "
         "circuit output unchanged; this control does not alter the tone or "
-        "the drive into the instrument's circuits."
+        "the drive into the instrument's circuits.",
+        "Opens voice filter cutoffs with MIDI channel aftertouch pressure. "
+        "Zero leaves cutoff untouched; 100% sweeps up to three octaves.",
+        "Boosts common amplifier output level with MIDI channel aftertouch "
+        "pressure. Zero matches fixed level; 100% adds up to 6 dB.",
+        "Adds LFO pitch vibrato depth with MIDI channel aftertouch pressure. "
+        "Zero matches stock behavior; 100% gives full expressive vibrato.",
+        "Offsets each voice filter cutoff from MIDI note velocity. Zero "
+        "ignores velocity; 100% brightens hard notes and softens quiet ones.",
+        "Modulates pulse width from MIDI note velocity when the Pulse wave "
+        "is active. Zero uses the panel PWM width alone.",
+        "Fans stacked unison voices symmetrically across the stereo bus "
+        "ahead of chorus. Zero keeps every card centred as one mono sum."
     };
 
     configure (transposeSlider, transpose, "Transpose", utilityTooltips[0]);
@@ -2015,15 +2027,25 @@ void YouKnowAudioProcessorEditor::buildUtilityStrip()
     configure (chorusNoiseSlider, chorusNoise, "Chorus noise", utilityTooltips[4]);
     configure (polyphonySlider, polyphony, "Polyphony", utilityTooltips[5]);
     configure (outputTrimSlider, outputTrimDb, "Output Trim", utilityTooltips[7]);
+    configure (aftertouchVcfSlider, aftertouchVcf, "Aftertouch VCF", utilityTooltips[8]);
+    configure (aftertouchVcaSlider, aftertouchVca, "Aftertouch VCA", utilityTooltips[9]);
+    configure (aftertouchLfoSlider, aftertouchLfo, "Aftertouch LFO", utilityTooltips[10]);
+    configure (velocityVcfSlider, velocityVcf, "Velocity VCF", utilityTooltips[11]);
+    configure (velocityPwmSlider, velocityPwm, "Velocity PWM", utilityTooltips[12]);
+    configure (unisonSpreadSlider, unisonSpread, "Unison Spread", utilityTooltips[13]);
     // HISS now lives inside the primary CHORUS block, so its full-size knob
     // matches that tier rather than the smaller lower-bay utilities.
     chorusNoiseSlider.getProperties().set (secondaryStyleProperty, false);
 
     const char* captions[] = { "AMOUNT", "TUNE", "VELOCITY",
-                               "CHARACTER", "HISS", "VOICES", "AGING", "TRIM" };
+                               "CHARACTER", "HISS", "VOICES", "AGING", "TRIM",
+                               "AT VCF", "AT VCA", "AT LFO",
+                               "VEL VCF", "VEL PWM", "SPREAD" };
     const char* controlNames[] = { "Transpose", "Master tune", "Velocity",
                                    "Unit Character", "Chorus noise", "Polyphony",
-                                   "Aging", "Output Trim" };
+                                   "Aging", "Output Trim",
+                                   "Aftertouch VCF", "Aftertouch VCA", "Aftertouch LFO",
+                                   "Velocity VCF", "Velocity PWM", "Unison Spread" };
     for (std::size_t index = 0; index < utilityLabels.size(); ++index)
     {
         auto& label = utilityLabels[index];
@@ -2140,6 +2162,67 @@ void YouKnowAudioProcessorEditor::buildUtilityStrip()
     vcfSolverLabel.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (vcfSolverLabel);
 
+    const juce::String unisonSyncTooltip =
+        "Free keeps unison oscillators running like vintage hardware. "
+        "Sync phase-aligns fresh unison attacks together.";
+    unisonSyncBox.addItem ("Free", 1);
+    unisonSyncBox.addItem ("Sync", 2);
+    unisonSyncBox.setName ("Unison Phase");
+    unisonSyncBox.setTitle ("Unison Phase");
+    unisonSyncBox.setTooltip (unisonSyncTooltip);
+    unisonSyncBox.setColour (juce::ComboBox::backgroundColourId,
+                             fromPalette (panel::colour::slot));
+    unisonSyncBox.setColour (juce::ComboBox::textColourId,
+                             fromPalette (panel::colour::text));
+    unisonSyncBox.setColour (juce::ComboBox::outlineColourId,
+                             fromPalette (panel::colour::controlShadow));
+    unisonSyncBox.setColour (juce::ComboBox::arrowColourId,
+                             fromPalette (panel::colour::accent));
+    addAndMakeVisible (unisonSyncBox);
+    comboBoxAttachments.push_back (std::make_unique<ComboBoxAttachment> (
+        audioProcessor.parameters, unisonSync, unisonSyncBox));
+
+    unisonSyncLabel.setText ("UNISON PHASE", juce::dontSendNotification);
+    unisonSyncLabel.setFont (panelFont (11.0f));
+    unisonSyncLabel.setColour (
+        juce::Label::textColourId,
+        fromPalette (panel::colour::textDim).withAlpha (0.90f));
+    unisonSyncLabel.setJustificationType (juce::Justification::centred);
+    unisonSyncLabel.setName ("Unison Phase label");
+    unisonSyncLabel.setTooltip (unisonSyncTooltip);
+    unisonSyncLabel.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (unisonSyncLabel);
+
+    const juce::String chorusMonoTooltip =
+        "Folds only the stereo chorus wet return to mono while keeping "
+        "stereo unison panning intact. Off preserves stereo chorus.";
+    chorusMonoBox.addItem ("Off", 1);
+    chorusMonoBox.addItem ("On", 2);
+    chorusMonoBox.setName ("Chorus Mono");
+    chorusMonoBox.setTitle ("Chorus Mono");
+    chorusMonoBox.setTooltip (chorusMonoTooltip);
+    chorusMonoBox.setColour (juce::ComboBox::backgroundColourId,
+                             fromPalette (panel::colour::slot));
+    chorusMonoBox.setColour (juce::ComboBox::textColourId,
+                             fromPalette (panel::colour::text));
+    chorusMonoBox.setColour (juce::ComboBox::outlineColourId,
+                             fromPalette (panel::colour::controlShadow));
+    chorusMonoBox.setColour (juce::ComboBox::arrowColourId,
+                             fromPalette (panel::colour::accent));
+    addAndMakeVisible (chorusMonoBox);
+    comboBoxAttachments.push_back (std::make_unique<ComboBoxAttachment> (
+        audioProcessor.parameters, chorusMono, chorusMonoBox));
+
+    chorusMonoLabel.setText ("CHORUS MONO", juce::dontSendNotification);
+    chorusMonoLabel.setFont (panelFont (11.0f));
+    chorusMonoLabel.setColour (
+        juce::Label::textColourId,
+        fromPalette (panel::colour::textDim).withAlpha (0.90f));
+    chorusMonoLabel.setJustificationType (juce::Justification::centred);
+    chorusMonoLabel.setName ("Chorus Mono label");
+    chorusMonoLabel.setTooltip (chorusMonoTooltip);
+    chorusMonoLabel.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (chorusMonoLabel);
     unisonButton.setClickingTogglesState (false);
     unisonButton.getProperties().set (hardwareStyleProperty, true);
     unisonButton.setColour (juce::TextButton::buttonColourId,
@@ -3225,9 +3308,17 @@ const char* YouKnowAudioProcessorEditor::parameterIdFor (
         { &chorusNoiseSlider, chorusNoise },
         { &polyphonySlider,   polyphony },
         { &outputTrimSlider,  outputTrimDb },
-        { &qualityBox,        quality },
-        { &vcfSolverBox,      vcfSolverMode },
-        { &unisonButton,      legacyKeyMode },
+        { &qualityBox,          quality },
+        { &vcfSolverBox,        vcfSolverMode },
+        { &aftertouchVcfSlider, aftertouchVcf },
+        { &aftertouchVcaSlider, aftertouchVca },
+        { &aftertouchLfoSlider, aftertouchLfo },
+        { &velocityVcfSlider,   velocityVcf },
+        { &velocityPwmSlider,   velocityPwm },
+        { &unisonSyncBox,       unisonSync },
+        { &unisonSpreadSlider,  unisonSpread },
+        { &chorusMonoBox,       chorusMono },
+        { &unisonButton,        legacyKeyMode },
         { &chorusBothButton,  legacyChorus },
         { &keyTransposeButton, transpose }
     };
@@ -3439,12 +3530,19 @@ void YouKnowAudioProcessorEditor::resized()
         juce::jmax (10.5f, 14.0f * scale), true));
     vcfSolverLabel.setFont (panelFont (
         juce::jmax (10.5f, 14.0f * scale), true));
+    unisonSyncLabel.setFont (panelFont (
+        juce::jmax (10.5f, 14.0f * scale), true));
+    chorusMonoLabel.setFont (panelFont (
+        juce::jmax (10.5f, 13.0f * scale), true));
     utilityLabels[4].setFont (panelFont (
         juce::jmax (10.5f, panel::labelPointSize * scale), true));
-    constexpr float labelTop = panel::extensionDeckTop + 32.0f;
-    constexpr float knobTop = panel::extensionDeckTop + 52.0f;
+    constexpr float labelTop = panel::extensionDeckTop + 26.0f;
+    constexpr float knobTop = panel::extensionDeckTop + 44.0f;
+    constexpr float label2Top = panel::extensionDeckTop + 102.0f;
+    constexpr float knob2Top = panel::extensionDeckTop + 120.0f;
     constexpr float labelHeight = 16.0f;
     constexpr float knobSize = 56.0f;
+    constexpr float compactKnobSize = 46.0f;
 
     // MODEL: two instrument knobs and two processing selectors share one row.
     // The stacked operations at the far right leave enough width for each
@@ -3476,41 +3574,58 @@ void YouKnowAudioProcessorEditor::resized()
     vcfSolverLabel.setBounds (selectorLabelBounds (272.0f));
     vcfSolverBox.setBounds (selectorBoxBounds (272.0f));
 
-    // VOICE: the continuous voice-limit and response controls share a baseline.
-    utilityLabels[5].setBounds (
-        scaled (394.0f, labelTop, knobSize, labelHeight).toNearestInt());
-    polyphonySlider.setBounds (
-        scaled (394.0f, knobTop, knobSize, knobSize).toNearestInt());
-    utilityLabels[2].setBounds (
-        scaled (455.0f, labelTop, 62.0f, labelHeight).toNearestInt());
-    velocitySlider.setBounds (
-        scaled (458.0f, knobTop, knobSize, knobSize).toNearestInt());
+    // VOICE: continuous polyphony, velocity, aftertouch, and unison spread.
+    constexpr float voiceColumns[] = { 427.0f, 492.0f, 557.0f, 622.0f };
+    constexpr float voiceCaptionWidth = 62.0f;
+    const auto placeCompactKnob = [&] (juce::Label& label, juce::Slider& slider,
+                                       float centreX, float lTop, float kTop)
+    {
+        label.setBounds (scaled (centreX - voiceCaptionWidth * 0.5f, lTop,
+                                 voiceCaptionWidth, labelHeight).toNearestInt());
+        slider.setBounds (scaled (centreX - compactKnobSize * 0.5f, kTop,
+                                  compactKnobSize, compactKnobSize).toNearestInt());
+    };
+    placeCompactKnob (utilityLabels[5],  polyphonySlider,     voiceColumns[0], labelTop,  knobTop);
+    placeCompactKnob (utilityLabels[2],  velocitySlider,      voiceColumns[1], labelTop,  knobTop);
+    placeCompactKnob (utilityLabels[11], velocityVcfSlider,   voiceColumns[2], labelTop,  knobTop);
+    placeCompactKnob (utilityLabels[12], velocityPwmSlider,   voiceColumns[3], labelTop,  knobTop);
+    placeCompactKnob (utilityLabels[8],  aftertouchVcfSlider, voiceColumns[0], label2Top, knob2Top);
+    placeCompactKnob (utilityLabels[9],  aftertouchVcaSlider, voiceColumns[1], label2Top, knob2Top);
+    placeCompactKnob (utilityLabels[10], aftertouchLfoSlider, voiceColumns[2], label2Top, knob2Top);
+    placeCompactKnob (utilityLabels[13], unisonSpreadSlider,  voiceColumns[3], label2Top, knob2Top);
 
     // PITCH follows the DCO footprint. Keep the hardware-style Transpose
-    // switch next to its amount, then the fine tune control.
+    // switch next to its amount, then the fine tune control; row 2 holds UNISON PHASE.
     keyTransposeButton.setBounds (
-        scaled (546.0f, labelTop, 82.0f, 81.0f).toNearestInt());
+        scaled (684.0f, labelTop, 78.0f, 68.0f).toNearestInt());
     utilityLabels[0].setBounds (
-        scaled (636.0f, labelTop, 62.0f, labelHeight).toNearestInt());
+        scaled (766.0f, labelTop, 60.0f, labelHeight).toNearestInt());
     transposeSlider.setBounds (
-        scaled (639.0f, knobTop, knobSize, knobSize).toNearestInt());
+        scaled (773.0f, knobTop, compactKnobSize, compactKnobSize).toNearestInt());
     utilityLabels[1].setBounds (
-        scaled (706.0f, labelTop, 56.0f, labelHeight).toNearestInt());
+        scaled (830.0f, labelTop, 58.0f, labelHeight).toNearestInt());
     tuneSlider.setBounds (
-        scaled (706.0f, knobTop, knobSize, knobSize).toNearestInt());
+        scaled (836.0f, knobTop, compactKnobSize, compactKnobSize).toNearestInt());
+    constexpr float extSelectorHeight = 28.0f;
+    constexpr float extSelectorTop = knob2Top + (compactKnobSize - extSelectorHeight) * 0.5f;
+    unisonSyncLabel.setBounds (
+        scaled (708.0f, label2Top, 160.0f, labelHeight).toNearestInt());
+    unisonSyncBox.setBounds (
+        scaled (724.0f, extSelectorTop, 128.0f, extSelectorHeight).toNearestInt());
 
-    // The monitor and final trim share the output bay. Leave a separate column
-    // for the trim so it is visible without covering the scope or readouts.
+    // The monitor and final trim/mono-chorus share the output bay.
     display.setBounds (
         scaled (panel::monitorZoneX + 10.0f,
                 panel::extensionDeckTop + 23.0f,
-                panel::monitorZoneWidth - 104.0f,
+                panel::monitorZoneWidth - 122.0f,
                 panel::extensionDeckHeight - 35.0f).toNearestInt());
-    const float outputTrimX = panel::monitorZoneX + panel::monitorZoneWidth - 76.0f;
-    utilityLabels[7].setBounds (
-        scaled (outputTrimX, labelTop, knobSize, labelHeight).toNearestInt());
-    outputTrimSlider.setBounds (
-        scaled (outputTrimX, knobTop, knobSize, knobSize).toNearestInt());
+    const float monitorColCentreX = panel::monitorZoneX + panel::monitorZoneWidth - 54.0f;
+    placeCompactKnob (utilityLabels[7], outputTrimSlider,
+                      monitorColCentreX, labelTop, knobTop);
+    chorusMonoLabel.setBounds (
+        scaled (monitorColCentreX - 46.0f, label2Top, 92.0f, labelHeight).toNearestInt());
+    chorusMonoBox.setBounds (
+        scaled (monitorColCentreX - 46.0f, extSelectorTop, 92.0f, extSelectorHeight).toNearestInt());
 
     // HISS is a full-size Chorus control beside the vertical OFF/I/II stack.
     const auto& chorusSection = panel::sections()[8];
@@ -3564,7 +3679,7 @@ void YouKnowAudioProcessorEditor::resized()
 
     // SESSION and VARIATION use their vertical rhythm instead of consuming
     // the width needed by MODEL. Each stack shares one centreline.
-    constexpr float sessionX = 1184.0f;
+    constexpr float sessionX = 1246.0f;
     constexpr float sessionTop = panel::extensionDeckTop + 32.0f;
     constexpr float sessionWidth = 112.0f;
     constexpr float sessionHeight = 24.0f;
@@ -3581,7 +3696,7 @@ void YouKnowAudioProcessorEditor::resized()
     performanceButton.setBounds (
         scaled (sessionX, sessionTop + 3.0f * (sessionHeight + sessionGap),
                 sessionWidth, sessionHeight).toNearestInt());
-    constexpr float variationX = 1350.0f;
+    constexpr float variationX = 1380.0f;
     constexpr float variationTop = panel::extensionDeckTop + 32.0f;
     constexpr float variationWidth = sessionWidth;
     constexpr float variationHeight = 24.0f;

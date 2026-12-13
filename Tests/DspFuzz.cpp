@@ -29,6 +29,9 @@ constexpr std::array panelControls {
     &EngineParameters::benderVcfDepth, &EngineParameters::benderLfoDepth,
     &EngineParameters::masterTuneCents, &EngineParameters::volume,
     &EngineParameters::outputTrimDb, &EngineParameters::velocityDepth,
+    &EngineParameters::aftertouchVcfDepth, &EngineParameters::aftertouchVcaDepth,
+    &EngineParameters::aftertouchLfoDepth, &EngineParameters::velocityVcfDepth,
+    &EngineParameters::velocityPwmDepth, &EngineParameters::unisonSpread,
     &EngineParameters::calibration, &EngineParameters::chorusNoise
 };
 
@@ -57,7 +60,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 
     for (int command = 0; command < 48 && !input.Empty(); ++command)
     {
-        switch (input.Pick(16))
+        switch (input.Pick(17))
         {
             case 0:
             case 1:
@@ -74,6 +77,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 parameters.keyMode = choice<youknow::KeyMode>(input, 3);
                 parameters.sawEnabled = input.Byte() % 2 != 0;
                 parameters.pulseEnabled = input.Byte() % 2 != 0;
+                parameters.unisonSync = input.Byte() % 2 != 0;
+                parameters.chorusMono = input.Byte() % 2 != 0;
                 engine->setParameters(parameters);
                 break;
             case 3:
@@ -113,6 +118,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 (void) engine->receiveOriginalPerformanceMidi({ bytes.data(), count });
                 break;
             }
+            case 15: engine->setChannelAftertouch(input.Scalar()); break;
             default:
                 engine->prepare(input.Rate(), 256, 1 << input.Pick(3));
                 engine->setParameters(parameters);

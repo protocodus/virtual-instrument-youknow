@@ -355,9 +355,19 @@ private:
     juce::Slider chorusNoiseSlider;
     juce::Slider polyphonySlider;
     juce::Slider outputTrimSlider;
+    juce::Slider aftertouchVcfSlider;
+    juce::Slider aftertouchVcaSlider;
+    juce::Slider aftertouchLfoSlider;
+    juce::Slider velocityVcfSlider;
+    juce::Slider velocityPwmSlider;
+    juce::Slider unisonSpreadSlider;
+    juce::ComboBox unisonSyncBox;
+    juce::Label unisonSyncLabel;
+    juce::ComboBox chorusMonoBox;
+    juce::Label chorusMonoLabel;
     // AGING is appended at index 6 so the historical index-based styling of
-    // the HISS label (4) stays put.
-    std::array<juce::Label, 8> utilityLabels {};
+    // the HISS label (4) stays put; Commit 5 playability controls follow at 8..13.
+    std::array<juce::Label, 14> utilityLabels {};
     int lastTransposeSemitones = 12;
 
     // The original programmer tier. The immutable factory bank maps directly

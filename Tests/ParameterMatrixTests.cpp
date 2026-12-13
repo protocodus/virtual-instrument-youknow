@@ -324,6 +324,26 @@ public:
         // The headphone load acts on the PHONES amplifier only.
         if (is ("Headphone Load"))
             return rule (Reach::Held, "", { { at ("Output Route"), 1.0f } });
+        // LongPhrase emits notes, controllers and sustain, not Channel Pressure (0xD0).
+        if (is ("Aftertouch VCF") || is ("Aftertouch VCA") || is ("Aftertouch LFO"))
+            return rule (Reach::Exempt, "LongPhrase sends no MIDI Channel Pressure (0xD0); "
+                                        "YouKnow.Engine, YouKnow.PluginProcessor");
+        // Velocity acts per voice in Direct timing (velocity = 100/127 on LongPhrase).
+        if (is ("Velocity VCF"))
+            return rule (Reach::Held, "", { { at ("Performance Timing"), direct } });
+        if (is ("Velocity PWM"))
+            return rule (Reach::Held, "", { { at ("Performance Timing"), direct },
+                                            { at ("Pulse"), 1.0f } });
+        // Unison Phase Sync aligns fresh unison DCO attacks in Direct timing even while prior envelopes release.
+        if (is ("Unison Phase"))
+            return rule (Reach::NewNotes, "aligns freshly triggered unison DCO phases",
+                         { { at ("Poly 2"), 1.0f }, { at ("Performance Timing"), direct },
+                           { at ("Release"), 0.65f }, { at ("Sub"), 0.5f } },
+                         "free-running unison DCO phases keep the alignment from the Sync pass");
+        if (is ("Unison Spread"))
+            return rule (Reach::Held, "", { { at ("Poly 2"), 1.0f } });
+        if (is ("Chorus Mono"))
+            return rule (Reach::Held, "", { { at ("Chorus I"), 1.0f } });
         return {};
     }
 

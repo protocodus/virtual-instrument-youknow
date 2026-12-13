@@ -437,7 +437,8 @@ public:
                  bool enableClockDependentHiss = false,
                  bool useMeasuredModeHissLevels = false,
                  bool enableClockFeedthrough = false,
-                 bool useMeasuredLineBalance = false) noexcept;
+                 bool useMeasuredLineBalance = false,
+                 bool monoWet = false) noexcept;
 
     // ------------------------------------------------------------------
     // The wet-mute drive, jack board p. 15. The CHORUS on/off line reaches
