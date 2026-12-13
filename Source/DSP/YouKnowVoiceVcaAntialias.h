@@ -4,6 +4,8 @@
 #include "ProtocodusDSP/Math/FastMath.h"
 
 #include <array>
+#include <cstdint>
+#include <cstring>
 #include <type_traits>
 #include "YouKnowCompatibility.h"
 
@@ -236,33 +238,53 @@ struct VoiceVcaAntialias
                 produced = static_cast<float>(shaped * g + outputNoise);
             } else
                 produced = static_cast<float>(shaped * g);
-            outputs[static_cast<std::size_t>(outputWrite)] = produced;
-            outputs[static_cast<std::size_t>(outputWrite + outputRingSize)] = produced;
+            std::uint32_t producedBits {};
+            std::memcpy(&producedBits, &produced, sizeof(producedBits));
+            if (producedBits == 0u)
+            {
+                if (zeroLocalOutputs < outputRingSize)
+                {
+                    outputs[static_cast<std::size_t>(outputWrite)] = 0.0;
+                    outputs[static_cast<std::size_t>(outputWrite + outputRingSize)] = 0.0;
+                    ++zeroLocalOutputs;
+                }
+            }
+            else
+            {
+                outputs[static_cast<std::size_t>(outputWrite)] = produced;
+                outputs[static_cast<std::size_t>(outputWrite + outputRingSize)] = produced;
+                zeroLocalOutputs = 0;
+            }
             if (phase == 0)
             {
-                const int centre = (k.taps - 1) / 2;
-                // As for the inputs: recentOutput[-t] is the output t local
-                // samples ago, read without a wrap mask per tap.
-                const double* const recentOutput =
-                    outputs.data() + outputWrite + outputRingSize;
-                // The same symmetric pair products, in four partial sums.
-                std::array<double, 4> partial {};
-                const auto pairTerm = [&](int index) noexcept {
-                    const auto& pair = k.pairs[static_cast<std::size_t>(index)];
-                    const double a = recentOutput[-pair.tap];
-                    const double b = recentOutput[-pair.opposite];
-                    return pair.weight * (a + b);
-                };
-                int index = 0;
-                for (; index + 4 <= k.pairCount; index += 4)
-                    for (int lane = 0; lane < 4; ++lane)
-                        partial[static_cast<std::size_t>(lane)] += pairTerm(index + lane);
-                for (; index < k.pairCount; ++index)
-                    partial[0] += pairTerm(index);
-                const double y = k.decimation[static_cast<std::size_t>(centre)]
-                    * recentOutput[-centre]
-                    + ((partial[0] + partial[1]) + (partial[2] + partial[3]));
-                result = static_cast<float>(y);
+                if (zeroLocalOutputs >= k.taps)
+                    result = 0.0f;
+                else
+                {
+                    const int centre = (k.taps - 1) / 2;
+                    // As for the inputs: recentOutput[-t] is the output t local
+                    // samples ago, read without a wrap mask per tap.
+                    const double* const recentOutput =
+                        outputs.data() + outputWrite + outputRingSize;
+                    // The same symmetric pair products, in four partial sums.
+                    std::array<double, 4> partial {};
+                    const auto pairTerm = [&](int index) noexcept {
+                        const auto& pair = k.pairs[static_cast<std::size_t>(index)];
+                        const double a = recentOutput[-pair.tap];
+                        const double b = recentOutput[-pair.opposite];
+                        return pair.weight * (a + b);
+                    };
+                    int index = 0;
+                    for (; index + 4 <= k.pairCount; index += 4)
+                        for (int lane = 0; lane < 4; ++lane)
+                            partial[static_cast<std::size_t>(lane)] += pairTerm(index + lane);
+                    for (; index < k.pairCount; ++index)
+                        partial[0] += pairTerm(index);
+                    const double y = k.decimation[static_cast<std::size_t>(centre)]
+                        * recentOutput[-centre]
+                        + ((partial[0] + partial[1]) + (partial[2] + partial[3]));
+                    result = static_cast<float>(y);
+                }
             }
             outputWrite = (outputWrite + 1) & (outputRingSize - 1);
         }
@@ -281,5 +303,6 @@ struct VoiceVcaAntialias
     std::array<float, inputRingSize> temperatures {};
     std::array<double, 2 * outputRingSize> outputs {};
     int inputWrite {}, outputWrite {};
+    int zeroLocalOutputs { outputRingSize };
 };
 }

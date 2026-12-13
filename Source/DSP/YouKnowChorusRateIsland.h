@@ -160,17 +160,34 @@ struct ChorusRateIsland
             outputs[0].data()+outputWrite+outputSize,
             outputs[1].data()+outputWrite+outputSize };
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
-        Double2 sum = double2Splat(kernel.decimation[static_cast<std::size_t>(centre)])
+        std::array<Double2, 4> partial {};
+        partial[0] = double2Splat(kernel.decimation[static_cast<std::size_t>(centre)])
             * double2Pack(recentOutput[0][-centre], recentOutput[1][-centre]);
-        for (int i=0; i<kernel.pairCount; ++i)
+        int i = 0;
+        for (; i + 4 <= kernel.pairCount; i += 4)
+        {
+            for (int lane = 0; lane < 4; ++lane)
+            {
+                const auto& pair = kernel.pairs[static_cast<std::size_t>(i + lane)];
+                const Double2 a = double2Pack(recentOutput[0][-pair.tap],
+                                              recentOutput[1][-pair.tap]);
+                const Double2 b = double2Pack(recentOutput[0][-pair.opposite],
+                                              recentOutput[1][-pair.opposite]);
+                partial[static_cast<std::size_t>(lane)] = double2MulAdd(
+                    partial[static_cast<std::size_t>(lane)],
+                    double2Splat(pair.weight), a + b);
+            }
+        }
+        for (; i < kernel.pairCount; ++i)
         {
             const auto& pair=kernel.pairs[static_cast<std::size_t>(i)];
             const Double2 a = double2Pack(recentOutput[0][-pair.tap],
                                           recentOutput[1][-pair.tap]);
             const Double2 b = double2Pack(recentOutput[0][-pair.opposite],
                                           recentOutput[1][-pair.opposite]);
-            sum = double2MulAdd(sum, double2Splat(pair.weight), a + b);
+            partial[0] = double2MulAdd(partial[0], double2Splat(pair.weight), a + b);
         }
+        const Double2 sum = (partial[0] + partial[1]) + (partial[2] + partial[3]);
         result.left=static_cast<float>(double2Low(sum));
         result.right=static_cast<float>(double2High(sum));
 #else

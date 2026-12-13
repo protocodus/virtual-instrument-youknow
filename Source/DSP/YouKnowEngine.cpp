@@ -4395,10 +4395,8 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
                     * currentCalibration
         : 1.0;
 
-    struct Lane
+    struct LaneMeta
     {
-        OtaCascade* cascade {};
-        const ControlTrajectory* trajectory {};
         double input {};
         double omega {};
         double feedback {};
@@ -4406,19 +4404,8 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         bool constantTrajectoryOmega {};
         bool constantTrajectoryFeedback {};
         bool constantTrajectoryHeadroom {};
+        bool constantControls {};
         Tableau tableau { Tableau::MersonHalf };
-        // Left uninitialised: the solve reads only the tableau's nodes, and
-        // checkLane and buildLaneNodes write each of those first. Zeroing
-        // both lanes was a 1.6 KB memset on every pair step.
-        std::array<double, 5> drive;
-        std::array<double, 7> omegaAt;
-        std::array<double, 7> feedbackAt;
-        std::array<double, 7> headroomAt;
-        std::array<double, 7> inverseHeadroomAt;
-        std::array<double, 7> loopHeadroomAt;
-        std::array<double, 7> inverseLoopHeadroomAt;
-        std::array<std::array<double, 4>, 7> stageOmegaAt;
-        std::array<std::array<double, 4>, 7> stageOffset;
     };
 
     const auto allSameBits = [](const std::array<double, 7>& values) noexcept {
@@ -4429,11 +4416,11 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         return true;
     };
 
-    const auto checkLane = [&](OtaCascade& cascade, float input,
+    const auto checkLane = [&](const OtaCascade& cascade, float input,
                                float omegaStep, float feedback,
                                float headroom,
                                const ControlTrajectory* trajectory,
-                               Lane& lane) {
+                               LaneMeta& meta) noexcept {
         if (!cascade.parameterHistoryPrimed
             || cascade.inputHistoryCount != 2
             || !std::all_of(
@@ -4451,47 +4438,31 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
             finiteValue(headroom) ? static_cast<double>(headroom) : 0.0,
             1.0e-5);
 
-        lane.constantTrajectoryOmega =
+        meta.constantTrajectoryOmega =
             trajectory != nullptr && allSameBits(trajectory->omegaStep);
-        lane.constantTrajectoryFeedback =
+        meta.constantTrajectoryFeedback =
             trajectory != nullptr && allSameBits(trajectory->feedback);
-        lane.constantTrajectoryHeadroom =
+        meta.constantTrajectoryHeadroom =
             trajectory != nullptr && allSameBits(trajectory->headroom);
-        if (trajectory != nullptr)
-        {
-            if (lane.constantTrajectoryOmega)
-                lane.omegaAt.fill(clampOmegaStep(trajectory->omegaStep[0]));
-            else
-                for (std::size_t point = 0; point < 7; ++point)
-                    lane.omegaAt[point] =
-                        clampOmegaStep(trajectory->omegaStep[point]);
-            if (lane.constantTrajectoryFeedback)
-                lane.feedbackAt.fill(std::clamp(
-                    finiteValue(trajectory->feedback[0])
-                        ? trajectory->feedback[0] : 0.0,
-                    0.0, 8.0));
-            else
-                for (std::size_t point = 0; point < 7; ++point)
-                    lane.feedbackAt[point] = std::clamp(
-                        finiteValue(trajectory->feedback[point])
-                            ? trajectory->feedback[point] : 0.0,
-                        0.0, 8.0);
-        }
 
         double planOmega = std::max(cascade.previousOmegaStep, currentOmega);
         double planFeedback = std::max(cascade.previousFeedback, currentFeedback);
         if (trajectory != nullptr)
         {
-            if (lane.constantTrajectoryOmega)
-                planOmega = std::max(planOmega, lane.omegaAt[0]);
+            if (meta.constantTrajectoryOmega)
+                planOmega = std::max(planOmega, clampOmegaStep(trajectory->omegaStep[0]));
             else
                 for (std::size_t point = 0; point < 7; ++point)
-                    planOmega = std::max(planOmega, lane.omegaAt[point]);
-            if (lane.constantTrajectoryFeedback)
-                planFeedback = std::max(planFeedback, lane.feedbackAt[0]);
+                    planOmega = std::max(planOmega, clampOmegaStep(trajectory->omegaStep[point]));
+            if (meta.constantTrajectoryFeedback)
+                planFeedback = std::max(planFeedback, std::clamp(
+                    finiteValue(trajectory->feedback[0]) ? trajectory->feedback[0] : 0.0,
+                    0.0, 8.0));
             else
                 for (std::size_t point = 0; point < 7; ++point)
-                    planFeedback = std::max(planFeedback, lane.feedbackAt[point]);
+                    planFeedback = std::max(planFeedback, std::clamp(
+                        finiteValue(trajectory->feedback[point]) ? trajectory->feedback[point] : 0.0,
+                        0.0, 8.0));
         }
 
         double largestScale = 0.0;
@@ -4504,168 +4475,35 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         if (tableau == Tableau::MersonHalf)
             return false;
 
-        lane.cascade = &cascade;
-        lane.trajectory = trajectory;
-        lane.input = finiteValue(input) ? static_cast<double>(input) : 0.0;
-        lane.omega = currentOmega;
-        lane.feedback = currentFeedback;
-        lane.headroom = currentHeadroom;
-        lane.tableau = tableau;
-        return true;
-    };
-
-    Lane lanes[2];
-    if (!checkLane(first, firstInput, firstOmegaStep, firstFeedback,
-                   firstHeadroom, firstTrajectory, lanes[0])
-        || !checkLane(second, secondInput, secondOmegaStep, secondFeedback,
-                      secondHeadroom, secondTrajectory, lanes[1]))
-        return false;
-    if (lanes[0].tableau != lanes[1].tableau)
-        return false;
-
-    const unsigned int nodeMask = tableauNodeMask(lanes[0].tableau);
-    const auto buildLaneNodes = [&](Lane& lane) {
-        auto& cascade = *lane.cascade;
-        const auto* trajectory = lane.trajectory;
-        const double currentOmega = lane.omega;
-        const double currentFeedback = lane.feedback;
-        const double currentHeadroom = lane.headroom;
-
+        meta.input = finiteValue(input) ? static_cast<double>(input) : 0.0;
+        meta.omega = currentOmega;
+        meta.feedback = currentFeedback;
+        meta.headroom = currentHeadroom;
+        meta.tableau = tableau;
         const bool settledEndpointControls = trajectory == nullptr
             && cascade.previousOmegaStep == currentOmega
             && cascade.previousFeedback == currentFeedback
             && cascade.previousHeadroom == currentHeadroom;
-        const bool constantOmega =
-            settledEndpointControls || lane.constantTrajectoryOmega;
-        const bool constantHeadroom =
-            settledEndpointControls || lane.constantTrajectoryHeadroom;
-        const double uniformOmega = settledEndpointControls ? currentOmega
-            : (lane.constantTrajectoryOmega ? lane.omegaAt[0] : currentOmega);
-        const double uniformHeadroom = settledEndpointControls
-            ? std::max(currentHeadroom, 1.0e-5)
-            : (lane.constantTrajectoryHeadroom
-                ? std::max(finiteValue(trajectory->headroom[0])
-                               ? trajectory->headroom[0] : 0.0,
-                           1.0e-5)
-                : std::max(currentHeadroom, 1.0e-5));
-        if (constantHeadroom)
-        {
-            lane.headroomAt.fill(uniformHeadroom);
-            lane.inverseHeadroomAt.fill(1.0 / uniformHeadroom);
-        }
-        for (std::size_t point = 0; point < 7; ++point)
-        {
-            if ((nodeMask >> point & 1u) == 0u)
-                continue;
-            if (settledEndpointControls)
-            {
-                lane.omegaAt[point] = currentOmega;
-                lane.feedbackAt[point] = currentFeedback;
-            }
-            else if (trajectory != nullptr)
-            {
-                if (!lane.constantTrajectoryHeadroom)
-                {
-                    lane.headroomAt[point] = std::max(
-                        finiteValue(trajectory->headroom[point])
-                            ? trajectory->headroom[point] : 0.0,
-                        1.0e-5);
-                    lane.inverseHeadroomAt[point] = 1.0 / lane.headroomAt[point];
-                }
-            }
-            else
-            {
-                const double position = controlNodePositions[point];
-                lane.omegaAt[point] = cascade.previousOmegaStep
-                    + position * (currentOmega - cascade.previousOmegaStep);
-                lane.feedbackAt[point] = cascade.previousFeedback
-                    + position * (currentFeedback - cascade.previousFeedback);
-                lane.headroomAt[point] = std::max(
-                    cascade.previousHeadroom
-                        + position * (currentHeadroom - cascade.previousHeadroom),
-                    1.0e-5);
-                lane.inverseHeadroomAt[point] = 1.0 / lane.headroomAt[point];
-            }
-        }
-        const auto loopHeadroomForNode = [&](double h) {
-            return cascade.resonanceHeadroomFollowsStage
-                ? resonanceHeadroomFor(h)
-                : static_cast<double>(
-                      VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
-        };
-        if (constantHeadroom || !cascade.resonanceHeadroomFollowsStage)
-        {
-            const double loopHeadroom = loopHeadroomForNode(uniformHeadroom);
-            lane.loopHeadroomAt.fill(loopHeadroom);
-            lane.inverseLoopHeadroomAt.fill(1.0 / loopHeadroom);
-        }
-        else
-        {
-            for (std::size_t point = 0; point < 7; ++point)
-            {
-                if ((nodeMask >> point & 1u) == 0u)
-                    continue;
-                lane.loopHeadroomAt[point] =
-                    loopHeadroomForNode(lane.headroomAt[point]);
-                lane.inverseLoopHeadroomAt[point] =
-                    1.0 / lane.loopHeadroomAt[point];
-            }
-        }
-
-        const auto reconstruct = [&](double currentWeight,
-                                     double firstWeight,
-                                     double secondWeight,
-                                     double thirdWeight) {
-            return currentWeight * lane.input
-                + firstWeight * cascade.inputHistory[0]
-                + secondWeight * cascade.inputHistory[1]
-                + thirdWeight * cascade.inputHistory[2];
-        };
-        // Both RK4 tableaux read 0, 1/2 and 1. The half-step pair alone also
-        // reads 1/4 and 3/4. These are the identical cubic weights produced
-        // by `makeNodes` in `process`.
-        lane.drive[0] = reconstruct(0.0,    1.0,    0.0,     0.0);
-        lane.drive[2] = reconstruct(0.3125, 0.9375, -0.3125, 0.0625);
-        lane.drive[4] = reconstruct(1.0,    0.0,    0.0,     0.0);
-        if (lane.tableau == Tableau::Rk4Half)
-        {
-            lane.drive[1] = reconstruct(
-                0.1171875, 1.0546875, -0.2109375, 0.0390625);
-            lane.drive[3] = reconstruct(
-                0.6015625, 0.6015625, -0.2578125, 0.0546875);
-        }
-        cascade.prepareStageNoise(nodeMask);
-        std::array<double, 4> stageScale;
-        for (std::size_t stage = 0; stage < 4; ++stage)
-        {
-            stageScale[stage] = static_cast<double>(cascade.gScale[stage]);
-            for (std::size_t point = 0; point < 7; ++point)
-                if ((nodeMask >> point & 1u) != 0u)
-                    lane.stageOffset[point][stage] =
-                        static_cast<double>(cascade.offsetVoltage[stage])
-                        + cascade.stageNoiseAt[point][stage];
-        }
-        if (constantOmega)
-        {
-            std::array<double, 4> rates {};
-            for (std::size_t stage = 0; stage < 4; ++stage)
-                rates[stage] = uniformOmega * stageScale[stage];
-            lane.stageOmegaAt.fill(rates);
-        }
-        else
-        {
-            for (std::size_t point = 0; point < 7; ++point)
-            {
-                if ((nodeMask >> point & 1u) == 0u)
-                    continue;
-                for (std::size_t stage = 0; stage < 4; ++stage)
-                    lane.stageOmegaAt[point][stage] =
-                        lane.omegaAt[point] * stageScale[stage];
-            }
-        }
+        meta.constantControls = settledEndpointControls
+            || (meta.constantTrajectoryOmega
+                && meta.constantTrajectoryFeedback
+                && meta.constantTrajectoryHeadroom);
+        return true;
     };
-    buildLaneNodes(lanes[0]);
-    buildLaneNodes(lanes[1]);
+
+    LaneMeta meta0, meta1;
+    if (!checkLane(first, firstInput, firstOmegaStep, firstFeedback,
+                   firstHeadroom, firstTrajectory, meta0)
+        || !checkLane(second, secondInput, secondOmegaStep, secondFeedback,
+                      secondHeadroom, secondTrajectory, meta1))
+        return false;
+    if (meta0.tableau != meta1.tableau)
+        return false;
+
+    const Tableau sharedTableau = meta0.tableau;
+    const unsigned int nodeMask = tableauNodeMask(sharedTableau);
+    first.prepareStageNoise(nodeMask);
+    second.prepareStageNoise(nodeMask);
 
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
     using Pair = Double2;
@@ -4721,7 +4559,7 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
     _mm_add_pd((addend), _mm_mul_pd((value), _mm_set1_pd(scalar)))
 #endif
     using PairState = std::array<Pair, 4>;
-    const auto polyTanhPair = [&](Pair value) {
+    const auto polyTanhPair = [&](Pair value) noexcept {
         const Pair u = pairMultiply(value, value);
         if (pairLow(u) >= 1.0 || pairHigh(u) >= 1.0)
             return pack(polyZonedTanhImpl(pairLow(value)),
@@ -4741,7 +4579,7 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         const Pair factor = pairMultiplyAdd(low, upper, uSquared);
         return pairMultiply(value, factor);
     };
-    const auto cubicEarlyPair = [&](Pair value) {
+    const auto cubicEarlyPair = [&](Pair value) noexcept {
         if (inlineAbs(pairLow(value)) >= 1.5
             || inlineAbs(pairHigh(value)) >= 1.5)
             return pack(cubicEarlyTanh(pairLow(value)),
@@ -4752,113 +4590,10 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         return pairMultiply(value, factor);
     };
 
-    PairState state;
-    std::array<PairState, 7> stageOmega;
-    std::array<PairState, 7> stageOffset;
-    std::array<Pair, 7> inverseHeadroom;
-    std::array<Pair, 7> runningHeadroom;
-    std::array<Pair, 7> inverseLoopHeadroom;
-    for (std::size_t stage = 0; stage < state.size(); ++stage)
-        state[stage] = pack(first.state[stage], second.state[stage]);
-    for (std::size_t point = 0; point < 7; ++point)
-    {
-        if ((nodeMask >> point & 1u) == 0u)
-            continue;
-        inverseHeadroom[point] = pack(lanes[0].inverseHeadroomAt[point],
-                                      lanes[1].inverseHeadroomAt[point]);
-        runningHeadroom[point] = pack(lanes[0].headroomAt[point],
-                                      lanes[1].headroomAt[point]);
-        inverseLoopHeadroom[point] = pack(lanes[0].inverseLoopHeadroomAt[point],
-                                          lanes[1].inverseLoopHeadroomAt[point]);
-        for (std::size_t stage = 0; stage < state.size(); ++stage)
-        {
-            stageOmega[point][stage] = pack(lanes[0].stageOmegaAt[point][stage],
-                                            lanes[1].stageOmegaAt[point][stage]);
-            stageOffset[point][stage] = pack(lanes[0].stageOffset[point][stage],
-                                             lanes[1].stageOffset[point][stage]);
-        }
-    }
-
-    // Read per cascade rather than broadcast: the coefficient is uniform
-    // across voices in practice, but two plug-in instances can differ.
-    const Pair resonanceCompensation = pack(
-        static_cast<double>(first.inputCompensationCoefficient),
-        static_cast<double>(second.inputCompensationCoefficient));
-    const Pair resonanceOffset = pack(
-        static_cast<double>(first.resonanceOffsetVolts),
-        static_cast<double>(second.resonanceOffsetVolts));
-    const auto derivative = [&](const PairState& value, Pair drive, std::size_t point) {
-        // The scalar differential-input expression contracts its subtract
-        // and multiply on ARM. Match that single rounding here; separate
-        // SIMD operations diverge once compensation is nonzero. SSE2 keeps
-        // the scalar target's separate operations.
-        Pair loopReturn = drive;
-        if (lanes[0].feedbackAt[point] != 0.0 || lanes[1].feedbackAt[point] != 0.0)
-        {
-            const Pair feedbackArgument = pairMultiply(
-                pairAdd(pairMultiplySubtract(value[3], resonanceCompensation, drive),
-                        resonanceOffset),
-                inverseLoopHeadroom[point]);
-            const Pair feedbackTanh = polyTanhPair(feedbackArgument);
-            const double firstLoopReturn = lanes[0].feedbackAt[point] == 0.0
-                ? pairLow(drive)
-                : pairLow(drive)
-                    - lanes[0].feedbackAt[point] * lanes[0].loopHeadroomAt[point]
-                        * pairLow(feedbackTanh);
-            const double secondLoopReturn = lanes[1].feedbackAt[point] == 0.0
-                ? pairHigh(drive)
-                : pairHigh(drive)
-                    - lanes[1].feedbackAt[point] * lanes[1].loopHeadroomAt[point]
-                        * pairHigh(feedbackTanh);
-            loopReturn = pack(firstLoopReturn, secondLoopReturn);
-        }
-
-        const Pair invHeadroom = inverseHeadroom[point];
-        const Pair runHeadroom = runningHeadroom[point];
-        PairState stageArgument {
-            pairMultiply(pairAdd(pairSubtract(loopReturn, value[0]),
-                                 stageOffset[point][0]), invHeadroom),
-            pairMultiply(pairAdd(pairSubtract(value[0], value[1]),
-                                 stageOffset[point][1]), invHeadroom),
-            pairMultiply(pairAdd(pairSubtract(value[1], value[2]),
-                                 stageOffset[point][2]), invHeadroom),
-            pairMultiply(pairAdd(pairSubtract(value[2], value[3]),
-                                 stageOffset[point][3]), invHeadroom)
-        };
-        PairState stageTanh;
-        for (std::size_t stage = 0; stage < stageTanh.size(); ++stage)
-            stageTanh[stage] = polyTanhPair(stageArgument[stage]);
-
-        PairState early;
-        if (!applyEarlyEffect)
-        {
-            for (auto& valueAtStage : early)
-                valueAtStage = pairSplat(1.0);
-        }
-        else
-        {
-            for (std::size_t stage = 0; stage < early.size(); ++stage)
-            {
-                const Pair earlyTanh = cubicEarlyPair(
-                    pairMultiply(value[stage], invHeadroom));
-                early[stage] = pairMultiplyAddScalar(
-                    pairSplat(1.0), earlyTanh, earlyAmount);
-            }
-        }
-
-        PairState result;
-        for (std::size_t stage = 0; stage < result.size(); ++stage)
-        {
-            result[stage] = pairMultiply(stageOmega[point][stage], early[stage]);
-            result[stage] = pairMultiply(result[stage], runHeadroom);
-            result[stage] = pairMultiply(result[stage], stageTanh[stage]);
-        }
-        return result;
-    };
     const auto advanceOne = [](const PairState& origin,
-                               const PairState& slope, double distance) {
+                               const PairState& slope, double distance) noexcept {
         PairState result;
-        for (std::size_t stage = 0; stage < result.size(); ++stage)
+        for (std::size_t stage = 0; stage < 4; ++stage)
             result[stage] = pairMultiplyAddScalar(
                 origin[stage], slope[stage], distance);
         return result;
@@ -4867,9 +4602,9 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
                               const PairState& k1,
                               const PairState& k2,
                               const PairState& k3,
-                              const PairState& k4, double stepSize) {
+                              const PairState& k4, double stepSize) noexcept {
         PairState result;
-        for (std::size_t stage = 0; stage < result.size(); ++stage)
+        for (std::size_t stage = 0; stage < 4; ++stage)
         {
             Pair weighted = pairMultiplyScalar(k2[stage], 1.0 / 3.0);
             weighted = pairMultiplyAddScalar(
@@ -4884,31 +4619,285 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         return result;
     };
 
-    const auto advanceRk4 = [&](std::size_t start, std::size_t middle,
-                                std::size_t end, double stepSize) {
-        const PairState origin = state;
-        const Pair k1Drive = pack(lanes[0].drive[start],
-                                  lanes[1].drive[start]);
-        const Pair middleDrive = pack(lanes[0].drive[middle],
-                                      lanes[1].drive[middle]);
-        const Pair endDrive = pack(lanes[0].drive[end],
-                                   lanes[1].drive[end]);
-        static constexpr std::array<std::size_t, 5> node { 0, 2, 3, 5, 6 };
-        const PairState k1 = derivative(origin, k1Drive, node[start]);
-        const PairState k2 = derivative(
-            advanceOne(origin, k1, 0.5 * stepSize), middleDrive, node[middle]);
-        const PairState k3 = derivative(
-            advanceOne(origin, k2, 0.5 * stepSize), middleDrive, node[middle]);
-        const PairState k4 = derivative(
-            advanceOne(origin, k3, stepSize), endDrive, node[end]);
-        state = finishRk4(origin, k1, k2, k3, k4, stepSize);
+    PairState state {
+        pack(first.state[0], second.state[0]),
+        pack(first.state[1], second.state[1]),
+        pack(first.state[2], second.state[2]),
+        pack(first.state[3], second.state[3])
     };
-    if (lanes[0].tableau == Tableau::Rk4Full)
-        advanceRk4(0u, 2u, 4u, 1.0);
+    const Pair resonanceCompensation = pack(
+        static_cast<double>(first.inputCompensationCoefficient),
+        static_cast<double>(second.inputCompensationCoefficient));
+    const Pair resonanceOffset = pack(
+        static_cast<double>(first.resonanceOffsetVolts),
+        static_cast<double>(second.resonanceOffsetVolts));
+    const PairState baseOffset {
+        pack(static_cast<double>(first.offsetVoltage[0]),
+             static_cast<double>(second.offsetVoltage[0])),
+        pack(static_cast<double>(first.offsetVoltage[1]),
+             static_cast<double>(second.offsetVoltage[1])),
+        pack(static_cast<double>(first.offsetVoltage[2]),
+             static_cast<double>(second.offsetVoltage[2])),
+        pack(static_cast<double>(first.offsetVoltage[3]),
+             static_cast<double>(second.offsetVoltage[3]))
+    };
+    const PairState stageScale {
+        pack(static_cast<double>(first.gScale[0]),
+             static_cast<double>(second.gScale[0])),
+        pack(static_cast<double>(first.gScale[1]),
+             static_cast<double>(second.gScale[1])),
+        pack(static_cast<double>(first.gScale[2]),
+             static_cast<double>(second.gScale[2])),
+        pack(static_cast<double>(first.gScale[3]),
+             static_cast<double>(second.gScale[3]))
+    };
+    const auto reconstructDrive = [&](double currentWeight,
+                                      double firstWeight,
+                                      double secondWeight,
+                                      double thirdWeight) noexcept {
+        return pack(
+            currentWeight * meta0.input
+                + firstWeight * first.inputHistory[0]
+                + secondWeight * first.inputHistory[1]
+                + thirdWeight * first.inputHistory[2],
+            currentWeight * meta1.input
+                + firstWeight * second.inputHistory[0]
+                + secondWeight * second.inputHistory[1]
+                + thirdWeight * second.inputHistory[2]);
+    };
+    const Pair h0Pair = pack(first.inputHistory[0], second.inputHistory[0]);
+    const Pair inPair = pack(meta0.input, meta1.input);
+    const Pair midDrive = reconstructDrive(0.3125, 0.9375, -0.3125, 0.0625);
+
+    const auto evalDerivative = [&](
+        const PairState& value, Pair drive,
+        double fb0, double fb1,
+        double loopH0, double loopH1,
+        Pair invLoopH, Pair invH, Pair runH,
+        const PairState& stageOm, const PairState& stageOff) noexcept {
+        Pair loopReturn = drive;
+        if (fb0 != 0.0 || fb1 != 0.0)
+        {
+            const Pair feedbackArgument = pairMultiply(
+                pairAdd(pairMultiplySubtract(value[3], resonanceCompensation, drive),
+                        resonanceOffset),
+                invLoopH);
+            const Pair feedbackTanh = polyTanhPair(feedbackArgument);
+            const double firstLoopReturn = fb0 == 0.0
+                ? pairLow(drive)
+                : pairLow(drive) - fb0 * loopH0 * pairLow(feedbackTanh);
+            const double secondLoopReturn = fb1 == 0.0
+                ? pairHigh(drive)
+                : pairHigh(drive) - fb1 * loopH1 * pairHigh(feedbackTanh);
+            loopReturn = pack(firstLoopReturn, secondLoopReturn);
+        }
+
+        const PairState stageArgument {
+            pairMultiply(pairAdd(pairSubtract(loopReturn, value[0]),
+                                 stageOff[0]), invH),
+            pairMultiply(pairAdd(pairSubtract(value[0], value[1]),
+                                 stageOff[1]), invH),
+            pairMultiply(pairAdd(pairSubtract(value[1], value[2]),
+                                 stageOff[2]), invH),
+            pairMultiply(pairAdd(pairSubtract(value[2], value[3]),
+                                 stageOff[3]), invH)
+        };
+        PairState stageTanh;
+        for (std::size_t stage = 0; stage < 4; ++stage)
+            stageTanh[stage] = polyTanhPair(stageArgument[stage]);
+
+        PairState result;
+        if (applyEarlyEffect)
+        {
+            for (std::size_t stage = 0; stage < 4; ++stage)
+            {
+                const Pair earlyTanh = cubicEarlyPair(
+                    pairMultiply(value[stage], invH));
+                const Pair early = pairMultiplyAddScalar(
+                    pairSplat(1.0), earlyTanh, earlyAmount);
+                result[stage] = pairMultiply(
+                    pairMultiply(pairMultiply(stageOm[stage], early), runH),
+                    stageTanh[stage]);
+            }
+        }
+        else
+        {
+            for (std::size_t stage = 0; stage < 4; ++stage)
+            {
+                result[stage] = pairMultiply(
+                    pairMultiply(stageOm[stage], runH),
+                    stageTanh[stage]);
+            }
+        }
+        return result;
+    };
+
+    const auto offsetAtNode = [&](std::size_t nodePoint) noexcept {
+        PairState out;
+        for (std::size_t stage = 0; stage < 4; ++stage)
+            out[stage] = pairAdd(baseOffset[stage],
+                pack(first.stageNoiseAt[nodePoint][stage],
+                     second.stageNoiseAt[nodePoint][stage]));
+        return out;
+    };
+
+    const auto resolveControlAtNode = [&](
+        const OtaCascade& cascade, const LaneMeta& meta,
+        const ControlTrajectory* trajectory, std::size_t point,
+        double& outOmega, double& outFeedback,
+        double& outHeadroom, double& outLoopHeadroom) noexcept {
+        if (trajectory != nullptr)
+        {
+            outOmega = meta.constantTrajectoryOmega
+                ? clampOmegaStep(trajectory->omegaStep[0])
+                : clampOmegaStep(trajectory->omegaStep[point]);
+            outFeedback = meta.constantTrajectoryFeedback
+                ? std::clamp(finiteValue(trajectory->feedback[0]) ? trajectory->feedback[0] : 0.0, 0.0, 8.0)
+                : std::clamp(finiteValue(trajectory->feedback[point]) ? trajectory->feedback[point] : 0.0, 0.0, 8.0);
+            outHeadroom = meta.constantTrajectoryHeadroom
+                ? std::max(finiteValue(trajectory->headroom[0]) ? trajectory->headroom[0] : 0.0, 1.0e-5)
+                : std::max(finiteValue(trajectory->headroom[point]) ? trajectory->headroom[point] : 0.0, 1.0e-5);
+        }
+        else if (meta.constantControls)
+        {
+            outOmega = meta.omega;
+            outFeedback = meta.feedback;
+            outHeadroom = meta.headroom;
+        }
+        else
+        {
+            const double position = controlNodePositions[point];
+            outOmega = cascade.previousOmegaStep + position * (meta.omega - cascade.previousOmegaStep);
+            outFeedback = cascade.previousFeedback + position * (meta.feedback - cascade.previousFeedback);
+            outHeadroom = std::max(
+                cascade.previousHeadroom + position * (meta.headroom - cascade.previousHeadroom),
+                1.0e-5);
+        }
+        outLoopHeadroom = cascade.resonanceHeadroomFollowsStage
+            ? resonanceHeadroomFor(outHeadroom)
+            : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
+    };
+
+    if (sharedTableau == Tableau::Rk4Full)
+    {
+        if (meta0.constantControls && meta1.constantControls)
+        {
+            double om0 {}, fb0 {}, h0 {}, lh0 {};
+            double om1 {}, fb1 {}, h1 {}, lh1 {};
+            resolveControlAtNode(first, meta0, firstTrajectory, 0u, om0, fb0, h0, lh0);
+            resolveControlAtNode(second, meta1, secondTrajectory, 0u, om1, fb1, h1, lh1);
+            const Pair runH = pack(h0, h1);
+            const Pair invH = pack(1.0 / h0, 1.0 / h1);
+            const Pair invLoopH = pack(1.0 / lh0, 1.0 / lh1);
+            const Pair omPair = pack(om0, om1);
+            const PairState stageOm {
+                pairMultiply(omPair, stageScale[0]),
+                pairMultiply(omPair, stageScale[1]),
+                pairMultiply(omPair, stageScale[2]),
+                pairMultiply(omPair, stageScale[3])
+            };
+            const PairState origin = state;
+            const PairState k1 = evalDerivative(
+                origin, h0Pair, fb0, fb1, lh0, lh1, invLoopH, invH, runH,
+                stageOm, offsetAtNode(0u));
+            const PairState midOff = offsetAtNode(3u);
+            const PairState k2 = evalDerivative(
+                advanceOne(origin, k1, 0.5), midDrive, fb0, fb1, lh0, lh1,
+                invLoopH, invH, runH, stageOm, midOff);
+            const PairState k3 = evalDerivative(
+                advanceOne(origin, k2, 0.5), midDrive, fb0, fb1, lh0, lh1,
+                invLoopH, invH, runH, stageOm, midOff);
+            const PairState k4 = evalDerivative(
+                advanceOne(origin, k3, 1.0), inPair, fb0, fb1, lh0, lh1,
+                invLoopH, invH, runH, stageOm, offsetAtNode(6u));
+            state = finishRk4(origin, k1, k2, k3, k4, 1.0);
+        }
+        else
+        {
+            static constexpr std::array<std::size_t, 3> fullNodes { 0u, 3u, 6u };
+            std::array<double, 3> fb0 {}, fb1 {}, lh0 {}, lh1 {};
+            std::array<Pair, 3> invLoopH {}, invH {}, runH {};
+            std::array<PairState, 3> stageOm {};
+            for (std::size_t slot = 0; slot < 3; ++slot)
+            {
+                const std::size_t pt = fullNodes[slot];
+                double om0 {}, h0 {}, om1 {}, h1 {};
+                resolveControlAtNode(first, meta0, firstTrajectory, pt, om0, fb0[slot], h0, lh0[slot]);
+                resolveControlAtNode(second, meta1, secondTrajectory, pt, om1, fb1[slot], h1, lh1[slot]);
+                runH[slot] = pack(h0, h1);
+                invH[slot] = pack(1.0 / h0, 1.0 / h1);
+                invLoopH[slot] = pack(1.0 / lh0[slot], 1.0 / lh1[slot]);
+                const Pair omPair = pack(om0, om1);
+                for (std::size_t s = 0; s < 4; ++s)
+                    stageOm[slot][s] = pairMultiply(omPair, stageScale[s]);
+            }
+            const PairState origin = state;
+            const PairState k1 = evalDerivative(
+                origin, h0Pair, fb0[0], fb1[0], lh0[0], lh1[0],
+                invLoopH[0], invH[0], runH[0], stageOm[0], offsetAtNode(0u));
+            const PairState midOff = offsetAtNode(3u);
+            const PairState k2 = evalDerivative(
+                advanceOne(origin, k1, 0.5), midDrive, fb0[1], fb1[1], lh0[1], lh1[1],
+                invLoopH[1], invH[1], runH[1], stageOm[1], midOff);
+            const PairState k3 = evalDerivative(
+                advanceOne(origin, k2, 0.5), midDrive, fb0[1], fb1[1], lh0[1], lh1[1],
+                invLoopH[1], invH[1], runH[1], stageOm[1], midOff);
+            const PairState k4 = evalDerivative(
+                advanceOne(origin, k3, 1.0), inPair, fb0[2], fb1[2], lh0[2], lh1[2],
+                invLoopH[2], invH[2], runH[2], stageOm[2], offsetAtNode(6u));
+            state = finishRk4(origin, k1, k2, k3, k4, 1.0);
+        }
+    }
     else
     {
-        advanceRk4(0u, 1u, 2u, 0.5);
-        advanceRk4(2u, 3u, 4u, 0.5);
+        static constexpr std::array<std::size_t, 5> halfNodes { 0u, 2u, 3u, 5u, 6u };
+        const std::array<Pair, 5> drives {
+            h0Pair,
+            reconstructDrive(0.1171875, 1.0546875, -0.2109375, 0.0390625),
+            midDrive,
+            reconstructDrive(0.6015625, 0.6015625, -0.2578125, 0.0546875),
+            inPair
+        };
+        std::array<double, 5> fb0 {}, fb1 {}, lh0 {}, lh1 {};
+        std::array<Pair, 5> invLoopH {}, invH {}, runH {};
+        std::array<PairState, 5> stageOm {};
+        for (std::size_t slot = 0; slot < 5; ++slot)
+        {
+            const std::size_t pt = halfNodes[slot];
+            double om0 {}, h0 {}, om1 {}, h1 {};
+            resolveControlAtNode(first, meta0, firstTrajectory, pt, om0, fb0[slot], h0, lh0[slot]);
+            resolveControlAtNode(second, meta1, secondTrajectory, pt, om1, fb1[slot], h1, lh1[slot]);
+            runH[slot] = pack(h0, h1);
+            invH[slot] = pack(1.0 / h0, 1.0 / h1);
+            invLoopH[slot] = pack(1.0 / lh0[slot], 1.0 / lh1[slot]);
+            const Pair omPair = pack(om0, om1);
+            for (std::size_t s = 0; s < 4; ++s)
+                stageOm[slot][s] = pairMultiply(omPair, stageScale[s]);
+        }
+        const auto advanceHalf = [&](std::size_t start, std::size_t middle,
+                                     std::size_t end) noexcept {
+            const PairState origin = state;
+            const PairState k1 = evalDerivative(
+                origin, drives[start], fb0[start], fb1[start], lh0[start], lh1[start],
+                invLoopH[start], invH[start], runH[start], stageOm[start],
+                offsetAtNode(halfNodes[start]));
+            const PairState midOff = offsetAtNode(halfNodes[middle]);
+            const PairState k2 = evalDerivative(
+                advanceOne(origin, k1, 0.25), drives[middle], fb0[middle], fb1[middle],
+                lh0[middle], lh1[middle], invLoopH[middle], invH[middle], runH[middle],
+                stageOm[middle], midOff);
+            const PairState k3 = evalDerivative(
+                advanceOne(origin, k2, 0.25), drives[middle], fb0[middle], fb1[middle],
+                lh0[middle], lh1[middle], invLoopH[middle], invH[middle], runH[middle],
+                stageOm[middle], midOff);
+            const PairState k4 = evalDerivative(
+                advanceOne(origin, k3, 0.5), drives[end], fb0[end], fb1[end],
+                lh0[end], lh1[end], invLoopH[end], invH[end], runH[end],
+                stageOm[end], offsetAtNode(halfNodes[end]));
+            state = finishRk4(origin, k1, k2, k3, k4, 0.5);
+        };
+        advanceHalf(0u, 1u, 2u);
+        advanceHalf(2u, 3u, 4u);
     }
 
     for (std::size_t stage = 0; stage < state.size(); ++stage)
@@ -4928,16 +4917,15 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
 #undef pairMultiplySubtract
 #undef pairMultiplyAddScalar
 
-    const auto finishLane = [](Lane& lane, float& output) {
-        auto& cascade = *lane.cascade;
+    const auto finishLane = [](OtaCascade& cascade, const LaneMeta& meta, float& output) noexcept {
         for (std::size_t point = cascade.inputHistory.size() - 1u;
              point > 0u; --point)
             cascade.inputHistory[point] = cascade.inputHistory[point - 1u];
-        cascade.inputHistory[0] = lane.input;
+        cascade.inputHistory[0] = meta.input;
         cascade.inputHistoryCount = std::min(cascade.inputHistoryCount + 1, 2);
-        cascade.previousOmegaStep = lane.omega;
-        cascade.previousFeedback = lane.feedback;
-        cascade.previousHeadroom = lane.headroom;
+        cascade.previousOmegaStep = meta.omega;
+        cascade.previousFeedback = meta.feedback;
+        cascade.previousHeadroom = meta.headroom;
 
         const bool valid = std::all_of(
             cascade.state.begin(), cascade.state.end(), [](double value) {
@@ -4946,15 +4934,15 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         if (!valid)
         {
             cascade.state.fill(0.0);
-            cascade.inputHistory.fill(lane.input);
+            cascade.inputHistory.fill(meta.input);
             cascade.inputHistoryCount = 2;
             output = 0.0f;
             return;
         }
         output = static_cast<float>(cascade.state[3]);
     };
-    finishLane(lanes[0], firstOutput);
-    finishLane(lanes[1], secondOutput);
+    finishLane(first, meta0, firstOutput);
+    finishLane(second, meta1, secondOutput);
     return true;
 }
 
@@ -8566,6 +8554,7 @@ void YouKnowEngine::initialiseVoice(Voice& voice, int slot, int midiNote,
     voice.velocity = velocity;
     voice.generation = ++generation_;
     voice.energy = 0.0f;
+    voice.islandSilentFrames = 0;
 
     const float target = static_cast<float>(voiceMidi);
     voice.targetMidi = target;
@@ -12493,18 +12482,23 @@ float YouKnowEngine::applyVoiceFilterShotNoise(
         return local ? context->has(f) : original;
     };
     if (!has(VoiceFilterIslandContext::Shot, activeParameters_.enableOtaShotNoise)) return filtered;
+    const double character=local ? context->character : activeParameters_.calibration;
+    if(character==0)
+    {
+        voice.filterShotRandom.skip(4);
+        return filtered;
+    }
+    const double h = frame.shotNoiseHeadroom;
+    if (!(h>0 && frame.shotNoiseOmega>0))
+    {
+        voice.filterShotRandom.skip(4);
+        return filtered;
+    }
     const double rate = local ? oversampledRate_ * voiceVcaAntialiasKernel_.factor : oversampledRate_;
     const double inverseRate = local ? 1.0 / rate : inverseOversampledRate_;
     const bool cubicEarly = local ? context->has(VoiceFilterIslandContext::CubicEarly) : useCubicEarly_;
     OtaShotNoise::Vector normal {};
     for (double& value : normal) value = voice.filterShotRandom.next();
-    // Unit Character is the established floor-amplitude policy: zero is
-    // the deterministic calibrated reference; one is the physical density.
-    // Apply its square to PSD, retaining independent chronology at zero.
-    const double character=local ? context->character : activeParameters_.calibration;
-    if(character==0) return filtered;
-    const double h = frame.shotNoiseHeadroom;
-    if (!(h>0 && frame.shotNoiseOmega>0)) return filtered;
     auto& filter=voice.filter;
     // A later local interval of the same island frame reuses the factor its
     // first interval established; the innovation above is still fresh.
@@ -12755,6 +12749,48 @@ void YouKnowEngine::resetVoiceFilterIsland(Voice& voice, bool warm) noexcept
     voice.islandCouplingBase = -1.0f;
     voice.filterShotFactorFrame = -1;
     voice.cutoffChainCounts = -1.0e30f;
+    voice.islandSilentFrames = warm
+        ? 0
+        : static_cast<std::uint16_t>(voiceIslandClosedRingThreshold());
+}
+
+int YouKnowEngine::voiceIslandClosedRingThreshold() const noexcept
+{
+    const int factor = std::max(1, voiceVcaAntialiasKernel_.factor);
+    return VoiceVcaAntialias::delaySamples / 2 + 2
+         + VoiceVcaAntialias::outputRingSize / factor;
+}
+
+bool YouKnowEngine::isVoiceFilterQuiescent(
+    const Voice& voice, const VoiceFilterFrame& frame) const noexcept
+{
+    if (voice.active || voice.vca != 0.0f || voice.vcaGain != 0.0f
+        || voice.vcaControl != 0.0 || voice.energy != 0.0f)
+        return false;
+    if (static_cast<int>(voice.islandSilentFrames) < voiceIslandClosedRingThreshold()
+        || voice.vcaAntialias.zeroLocalOutputs < VoiceVcaAntialias::outputRingSize)
+        return false;
+    // Card noise would immediately break numerical quiescence on the very first
+    // resting frame unless card Johnson floor is active with zero scale.
+    const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
+    if (!activeParameters_.enableCardJohnsonFloor || card.johnsonTemperatureScale != 0.0f)
+        return false;
+    constexpr double quietThreshold = 1.0e-12;
+    if (inlineAbs(frame.input) > 1.0e-12f
+        || inlineAbs(voice.islandLastInput) > 1.0e-12f
+        || inlineAbs(voice.vcaInputCoupling.state) > quietThreshold)
+        return false;
+    for (double s : voice.filter.state)
+        if (inlineAbs(s) > quietThreshold)
+            return false;
+    for (double h : voice.filter.inputHistory)
+        if (inlineAbs(h) > quietThreshold)
+            return false;
+    for (const auto& nh : voice.filter.stageNoiseHistory)
+        for (double n : nh)
+            if (inlineAbs(n) > quietThreshold)
+                return false;
+    return true;
 }
 
 void YouKnowEngine::restVoiceFilterIsland(Voice& voice,
@@ -12797,23 +12833,27 @@ void YouKnowEngine::restVoiceFilterIsland(Voice& voice,
     const bool johnson = parameters.enableCardJohnsonFloor;
     std::array<double, 4> stageNoise {};
     float input = frame.input;
-    for (int phase = 0; phase < factor; ++phase)
+    const std::size_t draws = johnson ? 4u : 1u;
+    for (std::size_t stage = 0; stage < draws; ++stage)
     {
-        for (std::size_t stage = 0; stage < (johnson ? 4u : 1u); ++stage)
+        const double white = voice.noiseRandom.Bipolar() * noiseRateScale_;
+        if (johnson) stageNoise[stage] = white * filterNoiseVoltsDerived * card.johnsonTemperatureScale;
+        else input += static_cast<float>(white * filterNoiseVoltsVoiced);
+    }
+    if (factor > 1)
+        voice.noiseRandom.Skip(static_cast<std::uint64_t>(factor - 1) * draws);
+    if (parameters.enableOtaShotNoise)
+    {
+        voice.filterShotRandom.skip(static_cast<std::uint64_t>(4 * factor));
+        voice.vcaShotRandom.skip(static_cast<std::uint64_t>(factor));
+    }
+    if (voice.energy != 0.0f)
+    {
+        for (int phase = 0; phase < factor; ++phase)
         {
-            const double draw = voice.noiseRandom.Bipolar();
-            if (phase != 0) continue;
-            const double white = draw * noiseRateScale_;
-            if (johnson) stageNoise[stage] = white * filterNoiseVoltsDerived * card.johnsonTemperatureScale;
-            else input += static_cast<float>(white * filterNoiseVoltsVoiced);
+            voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
+            voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
         }
-        if (parameters.enableOtaShotNoise)
-        {
-            for (int i = 0; i < 4; ++i) (void) voice.filterShotRandom.next();
-            (void) voice.vcaShotRandom.next();
-        }
-        voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
-        voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
     }
     // The card's filter and C59 keep running behind the shut amplifier, one
     // internal-grid step per frame, as the direct (non-island) path does.
@@ -12961,6 +13001,17 @@ YouKnowEngine::prepareVoiceFilterIslandContext(
     voice.islandControlPrimed = true;
     voice.islandLastInput = frame.input;
     voice.islandBaseRate = oversampledRate_;
+    if (!voice.active && voice.vca == 0.0f && voice.vcaGain == 0.0f
+        && voice.vcaControl == 0.0)
+    {
+        const int cap = voiceIslandClosedRingThreshold();
+        if (static_cast<int>(voice.islandSilentFrames) < cap)
+            ++voice.islandSilentFrames;
+    }
+    else
+    {
+        voice.islandSilentFrames = 0;
+    }
     return context;
 }
 
@@ -12992,18 +13043,42 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
         filter.resonanceHeadroomFollowsStage = c.has(Context::FollowHeadroom);
         const auto& nodes = voiceIslandNodes_[static_cast<std::size_t>(interval.phase)];
         local.input = input;
-        for (std::size_t point = 0; point < 7; ++point)
+        const auto allSameFloatBits = [](const std::array<float, 7>& values) noexcept {
+            const auto firstBits = bitCast<std::uint32_t>(values[0]);
+            for (std::size_t p = 1; p < 7; ++p)
+                if (bitCast<std::uint32_t>(values[p]) != firstBits)
+                    return false;
+            return true;
+        };
+        const bool sameOmega = allSameFloatBits(c.omega);
+        const bool sameFeedback = allSameFloatBits(c.feedback);
+        const bool sameHeadroom = bitCast<std::uint32_t>(interval.previous.headroom)
+            == bitCast<std::uint32_t>(c.headroom);
+        if (sameOmega && sameFeedback && sameHeadroom)
         {
-            const auto& node = nodes[point];
-            const auto sample = [&node](const std::array<float, 7>& values) noexcept {
-                return values[node.right - 1]
-                    + node.fraction * (values[node.right] - values[node.right - 1]);
-            };
-            // The factor is 2 or 4 here: its reciprocal scales exactly.
-            local.trajectory.omegaStep[point] = sample(c.omega) * inverseFactor;
-            local.trajectory.feedback[point] = sample(c.feedback);
-            local.trajectory.headroom[point] = interval.previous.headroom
-                + node.position * (c.headroom - interval.previous.headroom);
+            local.trajectory.omegaStep.fill(c.omega[0] * inverseFactor);
+            local.trajectory.feedback.fill(c.feedback[0]);
+            local.trajectory.headroom.fill(c.headroom);
+        }
+        else
+        {
+            for (std::size_t point = 0; point < 7; ++point)
+            {
+                const auto& node = nodes[point];
+                const auto sample = [&node](const std::array<float, 7>& values) noexcept {
+                    return values[node.right - 1]
+                        + node.fraction * (values[node.right] - values[node.right - 1]);
+                };
+                // The factor is 2 or 4 here: its reciprocal scales exactly.
+                local.trajectory.omegaStep[point] = sameOmega
+                    ? c.omega[0] * inverseFactor : sample(c.omega) * inverseFactor;
+                local.trajectory.feedback[point] = sameFeedback
+                    ? c.feedback[0] : sample(c.feedback);
+                local.trajectory.headroom[point] = sameHeadroom
+                    ? c.headroom
+                    : interval.previous.headroom
+                        + node.position * (c.headroom - interval.previous.headroom);
+            }
         }
         local.omegaStep = static_cast<float>(local.trajectory.omegaStep.back());
         local.headroom = static_cast<float>(local.trajectory.headroom.back());
@@ -13028,11 +13103,18 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
             }
         }
         std::array<double, 4> stageNoise {};
-        for (std::size_t stage = 0; stage < (c.has(Context::Johnson) ? 4u : 1u); ++stage)
+        if (c.has(Context::Johnson) && c.johnsonScale == 0.0f)
         {
-            const double white = voice.noiseRandom.Bipolar() * voiceIslandNoiseRateScale_;
-            if (c.has(Context::Johnson)) stageNoise[stage] = white * filterNoiseVoltsDerived * c.johnsonScale;
-            else input += static_cast<float>(white * filterNoiseVoltsVoiced);
+            voice.noiseRandom.Skip(4);
+        }
+        else
+        {
+            for (std::size_t stage = 0; stage < (c.has(Context::Johnson) ? 4u : 1u); ++stage)
+            {
+                const double white = voice.noiseRandom.Bipolar() * voiceIslandNoiseRateScale_;
+                if (c.has(Context::Johnson)) stageNoise[stage] = white * filterNoiseVoltsDerived * c.johnsonScale;
+                else input += static_cast<float>(white * filterNoiseVoltsVoiced);
+            }
         }
         filter.setStageNoise(stageNoise);
         const float feedback = static_cast<float>(local.trajectory.feedback.back());
@@ -13044,15 +13126,30 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
         const float noisy = applyVoiceFilterShotNoise(voice, local, filtered, &c);
         const float vcaInput = voice.vcaInputCoupling.process(noisy, c.couplingG, 0.0f, 1.0f);
         voice.vcaInputVolts = vcaInput;
+        if (c.gain == 0.0f && interval.previous.gain == 0.0f && !c.vcaControl.valid())
+        {
+            if (c.has(Context::Shot))
+                voice.vcaShotRandom.skip(1);
+            if (voice.energy != 0.0f)
+            {
+                voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
+                voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
+            }
+            return 0.0f;
+        }
         const float drive = vcaInput * c.inputScale;
         float shaped = drive;
+        bool hasNormalizedPair = false;
+        double normalizedPair = 0.0;
         if (c.has(Context::Saturate))
         {
             if (!c.has(Context::EvidenceVca)) shaped = VoiceVcaSignalLaw::shape(drive);
             else
             {
                 const double normalized = drive / static_cast<double>(c.vcaHeadroom);
-                shaped = static_cast<float>(c.vcaHeadroom * protocodus::dsp::math::TanhFast(normalized));
+                normalizedPair = protocodus::dsp::math::TanhFast(normalized);
+                hasNormalizedPair = true;
+                shaped = static_cast<float>(c.vcaHeadroom * normalizedPair);
             }
         }
         const double gain = c.vcaControl.valid()
@@ -13066,7 +13163,9 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
             if (c.character != 0 && gain > 0)
             {
                 const double tail = c.peakTailAmps * gain;
-                const double pair = protocodus::dsp::math::TanhFast(drive / static_cast<double>(c.vcaHeadroom));
+                const double pair = hasNormalizedPair
+                    ? normalizedPair
+                    : protocodus::dsp::math::TanhFast(drive / static_cast<double>(c.vcaHeadroom));
                 const double psd = OtaShotNoise::currentPsd(tail, pair)
                     + (c.has(Context::Mirror) ? Ba662Noise::outputMirrorCurrentPsd(tail, pair) : 0.0)
                     + (c.has(Context::TailMirror) ? Ba662Noise::tailMirrorCurrentPsd(tail, pair, c.kelvin) : 0.0);
@@ -13123,23 +13222,27 @@ void YouKnowEngine::restVoiceFilterIslandPair(
         }
         std::array<double, 4> stageNoise {};
         float input = frame.input;
-        for (int phase = 0; phase < factor; ++phase)
+        const std::size_t draws = johnson ? 4u : 1u;
+        for (std::size_t stage = 0; stage < draws; ++stage)
         {
-            for (std::size_t stage = 0; stage < (johnson ? 4u : 1u); ++stage)
+            const double white = voice.noiseRandom.Bipolar() * noiseRateScale_;
+            if (johnson) stageNoise[stage] = white * filterNoiseVoltsDerived * card.johnsonTemperatureScale;
+            else input += static_cast<float>(white * filterNoiseVoltsVoiced);
+        }
+        if (factor > 1)
+            voice.noiseRandom.Skip(static_cast<std::uint64_t>(factor - 1) * draws);
+        if (parameters.enableOtaShotNoise)
+        {
+            voice.filterShotRandom.skip(static_cast<std::uint64_t>(4 * factor));
+            voice.vcaShotRandom.skip(static_cast<std::uint64_t>(factor));
+        }
+        if (voice.energy != 0.0f)
+        {
+            for (int phase = 0; phase < factor; ++phase)
             {
-                const double draw = voice.noiseRandom.Bipolar();
-                if (phase != 0) continue;
-                const double white = draw * noiseRateScale_;
-                if (johnson) stageNoise[stage] = white * filterNoiseVoltsDerived * card.johnsonTemperatureScale;
-                else input += static_cast<float>(white * filterNoiseVoltsVoiced);
+                voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
+                voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
             }
-            if (parameters.enableOtaShotNoise)
-            {
-                for (int i = 0; i < 4; ++i) (void) voice.filterShotRandom.next();
-                (void) voice.vcaShotRandom.next();
-            }
-            voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
-            voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
         }
         voice.filter.setStageNoise(stageNoise);
         return input;
@@ -13320,17 +13423,41 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
         filter.resonanceHeadroomFollowsStage = c.has(Context::FollowHeadroom);
         const auto& nodes = voiceIslandNodes_[static_cast<std::size_t>(interval.phase)];
         local.input = input;
-        for (std::size_t point = 0; point < 7; ++point)
+        const auto allSameFloatBits = [](const std::array<float, 7>& values) noexcept {
+            const auto firstBits = bitCast<std::uint32_t>(values[0]);
+            for (std::size_t p = 1; p < 7; ++p)
+                if (bitCast<std::uint32_t>(values[p]) != firstBits)
+                    return false;
+            return true;
+        };
+        const bool sameOmega = allSameFloatBits(c.omega);
+        const bool sameFeedback = allSameFloatBits(c.feedback);
+        const bool sameHeadroom = bitCast<std::uint32_t>(interval.previous.headroom)
+            == bitCast<std::uint32_t>(c.headroom);
+        if (sameOmega && sameFeedback && sameHeadroom)
         {
-            const auto& node = nodes[point];
-            const auto sample = [&node](const std::array<float, 7>& values) noexcept {
-                return values[node.right - 1]
-                    + node.fraction * (values[node.right] - values[node.right - 1]);
-            };
-            local.trajectory.omegaStep[point] = sample(c.omega) * inverseFactor;
-            local.trajectory.feedback[point] = sample(c.feedback);
-            local.trajectory.headroom[point] = interval.previous.headroom
-                + node.position * (c.headroom - interval.previous.headroom);
+            local.trajectory.omegaStep.fill(c.omega[0] * inverseFactor);
+            local.trajectory.feedback.fill(c.feedback[0]);
+            local.trajectory.headroom.fill(c.headroom);
+        }
+        else
+        {
+            for (std::size_t point = 0; point < 7; ++point)
+            {
+                const auto& node = nodes[point];
+                const auto sample = [&node](const std::array<float, 7>& values) noexcept {
+                    return values[node.right - 1]
+                        + node.fraction * (values[node.right] - values[node.right - 1]);
+                };
+                local.trajectory.omegaStep[point] = sameOmega
+                    ? c.omega[0] * inverseFactor : sample(c.omega) * inverseFactor;
+                local.trajectory.feedback[point] = sameFeedback
+                    ? c.feedback[0] : sample(c.feedback);
+                local.trajectory.headroom[point] = sameHeadroom
+                    ? c.headroom
+                    : interval.previous.headroom
+                        + node.position * (c.headroom - interval.previous.headroom);
+            }
         }
         local.omegaStep = static_cast<float>(local.trajectory.omegaStep.back());
         local.headroom = static_cast<float>(local.trajectory.headroom.back());
@@ -13355,11 +13482,18 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
             }
         }
         std::array<double, 4> stageNoise {};
-        for (std::size_t stage = 0; stage < (c.has(Context::Johnson) ? 4u : 1u); ++stage)
+        if (c.has(Context::Johnson) && c.johnsonScale == 0.0f)
         {
-            const double white = voice.noiseRandom.Bipolar() * voiceIslandNoiseRateScale_;
-            if (c.has(Context::Johnson)) stageNoise[stage] = white * filterNoiseVoltsDerived * c.johnsonScale;
-            else input += static_cast<float>(white * filterNoiseVoltsVoiced);
+            voice.noiseRandom.Skip(4);
+        }
+        else
+        {
+            for (std::size_t stage = 0; stage < (c.has(Context::Johnson) ? 4u : 1u); ++stage)
+            {
+                const double white = voice.noiseRandom.Bipolar() * voiceIslandNoiseRateScale_;
+                if (c.has(Context::Johnson)) stageNoise[stage] = white * filterNoiseVoltsDerived * c.johnsonScale;
+                else input += static_cast<float>(white * filterNoiseVoltsVoiced);
+            }
         }
         filter.setStageNoise(stageNoise);
     };
@@ -13370,15 +13504,30 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
         const float noisy = applyVoiceFilterShotNoise(voice, local, filtered, &c);
         const float vcaInput = voice.vcaInputCoupling.process(noisy, c.couplingG, 0.0f, 1.0f);
         voice.vcaInputVolts = vcaInput;
+        if (c.gain == 0.0f && interval.previous.gain == 0.0f && !c.vcaControl.valid())
+        {
+            if (c.has(Context::Shot))
+                voice.vcaShotRandom.skip(1);
+            if (voice.energy != 0.0f)
+            {
+                voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
+                voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
+            }
+            return 0.0f;
+        }
         const float drive = vcaInput * c.inputScale;
         float shaped = drive;
+        bool hasNormalizedPair = false;
+        double normalizedPair = 0.0;
         if (c.has(Context::Saturate))
         {
             if (!c.has(Context::EvidenceVca)) shaped = VoiceVcaSignalLaw::shape(drive);
             else
             {
                 const double normalized = drive / static_cast<double>(c.vcaHeadroom);
-                shaped = static_cast<float>(c.vcaHeadroom * protocodus::dsp::math::TanhFast(normalized));
+                normalizedPair = protocodus::dsp::math::TanhFast(normalized);
+                hasNormalizedPair = true;
+                shaped = static_cast<float>(c.vcaHeadroom * normalizedPair);
             }
         }
         const double gain = c.vcaControl.valid()
@@ -13392,7 +13541,9 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
             if (c.character != 0 && gain > 0)
             {
                 const double tail = c.peakTailAmps * gain;
-                const double pair = protocodus::dsp::math::TanhFast(drive / static_cast<double>(c.vcaHeadroom));
+                const double pair = hasNormalizedPair
+                    ? normalizedPair
+                    : protocodus::dsp::math::TanhFast(drive / static_cast<double>(c.vcaHeadroom));
                 const double psd = OtaShotNoise::currentPsd(tail, pair)
                     + (c.has(Context::Mirror) ? Ba662Noise::outputMirrorCurrentPsd(tail, pair) : 0.0)
                     + (c.has(Context::TailMirror) ? Ba662Noise::tailMirrorCurrentPsd(tail, pair, c.kelvin) : 0.0);
@@ -13505,12 +13656,29 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
         const float shaped1 = run1 ? finishInterval(second, local1, filtered1, interval1) : 0.0f;
         const float produced0 = static_cast<float>(shaped0 * g0);
         const float produced1 = static_cast<float>(shaped1 * g1);
-        aa0.outputs[static_cast<std::size_t>(aa0.outputWrite)] = produced0;
-        aa0.outputs[static_cast<std::size_t>(aa0.outputWrite + VoiceVcaAntialias::outputRingSize)] = produced0;
-        aa1.outputs[static_cast<std::size_t>(aa1.outputWrite)] = produced1;
-        aa1.outputs[static_cast<std::size_t>(aa1.outputWrite + VoiceVcaAntialias::outputRingSize)] = produced1;
+        const auto writeLocalOutput = [](VoiceVcaAntialias& aa, float produced) noexcept {
+            std::uint32_t producedBits {};
+            std::memcpy(&producedBits, &produced, sizeof(producedBits));
+            if (producedBits == 0u)
+            {
+                if (aa.zeroLocalOutputs < VoiceVcaAntialias::outputRingSize)
+                {
+                    aa.outputs[static_cast<std::size_t>(aa.outputWrite)] = 0.0;
+                    aa.outputs[static_cast<std::size_t>(aa.outputWrite + VoiceVcaAntialias::outputRingSize)] = 0.0;
+                    ++aa.zeroLocalOutputs;
+                }
+            }
+            else
+            {
+                aa.outputs[static_cast<std::size_t>(aa.outputWrite)] = produced;
+                aa.outputs[static_cast<std::size_t>(aa.outputWrite + VoiceVcaAntialias::outputRingSize)] = produced;
+                aa.zeroLocalOutputs = 0;
+            }
+        };
+        writeLocalOutput(aa0, produced0);
+        writeLocalOutput(aa1, produced1);
 
-        if (phase == 0)
+        if (phase == 0 && (aa0.zeroLocalOutputs < k.taps || aa1.zeroLocalOutputs < k.taps))
         {
             const int centre = (k.taps - 1) / 2;
             const double* const recentOutput0 = aa0.outputs.data() + aa0.outputWrite + VoiceVcaAntialias::outputRingSize;
@@ -13593,8 +13761,11 @@ float YouKnowEngine::renderVoice(Voice& voice,
         // output is discarded; only the state a later note starts from is at
         // stake. Normal keeps that card's filter and C59 running on the
         // internal grid without the island (Docs/decisions.md, 2026-10-16);
-        // Max keeps the continuous six-card island solve.
-        if (!voice.active && circuitRateApplied_ == CircuitRate::Normal)
+        // Max rests only genuinely quiescent cards so active-audio parity
+        // stays <= -130 dB.
+        if (!voice.active
+            && (circuitRateApplied_ == CircuitRate::Normal
+                || isVoiceFilterQuiescent(voice, frame)))
         {
             restVoiceFilterIsland(voice, frame);
             return 0.0f;
@@ -13625,9 +13796,13 @@ std::array<float, 2> YouKnowEngine::renderVoicePair(
     if (voiceFilterRateIslandEnabled())
     {
         const bool restFirst = firstFrame.needsFilter
-            && !first.active && circuitRateApplied_ == CircuitRate::Normal;
+            && !first.active
+            && (circuitRateApplied_ == CircuitRate::Normal
+                || isVoiceFilterQuiescent(first, firstFrame));
         const bool restSecond = secondFrame.needsFilter
-            && !second.active && circuitRateApplied_ == CircuitRate::Normal;
+            && !second.active
+            && (circuitRateApplied_ == CircuitRate::Normal
+                || isVoiceFilterQuiescent(second, secondFrame));
 #if !defined(YOUKNOW_WORK_AUDIT)
         if (restFirst && restSecond)
         {
@@ -14653,8 +14828,10 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     && voiceVcaJunctionTemperatureEnabled(parameters)
                     && !(envelopeHoldsConfigured_ && slot < hardwareVoices);
                 const auto& vcaCard = cards_[static_cast<std::size_t>(voice.cardIndex)];
-                const double vcaThermal = EvidenceVcaCalibration::thermalVolts
-                    * ((vcaCard.vcaJunctionCelsius + 273.15) / 298.15);
+                const double vcaThermal = reconstructVca
+                    ? EvidenceVcaCalibration::thermalVolts
+                        * ((vcaCard.vcaJunctionCelsius + 273.15) / 298.15)
+                    : 0.0;
                 const auto vcaSlope = [&](double gain, double control, double target) noexcept {
                     return static_cast<float>(VcaControlReconstruction::gainSlope(
                         gain, control, target, coefficients.internalIntervalSeconds,
@@ -14668,10 +14845,17 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                         voiceVcaEvent ? physicalHoldEvent.previousTarget : voice.vcaControlTarget);
                     vcaInterval.eventPosition = 2.0f;
                 }
-                if (envelopeHoldsConfigured_ && slot < hardwareVoices)
+                const bool inactiveSettledExtension = !voice.active
+                    && slot >= hardwareVoices && !voiceVcaEvent
+                    && voice.vcaControl == 0.0
+                    && voice.vcaControlTarget == 0.0f
+                    && !voice.vcaJunctionChargeInitialised;
+                if ((envelopeHoldsConfigured_ && slot < hardwareVoices)
+                    || inactiveSettledExtension)
                 {
                     // The independent upstream capacitor and C58 have already
-                    // advanced together through this interval's mux edges.
+                    // advanced together through this interval's mux edges, or
+                    // this inactive extension slot is already settled at zero.
                 }
                 else if (parameters.enableCoupledVoiceVcaControl)
                 {
@@ -14841,7 +15025,8 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                         // can share the solve without approximating idle state.
                         const auto hasLiveAudioCell = [&](const Voice& cell) {
                             return cell.active
-                                || (coupledMixerEnabled_
+                                || ((coupledMixerEnabled_
+                                     || voiceFilterRateIslandEnabled())
                                     && cell.cardIndex < hardwareVoices);
                         };
                         const bool nextStartsActiveQuad = !voiceFilterRateIslandEnabled()

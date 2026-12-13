@@ -59,6 +59,7 @@ struct OtaShotNoise {
         void seed(std::uint32_t value) noexcept { rng = protocodus::dsp::math::Random(value | 1u); }
         [[nodiscard]] double uniform() noexcept { return rng.Uniform(); }
         [[nodiscard]] double next() noexcept { return rng.Gaussian(); }
+        void skip(std::uint64_t count) noexcept { rng.Skip(count); }
     };
     [[nodiscard]] static Matrix multiply(const Matrix&a,const Matrix&b) noexcept {
         Matrix c{};

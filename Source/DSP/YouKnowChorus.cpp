@@ -1528,6 +1528,450 @@ bool advanceNonlinearSupport(
     return finiteIntervalAccepted;
 }
 
+#if defined(YOUKNOW_HAS_DOUBLE2_SIMD) && !defined(YOUKNOW_WORK_AUDIT)
+bool solveFollowerJunctionsPrepared(
+    const FollowerPair& collectorScale,
+    const FollowerPairMatrix& coupling,
+    const FollowerPair& base,
+    FollowerPair& junction,
+    FollowerPair& current,
+    std::uint32_t& maximumIterations) noexcept
+{
+    constexpr unsigned iterationLimit = 20;
+    constexpr unsigned backtrackLimit = 12;
+    constexpr double tolerance = 2.0e-12;
+    const auto residual = [&](const FollowerPair& y, FollowerPair& q,
+                              FollowerPair& derivative, FollowerPair& error) noexcept {
+        if (!followerResidualCurrent(y, collectorScale, q, derivative))
+            return std::numeric_limits<double>::infinity();
+        error[0] = y[0] - base[0] - coupling[0][0] * q[0] - coupling[0][1] * q[1];
+        error[1] = y[1] - base[1] - coupling[1][0] * q[0] - coupling[1][1] * q[1];
+        return std::max(inlineAbs(error[0]), inlineAbs(error[1]));
+    };
+    FollowerPair derivative {}, error {};
+    double norm = residual(junction, current, derivative, error);
+    for (unsigned iteration = 0; iteration < iterationLimit; ++iteration)
+    {
+        maximumIterations = std::max(maximumIterations, iteration + 1);
+        if (norm <= tolerance * (1.0 + std::max(inlineAbs(junction[0]),
+                                                inlineAbs(junction[1]))))
+            return true;
+        const double a = 1.0 - coupling[0][0] * derivative[0];
+        const double b = -coupling[0][1] * derivative[1];
+        const double c = -coupling[1][0] * derivative[0];
+        const double d = 1.0 - coupling[1][1] * derivative[1];
+        const double determinant = a * d - b * c;
+        if (!finiteValue(norm) || !finiteValue(determinant)
+            || inlineAbs(determinant) < 1.0e-18)
+            return false;
+        const FollowerPair step {{ (d * error[0] - b * error[1]) / determinant,
+                                   (a * error[1] - c * error[0]) / determinant }};
+        const double largestStep = std::max(inlineAbs(step[0]), inlineAbs(step[1]));
+        double damping = largestStep > 8.0 ? 8.0 / largestStep : 1.0;
+        bool accepted = false;
+        for (unsigned backtrack = 0; backtrack < backtrackLimit; ++backtrack)
+        {
+            const FollowerPair trial {{ junction[0] - damping * step[0],
+                                       junction[1] - damping * step[1] }};
+            FollowerPair trialCurrent {}, trialDerivative {}, trialError {};
+            const double trialNorm = residual(trial, trialCurrent, trialDerivative,
+                                              trialError);
+            if (trialNorm < norm)
+            {
+                junction = trial;
+                current = trialCurrent;
+                derivative = trialDerivative;
+                error = trialError;
+                norm = trialNorm;
+                accepted = true;
+                break;
+            }
+            damping *= 0.5;
+        }
+        if (!accepted)
+            return false;
+    }
+    return norm <= tolerance * (1.0 + std::max(inlineAbs(junction[0]),
+                                               inlineAbs(junction[1])));
+}
+
+std::array<bool, 2> advanceExactSupportPair(
+    std::array<Double2, 6>& stateP,
+    const Chorus::SupportChain::ExactTransition& transition,
+    double currentA, double previousA, double previous2A, double previous3A,
+    double currentB, double previousB, double previous2B, double previous3B,
+    const std::array<Double2, 6>* heldForcingP = nullptr) noexcept
+{
+    constexpr double maximumState =
+        static_cast<double>(std::numeric_limits<float>::max()) / 16.0;
+    std::array<Double2, 6> nextP {
+        double2Splat(0.0), double2Splat(0.0), double2Splat(0.0),
+        double2Splat(0.0), double2Splat(0.0), double2Splat(0.0)
+    };
+    for (std::size_t column = 0; column < 6; ++column)
+    {
+        const Double2 s = stateP[column];
+        const double* col = transition.stateByColumn[column].data();
+        for (std::size_t row = 0; row < 6; ++row)
+            nextP[row] = double2MulAdd(nextP[row], double2Splat(col[row]), s);
+    }
+    if (heldForcingP != nullptr)
+    {
+        for (std::size_t row = 0; row < 6; ++row)
+            nextP[row] += (*heldForcingP)[row];
+    }
+    else
+    {
+        const std::array<Double2, 4> samplesP {
+            double2Pack(currentA, currentB),
+            double2Pack(previousA, previousB),
+            double2Pack(previous2A, previous2B),
+            double2Pack(previous3A, previous3B)
+        };
+        for (std::size_t sample = 0; sample < 4; ++sample)
+        {
+            const Double2 s = samplesP[sample];
+            const double* drv = transition.driveBySample[sample].data();
+            for (std::size_t row = 0; row < 6; ++row)
+                nextP[row] = double2MulAdd(nextP[row], double2Splat(drv[row]), s);
+        }
+    }
+    bool okA = true;
+    bool okB = true;
+    for (std::size_t row = 0; row < 6; ++row)
+    {
+        okA = okA && (inlineAbs(double2Low(nextP[row])) <= maximumState);
+        okB = okB && (inlineAbs(double2High(nextP[row])) <= maximumState);
+    }
+    const Double2 zero = double2Splat(0.0);
+    for (std::size_t row = 0; row < 6; ++row)
+    {
+        stateP[row] = double2Pack(
+            okA ? double2Low(nextP[row]) : double2Low(zero),
+            okB ? double2High(nextP[row]) : double2High(zero));
+    }
+    return { okA, okB };
+}
+
+template <typename LineT>
+void processOutputSupportPair(
+    LineT& lineA, double exactOutputA,
+    const std::array<double, 6>* forcingA, double heldStartA,
+    LineT& lineB, double exactOutputB,
+    const std::array<double, 6>* forcingB, double heldStartB,
+    const Chorus::SupportChain::ExactTransition& transition,
+    float& wetAOut, float& wetBOut) noexcept
+{
+    std::array<Double2, 6> stateP {
+        double2Pack(lineA.exactOutputState[0], lineB.exactOutputState[0]),
+        double2Pack(lineA.exactOutputState[1], lineB.exactOutputState[1]),
+        double2Pack(lineA.exactOutputState[2], lineB.exactOutputState[2]),
+        double2Pack(lineA.exactOutputState[3], lineB.exactOutputState[3]),
+        double2Pack(lineA.exactOutputState[4], lineB.exactOutputState[4]),
+        double2Pack(lineA.exactOutputState[5], lineB.exactOutputState[5])
+    };
+    const bool eventOutput = transition.heldOutputMap.available;
+    std::array<Double2, 6> forcingP;
+    if (eventOutput)
+    {
+        for (std::size_t row = 0; row < 6; ++row)
+            forcingP[row] = double2Pack((*forcingA)[row], (*forcingB)[row]);
+    }
+    const double prevInA = eventOutput ? heldStartA : lineA.exactOutputPrevious;
+    const double prevInB = eventOutput ? heldStartB : lineB.exactOutputPrevious;
+
+    if (!transition.nonlinear.enabled)
+    {
+        (void) advanceExactSupportPair(
+            stateP, transition,
+            exactOutputA, prevInA, lineA.exactOutputPrevious2, lineA.exactOutputPrevious3,
+            exactOutputB, prevInB, lineB.exactOutputPrevious2, lineB.exactOutputPrevious3,
+            eventOutput ? &forcingP : nullptr);
+    }
+    else
+    {
+        const auto& ports = transition.nonlinear;
+        const auto prevStateP = stateP;
+        (void) advanceExactSupportPair(
+            stateP, transition,
+            exactOutputA, prevInA, lineA.exactOutputPrevious2, lineA.exactOutputPrevious3,
+            exactOutputB, prevInB, lineB.exactOutputPrevious2, lineB.exactOutputPrevious3,
+            eventOutput ? &forcingP : nullptr);
+
+        auto& histA = lineA.nonlinearOutput;
+        auto& histB = lineB.nonlinearOutput;
+        const auto failLane = [](Chorus::SupportChain::NonlinearState& hist) noexcept {
+            hist.valid = false;
+            hist.previousCurrent = {};
+            hist.previous2Current = {};
+            hist.previous3Current = {};
+            hist.currentHistoryDepth = 0;
+            hist.junctionThermalVolts = {};
+            if (hist.fallbackCount != std::numeric_limits<std::uint32_t>::max())
+                ++hist.fallbackCount;
+        };
+
+        const bool matchA = histA.valid && histA.topology == ports.topology;
+        const bool matchB = histB.valid && histB.topology == ports.topology;
+        FollowerPair oldCurA = histA.previousCurrent;
+        FollowerPair juncA = histA.junctionThermalVolts;
+        FollowerPair oldCurB = histB.previousCurrent;
+        FollowerPair juncB = histB.junctionThermalVolts;
+
+        constexpr double thermalScale = Chorus::nodeVoltsPerUnit / followerThermalVolts;
+        const FollowerPair collectorScale {{
+            ports.collectorCurrentAmps[0] / Chorus::nodeVoltsPerUnit,
+            ports.collectorCurrentAmps[1] / Chorus::nodeVoltsPerUnit
+        }};
+        bool aliveA = true;
+        bool aliveB = true;
+        if (!matchA)
+        {
+            std::array<double, 6> prevStateA;
+            for (std::size_t i = 0; i < 6; ++i) prevStateA[i] = double2Low(prevStateP[i]);
+            if (!solveFollowerJunctions(ports, prevStateA, prevInA,
+                    ports.junctionByCurrent, juncA, oldCurA, histA.maximumIterations))
+            {
+                failLane(histA);
+                aliveA = false;
+            }
+        }
+        if (!matchB)
+        {
+            std::array<double, 6> prevStateB;
+            for (std::size_t i = 0; i < 6; ++i) prevStateB[i] = double2High(prevStateP[i]);
+            if (!solveFollowerJunctions(ports, prevStateB, prevInB,
+                    ports.junctionByCurrent, juncB, oldCurB, histB.maximumIterations))
+            {
+                failLane(histB);
+                aliveB = false;
+            }
+        }
+
+        const bool cubicA = ports.cubicResidual && matchA && histA.currentHistoryDepth >= 3;
+        const bool cubicB = ports.cubicResidual && matchB && histB.currentHistoryDepth >= 3;
+        auto baseP = stateP;
+        if (cubicA && cubicB)
+        {
+            const std::array<FollowerPair, 3> curA {{ oldCurA, histA.previous2Current, histA.previous3Current }};
+            const std::array<FollowerPair, 3> curB {{ oldCurB, histB.previous2Current, histB.previous3Current }};
+            for (std::size_t sample = 0; sample < 3; ++sample)
+                for (std::size_t port = 0; port < 2; ++port)
+                {
+                    const Double2 c = double2Pack(curA[sample][port], curB[sample][port]);
+                    const double* map = ports.cubicStateByCurrentSample[sample + 1][port].data();
+                    for (std::size_t row = 0; row < 6; ++row)
+                        baseP[row] = double2MulAdd(baseP[row], double2Splat(map[row]), c);
+                }
+        }
+        else
+        {
+            const auto addBaseScalar = [&](bool isCubic, const FollowerPair& oldCur,
+                                           const Chorus::SupportChain::NonlinearState& hist,
+                                           bool isHighLane) noexcept {
+                std::array<double, 6> b;
+                for (std::size_t i = 0; i < 6; ++i)
+                    b[i] = isHighLane ? double2High(baseP[i]) : double2Low(baseP[i]);
+                if (isCubic)
+                {
+                    const std::array<FollowerPair, 3> curs {{ oldCur, hist.previous2Current, hist.previous3Current }};
+                    for (std::size_t sample = 0; sample < 3; ++sample)
+                        for (std::size_t port = 0; port < 2; ++port)
+                            for (std::size_t index = 0; index < 6; ++index)
+                                b[index] += ports.cubicStateByCurrentSample[sample + 1][port][index]
+                                          * curs[sample][port];
+                }
+                else
+                {
+                    for (std::size_t port = 0; port < 2; ++port)
+                        for (std::size_t index = 0; index < 6; ++index)
+                            b[index] += ports.stateByPreviousCurrent[port][index] * oldCur[port];
+                }
+                for (std::size_t i = 0; i < 6; ++i)
+                    baseP[i] = isHighLane
+                        ? double2Pack(double2Low(baseP[i]), b[i])
+                        : double2Pack(b[i], double2High(baseP[i]));
+            };
+            if (aliveA) addBaseScalar(cubicA, oldCurA, histA, false);
+            if (aliveB) addBaseScalar(cubicB, oldCurB, histB, true);
+        }
+
+        const auto makeBaseVec = [&]() noexcept {
+            std::array<Double2, 2> bp {
+                double2Pack(ports.junctionByInput[0] * exactOutputA,
+                            ports.junctionByInput[0] * exactOutputB),
+                double2Pack(ports.junctionByInput[1] * exactOutputA,
+                            ports.junctionByInput[1] * exactOutputB)
+            };
+            for (std::size_t index = 0; index < 6; ++index)
+            {
+                bp[0] = double2MulAdd(bp[0], double2Splat(ports.junctionByState[0][index]), baseP[index]);
+                bp[1] = double2MulAdd(bp[1], double2Splat(ports.junctionByState[1][index]), baseP[index]);
+            }
+            bp[0] *= double2Splat(thermalScale);
+            bp[1] *= double2Splat(thermalScale);
+            return bp;
+        };
+        const auto bp = makeBaseVec();
+        const auto makeCoupling = [&](const FollowerPairMatrix& cm) noexcept {
+            return FollowerPairMatrix {{
+                FollowerPair {{ thermalScale * cm[0][0], thermalScale * cm[0][1] }},
+                FollowerPair {{ thermalScale * cm[1][0], thermalScale * cm[1][1] }}
+            }};
+        };
+        const FollowerPairMatrix cubicCoupling = makeCoupling(ports.cubicEndpointJunctionByCurrent);
+        const FollowerPairMatrix linearCoupling = makeCoupling(ports.endpointJunctionByCurrent);
+
+        FollowerPair newCurA {};
+        FollowerPair newCurB {};
+        if (aliveA)
+        {
+            const FollowerPair baseA {{ double2Low(bp[0]), double2Low(bp[1]) }};
+            if (!solveFollowerJunctionsPrepared(
+                    collectorScale, cubicA ? cubicCoupling : linearCoupling,
+                    baseA, juncA, newCurA, histA.maximumIterations))
+            {
+                failLane(histA);
+                aliveA = false;
+            }
+        }
+        if (aliveB)
+        {
+            const FollowerPair baseB {{ double2High(bp[0]), double2High(bp[1]) }};
+            if (!solveFollowerJunctionsPrepared(
+                    collectorScale, cubicB ? cubicCoupling : linearCoupling,
+                    baseB, juncB, newCurB, histB.maximumIterations))
+            {
+                failLane(histB);
+                aliveB = false;
+            }
+        }
+
+        auto nextP = baseP;
+        if (aliveA && aliveB && (cubicA == cubicB))
+        {
+            const auto& maps = cubicA ? ports.cubicStateByCurrentSample[0] : ports.stateByCurrent;
+            for (std::size_t port = 0; port < 2; ++port)
+            {
+                const Double2 c = double2Pack(newCurA[port], newCurB[port]);
+                const double* map = maps[port].data();
+                for (std::size_t row = 0; row < 6; ++row)
+                    nextP[row] = double2MulAdd(nextP[row], double2Splat(map[row]), c);
+            }
+        }
+        else
+        {
+            if (aliveA)
+            {
+                const auto& maps = cubicA ? ports.cubicStateByCurrentSample[0] : ports.stateByCurrent;
+                for (std::size_t port = 0; port < 2; ++port)
+                {
+                    const Double2 c = double2Pack(newCurA[port], 0.0);
+                    const double* map = maps[port].data();
+                    for (std::size_t row = 0; row < 6; ++row)
+                        nextP[row] = double2MulAdd(nextP[row], double2Splat(map[row]), c);
+                }
+            }
+            if (aliveB)
+            {
+                const auto& maps = cubicB ? ports.cubicStateByCurrentSample[0] : ports.stateByCurrent;
+                for (std::size_t port = 0; port < 2; ++port)
+                {
+                    const Double2 c = double2Pack(0.0, newCurB[port]);
+                    const double* map = maps[port].data();
+                    for (std::size_t row = 0; row < 6; ++row)
+                        nextP[row] = double2MulAdd(nextP[row], double2Splat(map[row]), c);
+                }
+            }
+        }
+
+        constexpr double maximumState =
+            static_cast<double>(std::numeric_limits<float>::max()) / 16.0;
+        for (std::size_t row = 0; row < 6; ++row)
+        {
+            if (aliveA && !(inlineAbs(double2Low(nextP[row])) <= maximumState))
+            {
+                failLane(histA);
+                aliveA = false;
+            }
+            if (aliveB && !(inlineAbs(double2High(nextP[row])) <= maximumState))
+            {
+                failLane(histB);
+                aliveB = false;
+            }
+        }
+
+        for (std::size_t row = 0; row < 6; ++row)
+        {
+            const double valA = aliveA ? double2Low(nextP[row]) : double2Low(stateP[row]);
+            const double valB = aliveB ? double2High(nextP[row]) : double2High(stateP[row]);
+            stateP[row] = double2Pack(valA, valB);
+        }
+        if (aliveA)
+        {
+            histA.previous3Current = matchA ? histA.previous2Current : oldCurA;
+            histA.previous2Current = oldCurA;
+            histA.currentHistoryDepth = static_cast<std::uint8_t>(std::min(
+                3, (matchA ? static_cast<int>(histA.currentHistoryDepth) : 1) + 1));
+            histA.previousCurrent = newCurA;
+            histA.junctionThermalVolts = juncA;
+            histA.topology = ports.topology;
+            histA.valid = true;
+        }
+        if (aliveB)
+        {
+            histB.previous3Current = matchB ? histB.previous2Current : oldCurB;
+            histB.previous2Current = oldCurB;
+            histB.currentHistoryDepth = static_cast<std::uint8_t>(std::min(
+                3, (matchB ? static_cast<int>(histB.currentHistoryDepth) : 1) + 1));
+            histB.previousCurrent = newCurB;
+            histB.junctionThermalVolts = juncB;
+            histB.topology = ports.topology;
+            histB.valid = true;
+        }
+    }
+
+    for (std::size_t row = 0; row < 6; ++row)
+    {
+        lineA.exactOutputState[row] = double2Low(stateP[row]);
+        lineB.exactOutputState[row] = double2High(stateP[row]);
+    }
+    lineA.exactOutputPrevious3 = lineA.exactOutputPrevious2;
+    lineA.exactOutputPrevious2 = lineA.exactOutputPrevious;
+    lineA.exactOutputPrevious = exactOutputA;
+    lineB.exactOutputPrevious3 = lineB.exactOutputPrevious2;
+    lineB.exactOutputPrevious2 = lineB.exactOutputPrevious;
+    lineB.exactOutputPrevious = exactOutputB;
+
+    if (transition.finiteReadout)
+    {
+        Double2 outputP = double2Splat(transition.outputDirect)
+                        * double2Pack(exactOutputA, exactOutputB);
+        for (std::size_t row = 0; row < 6; ++row)
+            outputP = double2MulAdd(outputP, double2Splat(transition.outputByState[row]), stateP[row]);
+        if (transition.nonlinear.enabled)
+        {
+            const Double2 c0 = double2Pack(
+                lineA.nonlinearOutput.valid ? lineA.nonlinearOutput.previousCurrent[0] : 0.0,
+                lineB.nonlinearOutput.valid ? lineB.nonlinearOutput.previousCurrent[0] : 0.0);
+            const Double2 c1 = double2Pack(
+                lineA.nonlinearOutput.valid ? lineA.nonlinearOutput.previousCurrent[1] : 0.0,
+                lineB.nonlinearOutput.valid ? lineB.nonlinearOutput.previousCurrent[1] : 0.0);
+            outputP = double2MulAdd(outputP, double2Splat(transition.nonlinear.outputByCurrent[0]), c0);
+            outputP = double2MulAdd(outputP, double2Splat(transition.nonlinear.outputByCurrent[1]), c1);
+        }
+        wetAOut = static_cast<float>(double2Low(outputP));
+        wetBOut = static_cast<float>(double2High(outputP));
+    }
+    else
+    {
+        const Double2 diff = stateP[4] - stateP[5];
+        wetAOut = static_cast<float>(double2Low(diff));
+        wetBOut = static_cast<float>(double2High(diff));
+    }
+}
+#endif
+
 std::uint32_t nextNoiseState(std::uint32_t state) noexcept
 {
     if (state == 0u)
@@ -3602,6 +4046,78 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
     if (lfoPhase_ >= 1.0)
         lfoPhase_ -= protocodus::dsp::math::Floor(lfoPhase_);
 
+#if !defined(YOUKNOW_WORK_AUDIT)
+    if (commandMute && clocksStopped_ && wetGain_ == 0.0f
+        && wetInputConductanceRatio_ == 0.0
+        && (!enableLargeSignalWetSwitch || !finiteMuteDriveEnabled_
+            || muteGateDriveVolts_ <= -13.0))
+    {
+        const auto allZero6 = [](const std::array<double, 6>& v) noexcept {
+            return v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0
+                && v[3] == 0.0 && v[4] == 0.0 && v[5] == 0.0;
+        };
+        const auto lineOutputZero = [&](const Line& line) noexcept {
+            return line.held == 0.0f
+                && line.exactOutputPrevious == 0.0
+                && line.exactOutputPrevious2 == 0.0
+                && line.exactOutputPrevious3 == 0.0
+                && allZero6(line.exactOutputState)
+                && (!line.nonlinearOutput.valid
+                    || (line.nonlinearOutput.previousCurrent[0] == 0.0
+                        && line.nonlinearOutput.previousCurrent[1] == 0.0
+                        && line.nonlinearOutput.previous2Current[0] == 0.0
+                        && line.nonlinearOutput.previous2Current[1] == 0.0
+                        && line.nonlinearOutput.previous3Current[0] == 0.0
+                        && line.nonlinearOutput.previous3Current[1] == 0.0
+                        && line.nonlinearOutput.junctionThermalVolts[0] == 0.0
+                        && line.nonlinearOutput.junctionThermalVolts[1] == 0.0));
+        };
+        if (lineOutputZero(lineA_) && lineOutputZero(lineB_))
+        {
+            const bool inputZero = input == 0.0f
+                && inputSupport_.exactPrevious == 0.0
+                && inputSupport_.exactPrevious2 == 0.0
+                && inputSupport_.exactPrevious3 == 0.0
+                && allZero6(inputSupport_.exactState)
+                && (!inputSupport_.nonlinear.valid
+                    || (inputSupport_.nonlinear.previousCurrent[0] == 0.0
+                        && inputSupport_.nonlinear.previousCurrent[1] == 0.0
+                        && inputSupport_.nonlinear.previous2Current[0] == 0.0
+                        && inputSupport_.nonlinear.previous2Current[1] == 0.0
+                        && inputSupport_.nonlinear.previous3Current[0] == 0.0
+                        && inputSupport_.nonlinear.previous3Current[1] == 0.0
+                        && inputSupport_.nonlinear.junctionThermalVolts[0] == 0.0
+                        && inputSupport_.nonlinear.junctionThermalVolts[1] == 0.0));
+            if (!inputZero)
+            {
+                const float limitedInput = advanceInputSupport(input, false);
+                lineA_.previousInput3 = lineA_.previousInput2;
+                lineA_.previousInput2 = lineA_.previousInput;
+                lineA_.previousInput = limitedInput;
+                lineB_.previousInput3 = lineB_.previousInput2;
+                lineB_.previousInput2 = lineB_.previousInput;
+                lineB_.previousInput = limitedInput;
+            }
+            if (enableClockFeedthrough)
+            {
+                if (sampleRate_ != feedthroughRate_)
+                {
+                    feedthroughPole_ = protocodus::dsp::math::Exp(
+                        -2.0 * pi * wetOutputCouplingCornerHz(true)
+                        / static_cast<double>(sampleRate_));
+                    feedthroughRate_ = sampleRate_;
+                }
+                (void) feedthroughA_.relax(feedthroughPole_);
+                (void) feedthroughB_.relax(feedthroughPole_);
+            }
+            updateSummerLegs(calibration, enableSummerLegSpread);
+            left = dryMixGain * (input * summerLegs_.dryLeft);
+            right = dryMixGain * (input * summerLegs_.dryRight);
+            return;
+        }
+    }
+#endif
+
     // Delay sweep trajectory. The linear-in-delay law below is the circuit's
     // own: on p. 15 each MN3101's oscillator is Tr19 (R123 1.8k / R124 8.2k /
     // R125 10k), a fixed current source charging C53 150 pF through R132
@@ -3724,12 +4240,58 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
     const float limitedInput = advanceInputSupport(input, capturePending);
     const auto* capture = inputSupport_.captureInterval.enabled
         ? &inputSupport_.captureInterval : nullptr;
-    float wetA = lineA_.process(limitedInput, clockA, sampleRate_,
-                                wetOutputTransition, noiseA, true, capture,
-                                clocksStopped_ ? nullptr : &trajectoryA);
-    float wetB = lineB_.process(limitedInput, clockB, sampleRate_,
-                                wetOutputTransition, noiseB, true, capture,
-                                clocksStopped_ ? nullptr : &trajectoryB);
+    float wetA {};
+    float wetB {};
+#if defined(YOUKNOW_HAS_DOUBLE2_SIMD) && !defined(YOUKNOW_WORK_AUDIT)
+    {
+        const auto& eventMap = wetOutputTransition.heldOutputMap;
+        const bool eventOutput = eventMap.available;
+        const double heldStartA = lineA_.held;
+        const double heldStartB = lineB_.held;
+        const float correctedHoldA = lineA_.processClockedCore(
+            limitedInput, clockA, sampleRate_, noiseA, capture, eventOutput,
+            clocksStopped_ ? nullptr : &trajectoryA);
+        const float correctedHoldB = lineB_.processClockedCore(
+            limitedInput, clockB, sampleRate_, noiseB, capture, eventOutput,
+            clocksStopped_ ? nullptr : &trajectoryB);
+        const float reconstructedHoldA = eventOutput ? lineA_.held : correctedHoldA;
+        const float reconstructedHoldB = eventOutput ? lineB_.held : correctedHoldB;
+        const auto buildLineForcing = [&](Chorus::Line& line, double heldStart,
+                                          std::array<double, 6>& forcing) noexcept {
+            for (std::size_t row = 0; row < 6; ++row)
+                forcing[row] = eventMap.fullIntervalDrive[row] * heldStart;
+            for (int event = 0; event < line.outputEventCount; ++event)
+            {
+                const auto& change = line.outputEvents[static_cast<std::size_t>(event)];
+                const auto weight = eventMap.valueAt(change.ageInSamples);
+                for (std::size_t row = 0; row < 6; ++row)
+                    forcing[row] += weight[row] * change.jump;
+            }
+        };
+        std::array<double, 6> forcingA {};
+        std::array<double, 6> forcingB {};
+        if (eventOutput)
+        {
+            buildLineForcing(lineA_, heldStartA, forcingA);
+            buildLineForcing(lineB_, heldStartB, forcingB);
+        }
+        const double exactOutA = finiteValue(reconstructedHoldA)
+            ? static_cast<double>(reconstructedHoldA) : 0.0;
+        const double exactOutB = finiteValue(reconstructedHoldB)
+            ? static_cast<double>(reconstructedHoldB) : 0.0;
+        processOutputSupportPair(
+            lineA_, exactOutA, eventOutput ? &forcingA : nullptr, heldStartA,
+            lineB_, exactOutB, eventOutput ? &forcingB : nullptr, heldStartB,
+            wetOutputTransition, wetA, wetB);
+    }
+#else
+    wetA = lineA_.process(limitedInput, clockA, sampleRate_,
+                          wetOutputTransition, noiseA, true, capture,
+                          clocksStopped_ ? nullptr : &trajectoryA);
+    wetB = lineB_.process(limitedInput, clockB, sampleRate_,
+                          wetOutputTransition, noiseB, true, capture,
+                          clocksStopped_ ? nullptr : &trajectoryB);
+#endif
     if (enableClockFeedthrough)
     {
         if (sampleRate_ != feedthroughRate_)
