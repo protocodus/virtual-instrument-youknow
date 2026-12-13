@@ -336,16 +336,18 @@ int main()
     try
     {
         auto c = Mixer::evidenceCalibration();
-        const auto lower = Mixer::evidenceCalibration(Mixer::SourcePrior::LowerRoot);
-        require(c.valid() && lower.valid(), "evidence calibration invalid");
-        require(c.sourceOhms > 95000.0 && c.sourceOhms < 96000.0,
-                "default evidence calibration no longer selects upper source root");
-        require(lower.sourceOhms > 4900.0 && lower.sourceOhms < 5000.0,
-                "lower-root evidence calibration moved");
+        const auto upper = Mixer::evidenceCalibration(Mixer::SourcePrior::UpperRoot);
+        require(c.valid() && upper.valid(), "evidence calibration invalid");
+        // OQ-15: default evidence calibration selects balanced LowerRoot (~4.98k),
+        // while UpperRoot (~95.66k) remains explicitly available.
+        require(c.sourceOhms > 4900.0 && c.sourceOhms < 5000.0,
+                "default evidence calibration no longer selects lower source root");
+        require(upper.sourceOhms > 95000.0 && upper.sourceOhms < 96000.0,
+                "upper-root evidence calibration moved");
         auto invalid = c;
         invalid.diodeReferenceAmps = 0.0;
         require(!invalid.valid(), "soft diode accepted missing current reference");
-        for (const auto& root : { c, lower })
+        for (const auto& root : { c, upper })
         {
             require(std::abs(root.pinToCoreGain - 68000.0 / 4700.0) < 1.0e-14,
                     "physical hybrid input coordinate changed");

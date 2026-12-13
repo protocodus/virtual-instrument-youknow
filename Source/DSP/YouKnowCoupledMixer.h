@@ -106,14 +106,17 @@ public:
     // an internal resistor value. For a settled 50% sub with negligible
     // capacitor ripple, Re=Rs||Rl, Iref=S/[60k+(Rs+Re)/2] and Vpin_pp=Re*Iref.
     // There are two positive solutions: ~4.978k (LowerRoot) and ~95.658k
-    // (UpperRoot). On 2026-11-14 the owner chose UpperRoot by ear over the
-    // earlier LowerRoot default (Docs/decisions.md); neither root is a
+    // (UpperRoot). On 2026-11-14 the owner temporarily tried UpperRoot
+    // (Docs/decisions.md), which introduced a -15.55 dBc pulse f0/2 leak and
+    // ~9 dB mixed-pad low-end sag vs hardware/Model 84/Jun-6 V benchmarks.
+    // LowerRoot (~4.978k) is the balanced physical default (OQ-15); UpperRoot
+    // remains explicitly selectable for comparison. Neither root is a
     // measurement or proof of the custom IC's internal resistor inventory.
     // The nominal 0.6V forward reference and ideal grounded collector remain
     // stated junction/switch priors. Mixed-source and transient captures are
     // required to distinguish these coordinates and validate the candidate.
     [[nodiscard]] static Calibration evidenceCalibration(
-        SourcePrior prior = SourcePrior::UpperRoot) noexcept
+        SourcePrior prior = SourcePrior::LowerRoot) noexcept
     {
         constexpr double load = 4700.0 * 25500.0 / (4700.0 + 25500.0);
         constexpr double gain = 68000.0 / 4700.0;

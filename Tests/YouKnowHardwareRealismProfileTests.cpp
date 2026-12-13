@@ -79,8 +79,10 @@ void activeProductPromotion()
     require(applied.volume == 0.37f && applied.resonance == 0.52f,
             "active Engine setup rewrote stored panel controls");
     require(Probe::coupledMixer(*active)
+            // OQ-15: balanced LowerRoot (~4.98k) replaces UpperRoot (~95.66k)
+            // to eliminate severe pulse f0/2 sub-harmonic bleed and low-end sag.
             && Probe::mixerCalibration(*active).sourceOhms
-                == CoupledSubMixer::evidenceCalibration(CoupledSubMixer::SourcePrior::UpperRoot).sourceOhms
+                == CoupledSubMixer::evidenceCalibration(CoupledSubMixer::SourcePrior::LowerRoot).sourceOhms
             // Product profile now selects the asymmetric MN3009 serviced-bias transfer (OQ-03/04).
             && Probe::chorusTransfer(*active) == ChorusBbdTransferProfile::ServicedBiasAsymmetric
             && Probe::chorusInsertion(*active) == ChorusBbdInsertionGainProfile::HoltersParkerJuno60Estimate
@@ -186,7 +188,8 @@ void selections(const YouKnowEngine& engine)
     require(Probe::coupledMixer(engine), "combined profile did not configure the coupled WAVE/Sub network");
     const auto mixer = Probe::mixerCalibration(engine);
     require(mixer.valid() && mixer.diodeSlopeVolts > 0.0 && mixer.unipolarSawSource
-            && mixer.sourceOhms > 95000.0 && mixer.sourceOhms < 96000.0
+            // OQ-15: LowerRoot (~4.98k) avoids UpperRoot's ~95.66k pulse bleed and pad sag.
+            && mixer.sourceOhms > 4900.0 && mixer.sourceOhms < 5000.0
             && mixer.pinToCoreGain > 14.0 && mixer.pinToCoreGain < 15.0,
             "combined profile lost the nonlinear diode/source/load prior");
     require(std::abs(engine.oscillatorLevelScale() - 0.738f) < 1e-7f

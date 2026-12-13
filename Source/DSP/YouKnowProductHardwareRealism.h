@@ -26,9 +26,11 @@ struct ProductHardwareRealismProfile
 
     [[nodiscard]] static bool tryConfigureBeforePrepare(YouKnowEngine& engine) noexcept
     {
-        // 2026-11-14: selects the owner-chosen upper positive source-resistance
-        // root (~95.66k, Docs/decisions.md) of the SUB-endpoint quadratic.
-        const auto mixer = CoupledSubMixer::evidenceCalibration();
+        // Selects the physically balanced lower positive source-resistance root
+        // (~4.98k, OQ-15) of the SUB-endpoint quadratic, avoiding UpperRoot's
+        // -15.5 dBc pulse f0/2 bleed and ~9 dB mixed-pad low-end sag.
+        const auto mixer = CoupledSubMixer::evidenceCalibration(
+            CoupledSubMixer::SourcePrior::LowerRoot);
         if (!ProductFidelityProfile::tryConfigureBeforePrepare(engine, &mixer))
             return false;
         // Panasonic MN3009 p-channel MOSFET square-law and Roland p. 19 -8.3 V

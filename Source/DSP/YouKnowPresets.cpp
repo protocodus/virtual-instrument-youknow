@@ -398,7 +398,7 @@ constexpr std::array<float, presetCount> factoryVolume {{
 }};
 
 // Static product Output Trim measured with Tools/CalibratePresets.cpp on
-// 2026-11-14: identical full scores in BOTH Direct and Original playback,
+// 2026-12-13: identical full scores in BOTH Direct and Original playback,
 // 48 kHz/1x, Poly/Cubic/Normal and Aging 50%. The 17-preset smoke set also
 // covers 44.1/96 kHz. One gain per preset centres its raw RMS extrema across
 // these renders: -36 - (min + max)/2, rounded to 0.001 dB. The -1 dBFS peak
@@ -410,31 +410,31 @@ constexpr std::array<float, presetCount> factoryVolume {{
 // convention, not an estimate of hardware gain. Re-render --check in BOTH
 // modes after changing these tables; never infer a saved session's trim from
 // its program ID or rewrite it when changing playback mode.
-// Recalibrated across all 144 bundled sounds for the 1.4.9 coupled source-mixer
-// upper resistance prior (Rs = 95.66 kOhm); every analog Volume position and
-// every tone byte remain unchanged.
+// Recalibrated across all 144 bundled sounds for the coupled source-mixer
+// lower resistance prior (OQ-15, Rs = 4.98 kOhm); every analog Volume position
+// and every tone byte remain unchanged.
 constexpr std::array<float, presetCount> factoryOutputTrimDb {{
-    -2.182f, -2.976f, 0.382f, 5.625f, -2.284f, -7.437f, -5.243f, -3.941f,
-    -6.607f, -8.412f, -5.119f, -7.181f, -5.551f, -1.214f, 4.540f, -3.093f,
-    -3.358f, -9.043f, 0.154f, -6.775f, -7.347f, -6.766f, 4.589f, -5.161f,
-    -0.219f, 5.240f, -5.032f, -2.331f, 0.987f, -6.865f, -5.594f, -6.433f,
-    -5.222f, -6.429f, -6.506f, -3.646f, -5.239f, -7.126f, -8.850f, -2.440f,
-    -5.055f, 1.304f, -6.229f, -5.562f, -4.959f, -4.673f, -1.379f, -8.497f,
-    -5.655f, -0.074f, -3.438f, -4.121f, -6.306f, -7.694f, -6.079f, -8.418f,
-    -7.412f, -3.257f, -5.770f, 3.888f, -7.781f, 10.482f, -3.765f, 1.921f,
-    -7.449f, -4.817f, -6.221f, -8.473f, 2.645f, -3.988f, -2.917f, -5.747f,
-    -4.007f, 2.539f, -3.012f, 3.414f, -5.545f, -3.559f, 2.563f, -7.942f,
-    -5.102f, -6.711f, 10.319f, -5.924f, -7.759f, 0.092f, -6.839f, -5.906f,
-    -7.950f, 4.396f, -5.577f, -0.417f, -9.911f, -1.685f, -5.453f, -8.418f,
-    4.552f, -7.981f, -0.987f, -5.177f, -3.466f, -6.588f, -5.770f, -3.659f,
-    -3.380f, -0.700f, -6.074f, -5.873f, -6.571f, -2.456f, -4.711f, -6.371f,
-    -1.251f, -4.221f, -5.376f, 0.032f, -2.978f, -5.846f, 1.584f, -7.206f,
-    -7.709f, -4.914f, -7.494f, -6.220f, -5.397f, -0.482f, -7.517f, -6.212f,
+    -2.179f, -7.331f, 0.382f, 5.625f, -2.178f, -6.287f, -5.943f, -3.199f,
+    -6.018f, -6.924f, -4.436f, -6.288f, -5.321f, -1.354f, 3.796f, -3.531f,
+    -3.499f, -7.621f, -3.594f, -6.761f, -7.869f, -6.733f, 4.590f, -5.828f,
+    -0.848f, 5.240f, -5.234f, -2.325f, 0.985f, -6.314f, -7.340f, -5.463f,
+    -5.826f, -6.812f, -6.505f, -2.188f, -7.009f, -7.495f, -8.225f, -2.436f,
+    -4.095f, 1.305f, -5.536f, -5.717f, -5.096f, -4.759f, -1.439f, -6.884f,
+    -4.289f, -0.288f, -3.066f, -3.505f, -4.310f, -7.901f, -4.583f, -7.614f,
+    -7.424f, -3.293f, -5.560f, 3.805f, -7.730f, 10.259f, -2.688f, 2.133f,
+    -7.418f, -4.816f, -6.857f, -7.867f, 3.059f, -4.543f, -3.330f, -5.884f,
+    -4.349f, 1.797f, -4.069f, 2.745f, -7.705f, -3.897f, 2.557f, -7.973f,
+    -5.102f, -5.661f, 10.325f, -7.548f, -7.757f, 0.052f, -6.567f, -5.897f,
+    -7.943f, 4.384f, -7.635f, -0.492f, -9.951f, -2.315f, -5.993f, -7.846f,
+    4.371f, -7.975f, -0.987f, -5.227f, -3.397f, -7.619f, -5.767f, -3.690f,
+    -1.464f, -1.370f, -6.166f, -6.150f, -6.524f, -2.454f, -4.811f, -6.649f,
+    -1.250f, -4.155f, -5.375f, 0.032f, -2.978f, -5.589f, 1.520f, -7.787f,
+    -7.652f, -4.914f, -7.490f, -6.188f, -5.508f, -0.964f, -7.073f, -6.634f,
 }};
 
 constexpr std::array<float, productPresetCount> productOutputTrimDb {{
-    -1.797f, 7.456f, 1.417f, 4.636f, 0.754f, 9.427f, 6.241f, 1.352f,
-    -2.106f, -3.310f, 4.182f, -1.369f, -0.688f, 0.779f, -3.426f, -0.910f,
+    -0.440f, 9.124f, 1.437f, 4.626f, 0.190f, 8.762f, 2.990f, 0.680f,
+    -1.982f, -2.386f, 3.719f, -1.998f, -1.458f, 0.895f, -3.424f, -1.321f,
 }};
 
 struct BankStorage
