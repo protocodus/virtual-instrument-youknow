@@ -622,7 +622,7 @@ void testProductFidelitySurvivesHostLifecycle()
                     CoupledSubMixer::evidenceCalibration()),
                 "cannot configure the explicit candidate WAVE reference");
         expect (references[index]->configureChorusBbdTransferProfile (
-                    ChorusBbdTransferProfile::ServicedBiasEstimate),
+                    ChorusBbdTransferProfile::ServicedBiasAsymmetric),
                 "cannot configure the explicit candidate BBD reference");
         expect (references[index]->configureChorusBbdInsertionGainProfile (
                     ChorusBbdInsertionGainProfile::HoltersParkerJuno60Estimate),
