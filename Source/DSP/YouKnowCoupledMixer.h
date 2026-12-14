@@ -373,11 +373,11 @@ private:
             const double drive = offBranch ? railVolts : c.collectorOnVolts;
             const double diodeAmps = [&] {
                 if constexpr (usePrepared)
-                    return SubLevelDiodeLaw::forwardCurrent(drive - baseWave,
+                    return SubLevelDiodeLaw::forwardCurrentFast(drive - baseWave,
                         offBranch ? coefficients->effectiveOffBranch
                                   : coefficients->effectiveOnBranch);
                 else
-                    return SubLevelDiodeLaw::forwardCurrent(
+                    return SubLevelDiodeLaw::forwardCurrentFast(
                         drive - baseWave, branchOhms + 1.0 / baseG,
                         c.diodeSlopeVolts, c.diodeReferenceAmps, c.diodeDropVolts);
             }();
@@ -390,10 +390,10 @@ private:
         double off = 0.0, on = 0.0;
         const auto branchCurrent = [&](double voltage, bool offBranch) {
             if constexpr (usePrepared)
-                return SubLevelDiodeLaw::forwardCurrent(voltage,
+                return SubLevelDiodeLaw::forwardCurrentFast(voltage,
                     offBranch ? coefficients->offBranch : coefficients->onBranch);
             else
-                return SubLevelDiodeLaw::forwardCurrent(voltage,
+                return SubLevelDiodeLaw::forwardCurrentFast(voltage,
                     offBranch ? pullupOhms + seriesOhms : seriesOhms,
                     c.diodeSlopeVolts, c.diodeReferenceAmps, c.diodeDropVolts);
         };

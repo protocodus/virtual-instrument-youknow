@@ -187,7 +187,7 @@ public:
             };
         }
     }
-    [[nodiscard]] double emitterAmpsAtCharge(double charge, double celsius,
+    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double emitterAmpsAtCharge(double charge, double celsius,
                                             CurrentCache* cache = nullptr) const noexcept
     {
         return cache ? sampleCached(charge, celsius, *cache) : sample(charge, celsius, true);
@@ -201,7 +201,7 @@ public:
         return control - EvidenceVcaCalibration::inputOhms
             * emitterAmpsAtControl(control, celsius) / span_;
     }
-    [[nodiscard]] double controlAtCharge(double charge, double celsius,
+    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double controlAtCharge(double charge, double celsius,
                                          CurrentCache* cache = nullptr) const noexcept
     {
         return charge + EvidenceVcaCalibration::inputOhms
@@ -215,6 +215,23 @@ public:
         if (!(seconds > 0.0)) return charge;
         const int stepCount = protocodus::dsp::math::Max(steps, 1);
         const double dt = stepCount == 1 ? seconds : seconds / stepCount;
+        // Hoist thermal/geometry mapping once across all RK4 stages and steps,
+        // avoiding per-stage cache validation and lastCharge writes.
+        double vtOverR {}, vSlope {}, vOffset {};
+        if (cache)
+        {
+            ensureMapping(celsius, *cache);
+            vtOverR = cache->vtOverR;
+            vSlope = cache->vSlope;
+            vOffset = cache->vOffset;
+        }
+        else
+        {
+            const auto mapping = mappingFor(celsius, EvidenceVcaCalibration::emitterOhms);
+            vtOverR = mapping.vtOverR;
+            vSlope = mapping.vSlope;
+            vOffset = mapping.vOffset;
+        }
         // The four RK stages are one serial chain. Multiplying by these fixed
         // reciprocals instead of dividing by the RC products keeps divider
         // latency off that chain; the results differ only in final-bit
@@ -222,8 +239,10 @@ public:
         constexpr double inverseInputTime =
             1.0 / (EvidenceVcaCalibration::inputOhms * capacitanceFarads);
         const auto derivative = [&](double q, double target) noexcept {
+            const double clampedQ = protocodus::dsp::math::Clamp(q, minimumCharge, maximumCharge);
+            const double emitterAmps = vtOverR * evalOmega(vOffset + vSlope * clampedQ);
             return (protocodus::dsp::math::Clamp(target, 0.0, 1.0) - q) * inverseInputTime
-                - emitterAmpsAtCharge(q, celsius, cache) * inverseSpanCapacitance_;
+                - emitterAmps * inverseSpanCapacitance_;
         };
         for (int step = 0; step < stepCount; ++step)
         {
@@ -306,24 +325,49 @@ private:
     }
     [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double evalOmega(double v) const noexcept
     {
-        if (!(v >= omegaMin && v <= omegaMax))
-            return wrightOmega(v);
-        const double u = (v - omegaMin) * omegaInvStep;
-        const int cell = protocodus::dsp::math::Min(static_cast<int>(u), omegaSteps - 1);
-        const auto index = static_cast<std::size_t>(cell);
-        const double f = u - static_cast<double>(cell);
-        const double oneMinusF = 1.0 - f;
-        const auto& a = omegaTable_[index];
-        const auto& b = omegaTable_[index + 1u];
-        const double diff = b.value - a.value;
-        return a.value + f * diff
-            + (f * oneMinusF) * (oneMinusF * a.scaledSlope - f * b.scaledSlope + (2.0 * f - 1.0) * diff);
+        if (v >= omegaMin && v <= omegaMax)
+        {
+            const double u = (v - omegaMin) * omegaInvStep;
+            const int cell = protocodus::dsp::math::Min(static_cast<int>(u), omegaSteps - 1);
+            const auto index = static_cast<std::size_t>(cell);
+            const double f = u - static_cast<double>(cell);
+            const double oneMinusF = 1.0 - f;
+            const auto& a = omegaTable_[index];
+            const auto& b = omegaTable_[index + 1u];
+            const double diff = b.value - a.value;
+            return a.value + f * diff
+                + (f * oneMinusF) * (oneMinusF * a.scaledSlope - f * b.scaledSlope + (2.0 * f - 1.0) * diff);
+        }
+        if (v > omegaMax && v < 1.0e100)
+        {
+            // Asymptotic expansion y0 = v - L + L/v with degree-8 Taylor ln(1 - t)
+            // and 1 Newton refinement avoids the 12-iteration loop + extra Log for
+            // all physical sustained VCA states (v ~ 240..400), accurate to < 4e-15.
+            const double l = protocodus::dsp::math::Log(v);
+            const double lOverV = l / v;
+            const double y0 = v - l + lOverV;
+            const double t = (l - lOverV) / v;
+            const double t2 = t * t;
+            const double t4 = t2 * t2;
+            const double p01 = 1.0 + 0.5 * t;
+            const double p23 = (1.0 / 3.0) + 0.25 * t;
+            const double p45 = 0.2 + (1.0 / 6.0) * t;
+            const double p67 = (1.0 / 7.0) + 0.125 * t;
+            const double ln1mt = -t * ((p01 + t2 * p23) + t4 * (p45 + t2 * p67));
+            const double res = (y0 - v) + l + ln1mt;
+            return y0 - res * (y0 / (y0 + 1.0));
+        }
+        if (v < omegaMin && v >= -745.0)
+        {
+            const double e = protocodus::dsp::math::Exp(v);
+            if (e == 0.0)
+                return 0.0;
+            return e * (1.0 - e * (1.0 - 1.5 * e));
+        }
+        return wrightOmega(v);
     }
-    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double sampleCached(double charge, double celsius,
-                                                                CurrentCache& cache) const noexcept
+    YOUKNOW_VCA_ALWAYS_INLINE void ensureMapping(double celsius, CurrentCache& cache) const noexcept
     {
-        if (cache.lastValid && cache.lastCharge == charge && cache.celsius == celsius && cache.span == span_)
-            return cache.lastEmitter;
         if (!cache.valid || cache.celsius != celsius || cache.span != span_)
         {
             const auto mapping = mappingFor(celsius, EvidenceVcaCalibration::emitterOhms);
@@ -335,6 +379,13 @@ private:
             cache.valid = true;
             cache.lastValid = false;
         }
+    }
+    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double sampleCached(double charge, double celsius,
+                                                                CurrentCache& cache) const noexcept
+    {
+        if (cache.lastValid && cache.lastCharge == charge && cache.celsius == celsius && cache.span == span_)
+            return cache.lastEmitter;
+        ensureMapping(celsius, cache);
         const double clamped = protocodus::dsp::math::Clamp(charge, minimumCharge, maximumCharge);
         const double result = cache.vtOverR * evalOmega(cache.vOffset + cache.vSlope * clamped);
         cache.lastCharge = charge;
