@@ -189,18 +189,18 @@ struct OtaShotNoise {
         // This changes neither the physical interval nor its diffusion law.
         std::array<Matrix,9> coefficients{};
         for(std::size_t i=0;i<4;++i)coefficients[0][i][i]=1;
-        for(int order=1;order<=8;++order) {
+        for(std::size_t order=1;order<=8;++order) {
             const auto& previous=coefficients[order-1];
             auto& current=coefficients[order];
             for(std::size_t i=0;i<4;++i)for(std::size_t j=0;j<4;++j)
                 current[i][j]=(a[i][i]*previous[i][j]
-                    +a[i][(i+3)&3]*previous[(i+3)&3][j])/order;
+                    +a[i][(i+3)&3]*previous[(i+3)&3][j])/static_cast<double>(order);
         }
         const auto exponential=[&](double position) {
             Matrix f=coefficients[8];
             for(int order=7;order>=0;--order)
                 for(std::size_t i=0;i<4;++i)for(std::size_t j=0;j<4;++j)
-                    f[i][j]=coefficients[order][i][j]+position*f[i][j];
+                    f[i][j]=coefficients[static_cast<std::size_t>(order)][i][j]+position*f[i][j];
             return f;
         };
         // Positive four-node Gauss--Legendre integration of F(t)D F(t)':
@@ -219,7 +219,7 @@ struct OtaShotNoise {
         if(squares>0){auto f=coefficients[0];
             // At position one, ascending coefficient addition retains the
             // original endpoint exponential's operation order for doubling.
-            for(int order=1;order<=8;++order)
+            for(std::size_t order=1;order<=8;++order)
                 for(std::size_t i=0;i<4;++i)for(std::size_t j=0;j<4;++j)
                     f[i][j]+=coefficients[order][i][j];
             for(int square=0;square<squares;++square){const auto propagated=multiply(multiply(f,q),transpose(f));

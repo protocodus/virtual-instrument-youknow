@@ -47,7 +47,7 @@ public:
         switchWindowSeconds_ = 10.0 * fastTau;
         switchSteps_ = protocodus::dsp::math::Clamp(
             static_cast<int>(protocodus::dsp::math::Ceil(10.0 / (rate * fastTau))), 1, 4096);
-        for (int mode = 0; mode != 4; ++mode)
+        for (std::size_t mode = 0; mode != 4; ++mode)
         {
             ordinary_[mode] = makeKernel(mode, resistance, 1.0 / rate);
             switching_[mode] = makeKernel(mode, resistance, 1.0 / (rate * switchSteps_));
@@ -117,73 +117,79 @@ private:
     double intervalSeconds_ {}, switchWindowSeconds_ {}, switchRemainingSeconds_ {};
     int previousMode_ {-1}, switchSteps_ {1};
 
-    static Kernel makeKernel(int mode, double ron, double h) noexcept
+    static Kernel makeKernel(std::size_t mode, double ron, double h) noexcept
     {
         // Midpoint nodes: common, Y0, C11-right, Y1, C10-right, Y2, Y3, N.
         // Each capacitor carries its physical start-of-interval voltage.
         // Midpoint I = 2C/h * (Vmid - Vstart); Vnext = 2Vmid - Vstart.
-        constexpr int nodes = 8, columns = nodes + stores + 1;
+        constexpr std::size_t nodes = 8, columns = nodes + stores + 1;
         std::array<std::array<double, columns>, nodes> a {};
-        const auto resistor = [&](int p, int q, double r) {
+        const auto resistor = [&](std::size_t p, int q, double r) {
             const double g = 1.0 / r;
             a[p][p] += g;
-            if (q >= 0) { a[q][q] += g; a[p][q] -= g; a[q][p] -= g; }
+            if (q >= 0)
+            {
+                const auto qu = static_cast<std::size_t>(q);
+                a[qu][qu] += g; a[p][qu] -= g; a[qu][p] -= g;
+            }
         };
         resistor(0, -1, 33000);
         resistor(1, -1, 1e6); resistor(3, -1, 1e6);
-        for (int node : {2, 4, 5, 6}) resistor(node, -1, 47000);
+        for (std::size_t node : {2u, 4u, 5u, 6u}) resistor(node, -1, 47000);
         resistor(6, 7, 47000);
         constexpr std::array<int, 4> selected {6, 5, 3, 1};
         resistor(0, selected[mode], ron);
         // p=-2 denotes the driven source, q=-1 denotes ground.
         constexpr std::array<int, stores> p {-2, 1, 3, 6, 7}, q {0, 2, 4, 7, -1};
         constexpr State capacitance {10e-6, 4.7e-9, 15e-9, 47e-9, 10e-9};
-        for (int c = 0; c != stores; ++c)
+        for (std::size_t c = 0; c != stores; ++c)
         {
             const double g = 2.0 * capacitance[c] / h;
             if (p[c] >= 0)
             {
-                a[p[c]][p[c]] += g; a[p[c]][nodes + c] += g;
-                if (q[c] >= 0) a[p[c]][q[c]] -= g;
+                const auto pu = static_cast<std::size_t>(p[c]);
+                a[pu][pu] += g; a[pu][nodes + c] += g;
+                if (q[c] >= 0) a[pu][static_cast<std::size_t>(q[c])] -= g;
             }
             if (q[c] >= 0)
             {
-                a[q[c]][q[c]] += g; a[q[c]][nodes + c] -= g;
-                if (p[c] >= 0) a[q[c]][p[c]] -= g;
-                else if (p[c] == -2) a[q[c]][columns - 1] += g;
+                const auto qu = static_cast<std::size_t>(q[c]);
+                a[qu][qu] += g; a[qu][nodes + c] -= g;
+                if (p[c] >= 0) a[qu][static_cast<std::size_t>(p[c])] -= g;
+                else if (p[c] == -2) a[qu][columns - 1] += g;
             }
         }
         // Fixed-size partial-pivot Gauss-Jordan elimination, setup only.
-        for (int c = 0; c != nodes; ++c)
+        for (std::size_t c = 0; c != nodes; ++c)
         {
-            int pivot = c;
-            for (int row = c + 1; row != nodes; ++row)
+            std::size_t pivot = c;
+            for (std::size_t row = c + 1; row != nodes; ++row)
                 if (protocodus::dsp::math::Abs(a[row][c]) > protocodus::dsp::math::Abs(a[pivot][c])) pivot = row;
             std::swap(a[c], a[pivot]);
             const double diagonal = a[c][c];
-            for (int col = c; col != columns; ++col) a[c][col] /= diagonal;
-            for (int row = 0; row != nodes; ++row)
+            for (std::size_t col = c; col != columns; ++col) a[c][col] /= diagonal;
+            for (std::size_t row = 0; row != nodes; ++row)
                 if (row != c)
                 {
                     const double factor = a[row][c];
-                    for (int col = c; col != columns; ++col) a[row][col] -= factor * a[c][col];
+                    for (std::size_t col = c; col != columns; ++col) a[row][col] -= factor * a[c][col];
                 }
         }
         Kernel k;
-        for (int c = 0; c != stores; ++c)
-            for (int v = 0; v != stores + 1; ++v)
+        for (std::size_t c = 0; c != stores; ++c)
+            for (std::size_t v = 0; v != stores + 1; ++v)
             {
                 double mid = 0;
-                if (p[c] >= 0) mid += a[p[c]][nodes + v];
+                if (p[c] >= 0) mid += a[static_cast<std::size_t>(p[c])][nodes + v];
                 else if (p[c] == -2 && v == stores) mid += 1;
-                if (q[c] >= 0) mid -= a[q[c]][nodes + v];
+                if (q[c] >= 0) mid -= a[static_cast<std::size_t>(q[c])][nodes + v];
                 if (v == stores) k.input[c] = 2 * mid;
                 else k.transition[c][v] = 2 * mid - (c == v ? 1 : 0);
             }
-        for (int v = 0; v != stores + 1; ++v)
+        for (std::size_t v = 0; v != stores + 1; ++v)
         {
             double direct = 0;
-            for (int node : {2, 4, 5, 6}) direct += a[node][nodes + v];
+            for (std::size_t node : {2u, 4u, 5u, 6u}) direct += a[node][nodes + v];
             if (v == stores) { k.directInput = direct; k.boostInput = a[7][nodes + v]; }
             else { k.direct[v] = direct; k.boostNode[v] = a[7][nodes + v]; }
         }
@@ -197,11 +203,11 @@ private:
     {
         double direct = k.directInput * input, n = k.boostInput * input;
         State next {};
-        for (int i = 0; i != stores; ++i)
+        for (std::size_t i = 0; i != stores; ++i)
         {
             direct += k.direct[i] * voltage_[i]; n += k.boostNode[i] * voltage_[i];
             next[i] = k.input[i] * input;
-            for (int j = 0; j != stores; ++j) next[i] += k.transition[i][j] * voltage_[j];
+            for (std::size_t j = 0; j != stores; ++j) next[i] += k.transition[i][j] * voltage_[j];
         }
         const double leak = k.feedbackLeak * leakScale_, drive = k.feedbackDrive * driveScale_;
         double c6 = (feedbackVoltage_ + drive * n) / (1 + leak);

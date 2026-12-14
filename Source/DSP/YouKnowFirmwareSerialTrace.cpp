@@ -67,17 +67,17 @@ struct StreamCpu {
     unsigned bc() const { return b * 256 + c; }
     unsigned de() const { return d * 256 + e; }
     unsigned hl() const { return h * 256 + l; }
-    void bc(unsigned v) {
-        b = (v >> 8) & 255;
-        c = v & 255;
+    void bc(unsigned value) {
+        b = (value >> 8) & 255;
+        c = value & 255;
     }
-    void de(unsigned v) {
-        d = (v >> 8) & 255;
-        e = v & 255;
+    void de(unsigned value) {
+        d = (value >> 8) & 255;
+        e = value & 255;
     }
-    void hl(unsigned v) {
-        h = (v >> 8) & 255;
-        l = v & 255;
+    void hl(unsigned value) {
+        h = (value >> 8) & 255;
+        l = value & 255;
     }
     void push(unsigned value) {
         pushByte(value >> 8);
@@ -190,9 +190,9 @@ struct StreamCpu {
                  (address - 0xff71) / 2);
     }
     unsigned add(unsigned x, unsigned y, unsigned mask) {
-        unsigned v = x + y;
-        carry = v > mask;
-        return v & mask;
+        unsigned sum = x + y;
+        carry = sum > mask;
+        return sum & mask;
     }
     unsigned sub(unsigned x, unsigned y, unsigned mask) {
         carry = x < y;
@@ -354,9 +354,9 @@ struct StreamCpu {
             skip = a > x;
             break;
         case Op::INRW_wa: {
-            unsigned v = (read(0xff00 + x) + 1) & 255;
-            write(0xff00 + x, v);
-            skip = v == 0;
+            unsigned updated = (read(0xff00 + x) + 1) & 255;
+            write(0xff00 + x, updated);
+            skip = updated == 0;
         } break;
         case Op::INX_DE:
             de(de() + 1);

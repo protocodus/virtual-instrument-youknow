@@ -89,6 +89,12 @@ see [local listening renders](#local-listening-renders).
   (`0.279×–0.558×` RT for 0–6 voices) and `4×` `YouKnow.CpuBudget`
   (`1.0151×–1.1706×` RT, with U12 block-share warnings noted honestly)
   measurements.
+- **1D Wright-Omega VCA thermal table & build hygiene.** Replaced the `7.865 MB`
+  2D `VcaJunctionTemperature` lookup table with a `240×` smaller `32 KiB` 1D
+  2,049-node Hermite Wright-Omega table (`6.28e-7` max relative error,
+  `0.018 µV` `48 kHz` KCL error, cutting Rack Extension `.u45` size by
+  `56.4%`), fixed Linux GCC `-fPIC` inlining and `-ffp-contract=off` frozen-table
+  determinism, and cleared `-Wshadow` / conversion warnings and unused files.
 - **Eight vintage-default expressive & playability extensions (`55 → 63`
   public parameters: `52` automatable, `11` switches).** Adds `Aftertouch
   VCF/VCA/LFO` (MIDI Channel Pressure, reset by CC 121), independent

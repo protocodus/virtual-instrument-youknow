@@ -101,7 +101,7 @@ public:
         if (!(control > .001f)) return 0;
         const double position = protocodus::dsp::math::Clamp(static_cast<double>(control), 0.0, 1.0) * tableSteps;
         const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(position), tableSteps - 1));
-        return gain_[index] + static_cast<float>(position - index) * (gain_[index + 1] - gain_[index]);
+        return gain_[index] + static_cast<float>(position - static_cast<double>(index)) * (gain_[index + 1] - gain_[index]);
     }
     [[nodiscard]] double turnOnVolts() const noexcept
     {

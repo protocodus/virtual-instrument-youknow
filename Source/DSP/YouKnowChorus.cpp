@@ -3796,11 +3796,11 @@ void Chorus::advanceClockMuteDrive(bool commandMute) noexcept
     using State = std::array<double, 4>;
     State state {{ muteDriveNodeVolts_, muteDriveHoldVolts_, clockMuteVolts_, 1.0 }};
     const State input = state;
-    const auto apply = [](const FixedMatrix<4>& matrix, const State& input) {
+    const auto apply = [](const FixedMatrix<4>& matrix, const State& value) {
         State result {};
         for (std::size_t row = 0; row < 4; ++row)
             for (std::size_t column = 0; column < 4; ++column)
-                result[row] += matrix[row][column] * input[column];
+                result[row] += matrix[row][column] * value[column];
         return result;
     };
     // Fractional intervals are needed at the three junction crossings and
@@ -3808,9 +3808,9 @@ void Chorus::advanceClockMuteDrive(bool commandMute) noexcept
     // A 12-term exponential action is converged on the supported >=8 kHz
     // grid (fastest RC ~0.7 ms), without constructing matrices on the callback.
     const auto fractional = [&](const FixedMatrix<4>& generator,
-                                const State& input, double fraction) {
-        State result = input;
-        State term = input;
+                                const State& value, double fraction) {
+        State result = value;
+        State term = value;
         for (int order = 1; order <= 12; ++order)
         {
             term = apply(generator, term);

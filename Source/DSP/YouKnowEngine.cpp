@@ -3972,9 +3972,9 @@ float YouKnowEngine::OtaCascade::process(float input, float omegaStep,
     }
     std::array<double, pointCount> loopHeadroomAt;
     std::array<double, pointCount> inverseLoopHeadroomAt;
-    const auto loopHeadroomForNode = [&](double headroom) {
+    const auto loopHeadroomForNode = [&](double stageHeadroom) {
         return resonanceHeadroomFollowsStage
-            ? resonanceHeadroomFor(headroom)
+            ? resonanceHeadroomFor(stageHeadroom)
             : static_cast<double>(
                 VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
     };
@@ -4169,10 +4169,10 @@ float YouKnowEngine::OtaCascade::process(float input, float omegaStep,
                                     double drive, std::size_t point) {
             std::array<double, 4> result {};
             const double runningHeadroom = headroomAt[point];
-            const auto normalise = [&](double input) {
+            const auto normalise = [&](double stageInput) {
                 if constexpr (useReciprocal)
-                    return input * inverseHeadroomAt[point];
-                return input / runningHeadroom;
+                    return stageInput * inverseHeadroomAt[point];
+                return stageInput / runningHeadroom;
             };
 #if defined(YOUKNOW_WORK_AUDIT)
             YOUKNOW_COUNT_DOMAIN_WORK(vcfRhsEvaluations, 1);
@@ -12582,8 +12582,8 @@ float YouKnowEngine::finishVoiceFilter(Voice& voice,
                         evidenceVca, headroom](float volts) noexcept {
         if (!saturate) return volts;
         if (!evidenceVca) return VoiceVcaSignalLaw::shape(volts);
-        const double drive = static_cast<double>(volts) / headroom;
-        return static_cast<float>(headroom * protocodus::dsp::math::TanhFast(drive));
+        const double normalisedDrive = static_cast<double>(volts) / headroom;
+        return static_cast<float>(headroom * protocodus::dsp::math::TanhFast(normalisedDrive));
     };
     // This fixed gain was formerly lost when the physical BA662 law was
     // normalized to unity. Apply it in volts before the 2.6-V model-unit

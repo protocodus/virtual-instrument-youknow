@@ -128,7 +128,7 @@ public:
         const double position = control * tableSteps;
         const auto index = static_cast<std::size_t>(position);
         const auto& values = table();
-        return values[index] + static_cast<float>(position - index)
+        return values[index] + static_cast<float>(position - static_cast<double>(index))
             * (values[index + 1] - values[index]);
     }
 };

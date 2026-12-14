@@ -45,7 +45,7 @@ package includes VST3, CLAP and Standalone; the current CI build uses Ubuntu 24.
 ### In your music host
 
 Restart your music host after installation and rescan its plug-ins if needed.
-Choose VST3 on any supported platform, AU on macOS or CLAP on macOS/Windows,
+Choose VST3 on any supported platform, AU on macOS or CLAP on macOS, Windows or Linux,
 according to the formats your host supports.
 
 ## Play your first sound
@@ -93,6 +93,10 @@ and modulation positions. Save your work before replacing a sound.
 - **CHARACTER**, **AGING**, **HISS**, **VELOCITY** and **VOICES** adjust the model
   and playing response. Aging defaults to 50%; zero represents a freshly serviced
   instrument. Six voices is the standard polyphonic setup.
+- **Aftertouch, Velocity, Unison & Mono Chorus (`1.5.0`)** add vintage-default
+  (`0%` / `Free` / `Off`) expressive modulation (`Aftertouch VCF/VCA/LFO`,
+  `Velocity VCF/PWM`), phase-synced and stereo-spread Unison (`Unison Phase`,
+  `Unison Spread`), and monaural chorus folding (`Chorus Mono`).
 
 Hover over a control or reach it with Tab for its description and current value.
 

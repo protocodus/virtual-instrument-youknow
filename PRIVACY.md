@@ -8,7 +8,7 @@ network-based licensing, or built-in crash-report upload. The plug-ins and
 standalone application do not intentionally send audio, MIDI, presets, device
 identifiers, or usage data to Protocodus.
 
-Audio and MIDI are processed on the user's Mac. A DAW may store YouKnow
+Audio and MIDI are processed locally on the user's computer. A DAW may store YouKnow
 parameter state in its project or preset files. LOAD reads a `.syx` file chosen
 by the user, and SAVE writes a `.syx` file to a user-selected location. The
 standalone application uses the audio and MIDI devices selected by the user.

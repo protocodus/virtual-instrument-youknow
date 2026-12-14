@@ -31,7 +31,7 @@ namespace youknow
 
 [[nodiscard]] inline double inlineFloor(double value) noexcept { return protocodus::dsp::math::Floor(value); }
 
-[[nodiscard]] inline float inlineFloor(float value) noexcept { return protocodus::dsp::math::Floor(value); }
+[[nodiscard]] inline float inlineFloor(float value) noexcept { return static_cast<float>(protocodus::dsp::math::Floor(static_cast<double>(value))); }
 
 [[nodiscard]] inline double inlineCopysign(double magnitude, double sign) noexcept
 {
