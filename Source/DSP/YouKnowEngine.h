@@ -3596,6 +3596,25 @@ private:
         float resonanceOtaOffset { 0.0f };
         // Signed, unbiased draw for each stage's integrating capacitor.
         std::array<float, 4> vcfStageGErrors {};
+        struct IslandCache
+        {
+            float character {};
+            float vcaHeadroom { 1.0f };
+            float serviceGain { 1.0f };
+            float kelvin { 298.15f };
+            float serviceLoopHeadroom { 1.0f };
+            float peakTailAmps {};
+            float johnsonScale { 1.0f };
+            float compensation {};
+            float resonanceOffset {};
+            std::array<float, 4> offset {};
+            std::array<float, 4> gScale { 1.0f, 1.0f, 1.0f, 1.0f };
+            std::uint32_t flags {};
+            VcfTanhMode tanhMode { VcfTanhMode::Exact };
+            VcfSolverMode solverMode {};
+            float temperatureFraction { -1.0f };
+            bool valid { false };
+        } islandCache {};
     };
 
     struct SteadyDcoCycle
@@ -3657,7 +3676,8 @@ private:
         enum Flag : std::uint32_t {
             Early = 1u, FollowHeadroom = 2u, Johnson = 4u, Shot = 8u,
             Mirror = 16u, TailMirror = 32u, EvidenceVca = 64u,
-            Saturate = 128u, CubicEarly = 256u, ShotFrame = 512u
+            Saturate = 128u, CubicEarly = 256u, ShotFrame = 512u,
+            UniformOmega = 1024u, UniformFeedback = 2048u
         };
         std::uint32_t flags {};
         VcfTanhMode tanhMode { VcfTanhMode::Exact };
@@ -4157,6 +4177,10 @@ private:
         Voice& voice, const VoiceFilterFrame& frame, float filtered,
         const VoiceFilterIslandContext* context = nullptr) noexcept;
     [[nodiscard]] bool voiceFilterRateIslandEnabled() const noexcept;
+    void refreshVoiceCardIslandCache(int cardIndex) noexcept;
+    void populateVoiceFilterIslandContext(
+        Voice& voice, const VoiceFilterFrame& frame,
+        VoiceFilterIslandContext& context, bool preservePrehistory) noexcept;
     [[nodiscard]] VoiceFilterIslandContext prepareVoiceFilterIslandContext(
         Voice& voice, const VoiceFilterFrame& frame) noexcept;
     void resumeVoiceFilterIslandIfResting(Voice& voice, float input) noexcept;

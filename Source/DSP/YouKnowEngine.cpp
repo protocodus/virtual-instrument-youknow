@@ -6029,6 +6029,8 @@ void YouKnowEngine::refreshAgedUnitState() noexcept
 
 void YouKnowEngine::refreshVoiceCardStageTrims() noexcept
 {
+    for (auto& card : cards_)
+        card.islandCache.valid = false;
     // A differential pair's input offset has a population mean of zero: there
     // is no nominal V_os a calibrated model could carry, and no service step
     // trims one. The draw above is signed and unbiased, so the whole term is
@@ -6086,8 +6088,65 @@ void YouKnowEngine::refreshVoiceCardThermalScales() noexcept
         // Parameter edits can change the reference or enable switch even
         // when the running fraction is unchanged. Refresh before next use.
         cards_[static_cast<std::size_t>(index)].signalTemperatureFraction = -1.0f;
+        cards_[static_cast<std::size_t>(index)].islandCache.valid = false;
     }
     refreshCardJohnsonTemperatureScales();
+}
+
+void YouKnowEngine::refreshVoiceCardIslandCache(int cardIndex) noexcept
+{
+    using Context = VoiceFilterIslandContext;
+    const auto& parameters = activeParameters_;
+    auto& card = cards_[static_cast<std::size_t>(cardIndex)];
+    auto& cache = card.islandCache;
+    cache.character = parameters.calibration;
+    const bool evidence = parameters.enableEvidenceVcaCalibration;
+    const bool junction = voiceVcaJunctionTemperatureEnabled(parameters);
+    cache.vcaHeadroom = static_cast<float>(junction ? card.vcaJunctionHeadroomVolts
+        : evidence ? evidenceVcaCalibration().headroomVolts() : VoiceVcaSignalLaw::headroomVolts);
+    cache.serviceGain = parameters.enableVoiceVcaServiceGain
+        ? (junction ? card.vcaJunctionServiceGain : evidence
+            ? static_cast<float>(evidenceVcaCalibration().serviceGain()) : VoiceVcaSignalLaw::serviceGain())
+        : 1.0f;
+    cache.kelvin = voiceCardCelsius(parameters, cardIndex, thermalWarmupFraction_) + 273.15f;
+    cache.serviceLoopHeadroom = static_cast<float>(parameters.enableResonanceHeadroomTemperature
+        ? resonanceHeadroomFor(otaHeadroomVolts *
+            (voiceCardCelsius(parameters, cardIndex, 1.0f) + 273.15) / 298.15)
+        : VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
+    cache.peakTailAmps = static_cast<float>(junction
+        ? card.vcaJunctionServiceEmitterAmps * EvidenceVcaCalibration::beta / (EvidenceVcaCalibration::beta + 1.0)
+        : evidence ? evidenceVcaCalibration().referenceTailAmps()
+        : VoiceVcaSignalLaw::fullControlTailAmps / VoiceVcaControlLaw::gain(4064.0f / 4095.0f));
+    cache.johnsonScale = card.johnsonTemperatureScale;
+    cache.compensation = VoicedResonanceCompatibilityProfile::compensationCoefficient(
+        parameters.resonanceCompensationShape);
+    const float amount = parameters.enableVcfStageOffsets ? parameters.calibration : 0.0f;
+    cache.resonanceOffset = card.resonanceOtaOffset
+        * VoicedResonanceCompatibilityProfile::loopDividerRatio
+        * (parameters.enableResonanceOtaOffset ? parameters.calibration : 0.0f)
+        * (parameters.useBa662AResonanceOffsetEstimate ? 0.000250f / 0.0015f : 1.0f);
+    for (std::size_t stage = 0; stage < 4; ++stage)
+    {
+        cache.offset[stage] = card.vcfStageOffsets[stage] / stageAttenuation * amount;
+        cache.gScale[stage] = 1.0f + card.vcfStageGErrors[stage] * vcfStageCapacitorTolerance * amount;
+    }
+    std::uint32_t flags = 0u;
+    const auto flag = [&](bool on, Context::Flag f) { if (on) flags |= f; };
+    flag(parameters.enableVcfEarlyEffect, Context::Early);
+    flag(parameters.enableResonanceHeadroomTemperature, Context::FollowHeadroom);
+    flag(parameters.enableCardJohnsonFloor, Context::Johnson);
+    flag(parameters.enableOtaShotNoise, Context::Shot);
+    flag(parameters.enableVoiceIslandFrameShotCovariance, Context::ShotFrame);
+    flag(parameters.enableBa662OutputMirrorNoise, Context::Mirror);
+    flag(parameters.enableBa662TailMirrorNoise, Context::TailMirror);
+    flag(evidence, Context::EvidenceVca);
+    flag(parameters.enableVoiceVcaSignalSaturation, Context::Saturate);
+    flag(useCubicEarly_, Context::CubicEarly);
+    cache.flags = flags;
+    cache.tanhMode = parameters.vcfTanhMode;
+    cache.solverMode = parameters.vcfSolverMode;
+    cache.temperatureFraction = thermalWarmupFraction_;
+    cache.valid = true;
 }
 
 void YouKnowEngine::refreshVoiceCardSignalTemperature(int cardIndex) noexcept
@@ -7831,6 +7890,8 @@ void YouKnowEngine::setParameters(const EngineParameters& parameters,
     useCubicEarly_ =
         activeParameters_.vcfTanhMode != VcfTanhMode::Exact
         && activeParameters_.vcfFastEarlyMode == VcfFastEarlyMode::Cubic;
+    for (auto& card : cards_)
+        card.islandCache.valid = false;
     // Unit Character scales the stage offsets, so they follow the panel; the
     // aged-unit precompute follows only panel edits and reset, not note-ons.
     if (stageTrimsChanged)
@@ -12667,20 +12728,28 @@ void YouKnowEngine::resumeVoiceFilterIslandIfResting(Voice& voice,
     }
 }
 
-YouKnowEngine::VoiceFilterIslandContext
-YouKnowEngine::prepareVoiceFilterIslandContext(
-    Voice& voice, const VoiceFilterFrame& frame) noexcept
+void YouKnowEngine::populateVoiceFilterIslandContext(
+    Voice& voice, const VoiceFilterFrame& frame,
+    VoiceFilterIslandContext& context, bool preservePrehistory) noexcept
 {
     using Context = VoiceFilterIslandContext;
     const auto& parameters = activeParameters_;
-    const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
+    auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
+    if (!card.islandCache.valid || card.islandCache.temperatureFraction != thermalWarmupFraction_)
+        refreshVoiceCardIslandCache(voice.cardIndex);
+    const auto& cache = card.islandCache;
+    const bool needsReset = preservePrehistory
+        && !voice.islandControlPrimed && voice.filterIsland.frames == 0
+        && (!voice.islandWarmStart || voice.filterIsland.contexts.front().gScale.front() <= 0);
+
     const int factor = voiceVcaAntialiasKernel_.factor;
-    Context context;
     context.headroom = frame.headroom;
     context.gain = voice.active ? voice.vca : 0.0f;
     if (voice.active && parameters.enableVoiceVcaControlReconstruction)
         context.vcaControl = voice.vcaControlInterval;
-    context.character = parameters.calibration;
+    else
+        context.vcaControl = {};
+    context.character = cache.character;
     context.inputScale = voice.vcaInputTrim * card.signalVcaDriveScale;
     if (voice.islandCouplingBase != card.vcaInputCouplingG || voice.islandFactor != factor)
     {
@@ -12690,49 +12759,19 @@ YouKnowEngine::prepareVoiceFilterIslandContext(
         voice.islandFactor = factor;
     }
     context.couplingG = voice.islandCouplingLocal;
-    const bool evidence = parameters.enableEvidenceVcaCalibration;
-    const bool junction = voiceVcaJunctionTemperatureEnabled(parameters);
-    context.vcaHeadroom = static_cast<float>(junction ? card.vcaJunctionHeadroomVolts
-        : evidence ? evidenceVcaCalibration().headroomVolts() : VoiceVcaSignalLaw::headroomVolts);
-    context.serviceGain = parameters.enableVoiceVcaServiceGain
-        ? (junction ? card.vcaJunctionServiceGain : evidence
-            ? static_cast<float>(evidenceVcaCalibration().serviceGain()) : VoiceVcaSignalLaw::serviceGain())
-        : 1.0f;
-    context.kelvin = voiceCardCelsius(parameters, voice.cardIndex, thermalWarmupFraction_) + 273.15f;
-    context.serviceLoopHeadroom = static_cast<float>(parameters.enableResonanceHeadroomTemperature
-        ? resonanceHeadroomFor(otaHeadroomVolts *
-            (voiceCardCelsius(parameters, voice.cardIndex, 1.0f) + 273.15) / 298.15)
-        : VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
-    context.peakTailAmps = static_cast<float>(junction
-        ? card.vcaJunctionServiceEmitterAmps * EvidenceVcaCalibration::beta / (EvidenceVcaCalibration::beta + 1.0)
-        : evidence ? evidenceVcaCalibration().referenceTailAmps()
-        : VoiceVcaSignalLaw::fullControlTailAmps / VoiceVcaControlLaw::gain(4064.0f / 4095.0f));
-    context.johnsonScale = card.johnsonTemperatureScale;
-    context.compensation = VoicedResonanceCompatibilityProfile::compensationCoefficient(
-        parameters.resonanceCompensationShape);
-    const float amount = parameters.enableVcfStageOffsets ? parameters.calibration : 0.0f;
-    context.resonanceOffset = card.resonanceOtaOffset
-        * VoicedResonanceCompatibilityProfile::loopDividerRatio
-        * (parameters.enableResonanceOtaOffset ? parameters.calibration : 0.0f)
-        * (parameters.useBa662AResonanceOffsetEstimate ? 0.000250f / 0.0015f : 1.0f);
-    for (std::size_t stage = 0; stage < 4; ++stage)
-    {
-        context.offset[stage] = card.vcfStageOffsets[stage] / stageAttenuation * amount;
-        context.gScale[stage] = 1.0f + card.vcfStageGErrors[stage] * vcfStageCapacitorTolerance * amount;
-    }
-    const auto flag = [&](bool on, Context::Flag f) { if (on) context.flags |= f; };
-    flag(parameters.enableVcfEarlyEffect, Context::Early);
-    flag(parameters.enableResonanceHeadroomTemperature, Context::FollowHeadroom);
-    flag(parameters.enableCardJohnsonFloor, Context::Johnson);
-    flag(parameters.enableOtaShotNoise, Context::Shot);
-    flag(parameters.enableVoiceIslandFrameShotCovariance, Context::ShotFrame);
-    flag(parameters.enableBa662OutputMirrorNoise, Context::Mirror);
-    flag(parameters.enableBa662TailMirrorNoise, Context::TailMirror);
-    flag(evidence, Context::EvidenceVca);
-    flag(parameters.enableVoiceVcaSignalSaturation, Context::Saturate);
-    flag(useCubicEarly_, Context::CubicEarly);
-    context.tanhMode = parameters.vcfTanhMode;
-    context.solverMode = parameters.vcfSolverMode;
+    context.vcaHeadroom = cache.vcaHeadroom;
+    context.serviceGain = cache.serviceGain;
+    context.kelvin = cache.kelvin;
+    context.serviceLoopHeadroom = cache.serviceLoopHeadroom;
+    context.peakTailAmps = cache.peakTailAmps;
+    context.johnsonScale = cache.johnsonScale;
+    context.compensation = cache.compensation;
+    context.resonanceOffset = cache.resonanceOffset;
+    context.offset = cache.offset;
+    context.gScale = cache.gScale;
+    context.tanhMode = cache.tanhMode;
+    context.solverMode = cache.solverMode;
+
     // A converter event already carries the exact C61 control trajectory.
     // Between writes, use only history from this uninterrupted RC segment;
     // its bounded causal cubic avoids linearising a curved cutoff again.
@@ -12745,34 +12784,76 @@ YouKnowEngine::prepareVoiceFilterIslandContext(
                 || card.driftValue != voice.islandCutoffDrift);
         voice.islandCutoffDrift = card.driftValue;
     }
-    for (std::size_t point = 0; point < context.omega.size(); ++point)
+    const auto allSameFloatBits = [](const std::array<float, 7>& values) noexcept {
+        const auto firstBits = bitCast<std::uint32_t>(values[0]);
+        for (std::size_t p = 1; p < 7; ++p)
+            if (bitCast<std::uint32_t>(values[p]) != firstBits)
+                return false;
+        return true;
+    };
+    bool uniformOmega = false;
+    if (!frame.hasTrajectory && (!voice.islandControlPrimed || voice.islandPreviousOmega == frame.omegaStep))
     {
-        const double position = OtaCascade::controlNodePositions[point];
-        context.omega[point] = static_cast<float>(frame.hasTrajectory ? frame.trajectory.omegaStep[point]
-            : voice.islandControlPrimed ? parameters.enableVcfSettlingReconstruction
-                ? voice.islandCutoffReconstruction.at(
-                    voice.islandPreviousOmega, frame.omegaStep, position)
-                : voice.islandPreviousOmega + position * (frame.omegaStep - voice.islandPreviousOmega)
-            : frame.omegaStep);
-        context.feedback[point] = static_cast<float>(frame.hasTrajectory ? frame.trajectory.feedback[point]
-            : voice.islandControlPrimed ? voice.islandPreviousFeedback
-                + position * (voice.feedback - voice.islandPreviousFeedback) : voice.feedback);
+        context.omega.fill(frame.omegaStep);
+        uniformOmega = true;
     }
+    else
+    {
+        for (std::size_t point = 0; point < context.omega.size(); ++point)
+        {
+            const double position = OtaCascade::controlNodePositions[point];
+            context.omega[point] = static_cast<float>(frame.hasTrajectory ? frame.trajectory.omegaStep[point]
+                : voice.islandControlPrimed ? parameters.enableVcfSettlingReconstruction
+                    ? voice.islandCutoffReconstruction.at(
+                        voice.islandPreviousOmega, frame.omegaStep, position)
+                    : voice.islandPreviousOmega + position * (frame.omegaStep - voice.islandPreviousOmega)
+                : frame.omegaStep);
+        }
+        uniformOmega = allSameFloatBits(context.omega);
+    }
+
+    bool uniformFeedback = false;
+    if (!frame.hasTrajectory && (!voice.islandControlPrimed || voice.islandPreviousFeedback == voice.feedback))
+    {
+        context.feedback.fill(voice.feedback);
+        uniformFeedback = true;
+    }
+    else
+    {
+        for (std::size_t point = 0; point < context.feedback.size(); ++point)
+        {
+            const double position = OtaCascade::controlNodePositions[point];
+            context.feedback[point] = static_cast<float>(frame.hasTrajectory ? frame.trajectory.feedback[point]
+                : voice.islandControlPrimed ? voice.islandPreviousFeedback
+                    + position * (voice.feedback - voice.islandPreviousFeedback) : voice.feedback);
+        }
+        uniformFeedback = allSameFloatBits(context.feedback);
+    }
+
+    context.flags = cache.flags
+        | (uniformOmega ? Context::UniformOmega : 0u)
+        | (uniformFeedback ? Context::UniformFeedback : 0u);
+
     voice.islandPreviousOmega = frame.omegaStep;
     voice.islandPreviousFeedback = voice.feedback;
     voice.islandPreviousHeadroom = frame.headroom;
-    if (!voice.islandControlPrimed && voice.filterIsland.frames == 0)
+    if (needsReset)
     {
-        if (!voice.islandWarmStart || voice.filterIsland.contexts.front().gScale.front() <= 0)
-        {
-            auto prehistory = context;
-            if (!voice.islandWarmStart) prehistory.gain = 0.0f;
-            voice.filterIsland.reset(prehistory);
-        }
+        auto prehistory = context;
+        if (!voice.islandWarmStart) prehistory.gain = 0.0f;
+        voice.filterIsland.reset(prehistory);
     }
     voice.islandControlPrimed = true;
     voice.islandLastInput = frame.input;
     voice.islandBaseRate = oversampledRate_;
+}
+
+YouKnowEngine::VoiceFilterIslandContext
+YouKnowEngine::prepareVoiceFilterIslandContext(
+    Voice& voice, const VoiceFilterFrame& frame) noexcept
+{
+    VoiceFilterIslandContext context;
+    populateVoiceFilterIslandContext(voice, frame, context, true);
     return context;
 }
 
@@ -12804,15 +12885,8 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
         filter.resonanceHeadroomFollowsStage = c.has(Context::FollowHeadroom);
         const auto& nodes = voiceIslandNodes_[static_cast<std::size_t>(interval.phase)];
         local.input = input;
-        const auto allSameFloatBits = [](const std::array<float, 7>& values) noexcept {
-            const auto firstBits = bitCast<std::uint32_t>(values[0]);
-            for (std::size_t p = 1; p < 7; ++p)
-                if (bitCast<std::uint32_t>(values[p]) != firstBits)
-                    return false;
-            return true;
-        };
-        const bool sameOmega = allSameFloatBits(c.omega);
-        const bool sameFeedback = allSameFloatBits(c.feedback);
+        const bool sameOmega = c.has(Context::UniformOmega);
+        const bool sameFeedback = c.has(Context::UniformFeedback);
         const bool sameHeadroom = bitCast<std::uint32_t>(interval.previous.headroom)
             == bitCast<std::uint32_t>(c.headroom);
         if (sameOmega && sameFeedback && sameHeadroom)
@@ -13074,8 +13148,6 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
 
     const double inverseFactor = 1.0 / factor;
     const double localRate = oversampledRate_ * factor;
-    const Context context0 = prepareVoiceFilterIslandContext(first, firstFrame);
-    const Context context1 = prepareVoiceFilterIslandContext(second, secondFrame);
 
     if (first.filterIsland.frames == 0)
         first.vcaAntialias.gains.fill(1.0f);
@@ -13084,8 +13156,10 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
 
     const int write0 = static_cast<int>(first.filterIsland.frames & (Island::ringSize - 1));
     const int write1 = static_cast<int>(second.filterIsland.frames & (Island::ringSize - 1));
-    first.filterIsland.contexts[static_cast<std::size_t>(write0)] = context0;
-    second.filterIsland.contexts[static_cast<std::size_t>(write1)] = context1;
+    populateVoiceFilterIslandContext(
+        first, firstFrame, first.filterIsland.contexts[static_cast<std::size_t>(write0)], true);
+    populateVoiceFilterIslandContext(
+        second, secondFrame, second.filterIsland.contexts[static_cast<std::size_t>(write1)], true);
 
     auto& aa0 = first.vcaAntialias;
     auto& aa1 = second.vcaAntialias;
@@ -13178,15 +13252,8 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
         filter.resonanceHeadroomFollowsStage = c.has(Context::FollowHeadroom);
         const auto& nodes = voiceIslandNodes_[static_cast<std::size_t>(interval.phase)];
         local.input = input;
-        const auto allSameFloatBits = [](const std::array<float, 7>& values) noexcept {
-            const auto firstBits = bitCast<std::uint32_t>(values[0]);
-            for (std::size_t p = 1; p < 7; ++p)
-                if (bitCast<std::uint32_t>(values[p]) != firstBits)
-                    return false;
-            return true;
-        };
-        const bool sameOmega = allSameFloatBits(c.omega);
-        const bool sameFeedback = allSameFloatBits(c.feedback);
+        const bool sameOmega = c.has(Context::UniformOmega);
+        const bool sameFeedback = c.has(Context::UniformFeedback);
         const bool sameHeadroom = bitCast<std::uint32_t>(interval.previous.headroom)
             == bitCast<std::uint32_t>(c.headroom);
         if (sameOmega && sameFeedback && sameHeadroom)
