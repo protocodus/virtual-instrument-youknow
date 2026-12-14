@@ -17299,6 +17299,92 @@ double realtimeCost(const EngineParameters& parameters, int notes,
     return best;
 }
 
+void testAllPianoKeysA0ToC8SoundAtPitch()
+{
+    constexpr double sampleRate = 48000.0;
+    auto parameters = plainPatch();
+    parameters.calibration = 0.0f;
+    parameters.noiseLevel = 0.0f;
+    parameters.subLevel = 0.0f;
+    parameters.chorus = ChorusMode::Off;
+    parameters.chorusNoise = 0.0f;
+    parameters.polyphony = 1;
+    parameters.keyMode = KeyMode::Poly1;
+
+    const auto fractionalRisingCrossingsHz = [](const std::vector<float>& signal,
+                                                std::size_t from, double rate) noexcept {
+        bool haveFirst = false;
+        double first = 0.0;
+        double last = 0.0;
+        int intervals = -1;
+        for (std::size_t i = from + 1; i < signal.size(); ++i)
+        {
+            const float prev = signal[i - 1];
+            const float curr = signal[i];
+            if (prev <= 0.0f && curr > 0.0f)
+            {
+                const double denom = static_cast<double>(curr - prev);
+                const double frac = denom > 0.0
+                    ? static_cast<double>(-prev) / denom : 0.0;
+                const double crossing = static_cast<double>(i - 1) + frac;
+                if (!haveFirst)
+                {
+                    first = crossing;
+                    haveFirst = true;
+                }
+                last = crossing;
+                ++intervals;
+            }
+        }
+        return (intervals > 0 && last > first)
+            ? static_cast<double>(intervals) * rate / (last - first) : 0.0;
+    };
+
+    double previousHz = 0.0;
+    for (int note = 21; note <= 108; ++note)
+    {
+        YouKnowEngine engine;
+        engine.prepare(sampleRate, blockSize, true);
+        engine.setParameters(parameters);
+        engine.noteOn(note, 1.0f);
+        // Low notes near A0 (27.5 Hz) need ~0.4 s for > 10 cycles.
+        const int totalSamples = note < 36 ? 19200 : 9600;
+        const auto rendered = render(engine, totalSamples);
+        float peak = 0.0f;
+        for (float sample : rendered.left)
+        {
+            expect(std::isfinite(sample), "non-finite sample on key " + std::to_string(note));
+            peak = std::max(peak, std::abs(sample));
+        }
+        expect(peak >= 0.01f, "quiet or silent piano key MIDI " + std::to_string(note));
+        const std::size_t steadyStart = static_cast<std::size_t>(totalSamples / 3);
+        const double measuredHz = fractionalRisingCrossingsHz(
+            rendered.left, steadyStart, sampleRate);
+        // The real 82C53 PIT has a 16-bit counter ceiling around C1 (MIDI 24):
+        // B-2 ROM clamps h <= 0x2f (MIDI 21..23: A0, A#0, B0) to index 0 (C1).
+        if (note >= 24)
+        {
+            const double expectedHz = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+            const double cents = 1200.0 * std::log2(measuredHz / expectedHz);
+            expect(measuredHz > 0.0 && std::abs(cents) <= 25.0,
+                   "MIDI key " + std::to_string(note) + " pitch out of range: measured "
+                       + std::to_string(measuredHz) + " Hz vs expected "
+                       + std::to_string(expectedHz) + " Hz (" + std::to_string(cents) + " cents)");
+            expect(measuredHz > previousHz,
+                   "MIDI key pitch did not increase monotonically at note " + std::to_string(note));
+            previousHz = measuredHz;
+        }
+        else
+        {
+            const double c1Hz = 440.0 * std::pow(2.0, (24 - 69) / 12.0);
+            const double centsFromC1 = 1200.0 * std::log2(measuredHz / c1Hz);
+            expect(measuredHz > 0.0 && std::abs(centsFromC1) <= 25.0,
+                   "MIDI key " + std::to_string(note) + " below C1 did not clamp to B-2 C1 floor: measured "
+                       + std::to_string(measuredHz) + " Hz (" + std::to_string(centsFromC1) + " cents)");
+        }
+    }
+}
+
 void testQualityChangeRefreshesTheFilterCoefficient()
 {
     // updateVoiceAudio memoises the counts-to-coefficient chain -- an exp2
@@ -18148,6 +18234,7 @@ int main()
         testUnisonReturnsToAHeldKey();
         testAllNotesOffReleasesRatherThanCutting();
         testSustainPedalHoldsAndReleases();
+        testAllPianoKeysA0ToC8SoundAtPitch();
         if (failures != 0)
         {
             std::cerr << failures << " note-handling check(s) failed.\n";
@@ -18451,6 +18538,7 @@ int main()
     testUnisonSpreadHardPanRejectionAndZipperSmoothing();
     testUnisonSyncBandlimitedNoClick();
     testGainZeroRngSkipChronologyParity();
+    testAllPianoKeysA0ToC8SoundAtPitch();
 
     if (failures != 0)
     {

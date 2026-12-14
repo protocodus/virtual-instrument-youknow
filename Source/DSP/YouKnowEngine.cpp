@@ -14491,14 +14491,14 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
         {
             channelAftertouch_ += (channelAftertouchTarget_ - channelAftertouch_)
                                 * coefficients.outputGlide;
-            if (std::abs(channelAftertouchTarget_ - channelAftertouch_) < 1.0e-6f)
+            if (protocodus::dsp::math::Abs(channelAftertouchTarget_ - channelAftertouch_) < 1.0e-6f)
                 channelAftertouch_ = channelAftertouchTarget_;
         }
         if (glidedUnisonSpread_ != unisonSpreadTarget)
         {
             glidedUnisonSpread_ += (unisonSpreadTarget - glidedUnisonSpread_)
                                  * coefficients.outputGlide;
-            if (std::abs(unisonSpreadTarget - glidedUnisonSpread_) < 1.0e-7f)
+            if (protocodus::dsp::math::Abs(unisonSpreadTarget - glidedUnisonSpread_) < 1.0e-7f)
                 glidedUnisonSpread_ = unisonSpreadTarget;
         }
         const float currentAftertouchVcaTarget = parameters.aftertouchVcaDepth * channelAftertouch_;
@@ -14506,7 +14506,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
         {
             glidedAftertouchVca_ += (currentAftertouchVcaTarget - glidedAftertouchVca_)
                                   * coefficients.outputGlide;
-            if (std::abs(currentAftertouchVcaTarget - glidedAftertouchVca_) < 1.0e-7f)
+            if (protocodus::dsp::math::Abs(currentAftertouchVcaTarget - glidedAftertouchVca_) < 1.0e-7f)
                 glidedAftertouchVca_ = currentAftertouchVcaTarget;
         }
         if (originalPerformanceEnabled_)
@@ -15368,8 +15368,8 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                 if (parameters.enableCommonVcaOutputPole)
                     sideLevelled = sideCommonVcaOutputPole_.process(
                         sideLevelled, coefficients.commonVcaOutputPole);
-                if (!unisonSpreadActive && std::abs(side) == 0.0f
-                    && std::abs(sideLevelled) < 1.0e-12f)
+                if (!unisonSpreadActive && protocodus::dsp::math::Abs(side) == 0.0f
+                    && protocodus::dsp::math::Abs(sideLevelled) < 1.0e-12f)
                 {
                     sideVoiceBusCoupling_.reset();
                     sideHighPassSwitch_.reset();
