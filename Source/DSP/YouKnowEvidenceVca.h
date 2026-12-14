@@ -10,10 +10,13 @@
 // not cost it the inlining the bare integrator gets.
 #if defined(_MSC_VER)
 #define YOUKNOW_VCA_ALWAYS_INLINE __forceinline
+#define YOUKNOW_VCA_NOINLINE __declspec(noinline)
 #elif defined(__clang__) || defined(__GNUC__)
 #define YOUKNOW_VCA_ALWAYS_INLINE __attribute__((always_inline))
+#define YOUKNOW_VCA_NOINLINE __attribute__((noinline))
 #else
 #define YOUKNOW_VCA_ALWAYS_INLINE
+#define YOUKNOW_VCA_NOINLINE
 #endif
 
 namespace youknow
@@ -160,6 +163,8 @@ public:
         bool settled {};
         double lastCharge {}, lastEmitter {};
         bool lastValid {};
+        double lastHighV {}, lastHighLogV {};
+        double lastLowV {}, lastLowExpV {};
     };
     struct OmegaNode
     {
@@ -208,9 +213,10 @@ public:
             * emitterAmpsAtCharge(charge, celsius, cache) / span_;
     }
     template<class Drive>
-    [[nodiscard]] double advanceDriven(double charge, double seconds, double celsius,
-                                        const Drive& drive, int steps,
-                                        CurrentCache* cache = nullptr) const noexcept
+    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double advanceDriven(
+        double charge, double seconds, double celsius,
+        const Drive& drive, int steps,
+        CurrentCache* cache = nullptr) const noexcept
     {
         if (!(seconds > 0.0)) return charge;
         const int stepCount = protocodus::dsp::math::Max(steps, 1);
@@ -232,25 +238,13 @@ public:
             vSlope = mapping.vSlope;
             vOffset = mapping.vOffset;
         }
-        // The four RK stages are one serial chain. Multiplying by these fixed
-        // reciprocals instead of dividing by the RC products keeps divider
-        // latency off that chain; the results differ only in final-bit
-        // rounding, about 1e-16 of the charge.
-        constexpr double inverseInputTime =
-            1.0 / (EvidenceVcaCalibration::inputOhms * capacitanceFarads);
-        const auto derivative = [&](double q, double target) noexcept {
-            const double clampedQ = protocodus::dsp::math::Clamp(q, minimumCharge, maximumCharge);
-            const double emitterAmps = vtOverR * evalOmega(vOffset + vSlope * clampedQ);
-            return (protocodus::dsp::math::Clamp(target, 0.0, 1.0) - q) * inverseInputTime
-                - emitterAmps * inverseSpanCapacitance_;
-        };
         for (int step = 0; step < stepCount; ++step)
         {
             const double t = step * dt;
-            const double a = derivative(charge, drive(t));
-            const double b = derivative(charge + .5 * dt * a, drive(t + .5 * dt));
-            const double c = derivative(charge + .5 * dt * b, drive(t + .5 * dt));
-            const double d = derivative(charge + dt * c, drive(t + dt));
+            const double a = evalDerivative(charge, drive(t), vtOverR, vSlope, vOffset, cache);
+            const double b = evalDerivative(charge + .5 * dt * a, drive(t + .5 * dt), vtOverR, vSlope, vOffset, cache);
+            const double c = evalDerivative(charge + .5 * dt * b, drive(t + .5 * dt), vtOverR, vSlope, vOffset, cache);
+            const double d = evalDerivative(charge + dt * c, drive(t + dt), vtOverR, vSlope, vOffset, cache);
             charge = protocodus::dsp::math::Clamp(charge + dt * (a + 2*b + 2*c + d) * (1.0 / 6.0),
                                 minimumCharge, maximumCharge);
         }
@@ -282,8 +276,9 @@ public:
         return result;
     }
 private:
-    [[nodiscard]] double advanceUncached(double charge, double target, double seconds,
-                                         double celsius, CurrentCache* cache) const noexcept
+    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double advanceUncached(
+        double charge, double target, double seconds,
+        double celsius, CurrentCache* cache) const noexcept
     {
         int steps = 1;
         if (charge < .08 && target > charge)
@@ -323,7 +318,80 @@ private:
                 + protocodus::dsp::math::Log(resistance * invThermal) + logIs
         };
     }
-    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double evalOmega(double v) const noexcept
+    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double evalDerivative(
+        double q, double target, double vtOverR,
+        double vSlope, double vOffset, CurrentCache* cache) const noexcept
+    {
+        // The four RK stages are one serial chain. Multiplying by this fixed
+        // reciprocal instead of dividing by the RC product keeps divider
+        // latency off that chain; the results differ only in final-bit
+        // rounding, about 1e-16 of the charge.
+        constexpr double inverseInputTime =
+            1.0 / (EvidenceVcaCalibration::inputOhms * capacitanceFarads);
+        const double clampedQ = protocodus::dsp::math::Clamp(q, minimumCharge, maximumCharge);
+        const double emitterAmps = vtOverR * evalOmega(vOffset + vSlope * clampedQ, cache);
+        return (protocodus::dsp::math::Clamp(target, 0.0, 1.0) - q) * inverseInputTime
+            - emitterAmps * inverseSpanCapacitance_;
+    }
+    [[nodiscard]] static double asymptoticOmega(double v, double logV) noexcept
+    {
+        const double lOverV = logV / v;
+        const double y0 = v - logV + lOverV;
+        const double t = (logV - lOverV) / v;
+        const double t2 = t * t;
+        const double t4 = t2 * t2;
+        const double p01 = 1.0 + 0.5 * t;
+        const double p23 = (1.0 / 3.0) + 0.25 * t;
+        const double p45 = 0.2 + (1.0 / 6.0) * t;
+        const double p67 = (1.0 / 7.0) + 0.125 * t;
+        const double ln1mt = -t * ((p01 + t2 * p23) + t4 * (p45 + t2 * p67));
+        const double res = (y0 - v) + logV + ln1mt;
+        return y0 - res * (y0 / (y0 + 1.0));
+    }
+    [[nodiscard]] YOUKNOW_VCA_NOINLINE double evalLogHighMiss(
+        double v, CurrentCache* cache) const noexcept
+    {
+        const double l = protocodus::dsp::math::Log(v);
+        if (cache)
+        {
+            cache->lastHighV = v;
+            cache->lastHighLogV = l;
+        }
+        return asymptoticOmega(v, l);
+    }
+    [[nodiscard]] YOUKNOW_VCA_NOINLINE double evalOmegaLowOrFallback(
+        double v, CurrentCache* cache) const noexcept
+    {
+        if (v < omegaMin && v >= -745.0)
+        {
+            if (v < -709.0)
+                return 0.0;
+            double e = 0.0;
+            if (cache && cache->lastLowV < omegaMin && cache->lastLowV >= -708.0
+                && protocodus::dsp::math::Abs(v - cache->lastLowV) <= 0.05)
+            {
+                const double d = v - cache->lastLowV;
+                e = cache->lastLowExpV * (1.0 + d * (1.0 + d * (0.5 + d * ((1.0 / 6.0)
+                    + d * ((1.0 / 24.0) + d * ((1.0 / 120.0) + d * ((1.0 / 720.0)
+                    + d * ((1.0 / 5040.0) + d * (1.0 / 40320.0)))))))));
+            }
+            else
+            {
+                e = protocodus::dsp::math::Exp(v);
+                if (cache)
+                {
+                    cache->lastLowV = v;
+                    cache->lastLowExpV = e;
+                }
+            }
+            if (e == 0.0)
+                return 0.0;
+            return e * (1.0 - e * (1.0 - 1.5 * e));
+        }
+        return wrightOmega(v);
+    }
+    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double evalOmega(
+        double v, CurrentCache* cache = nullptr) const noexcept
     {
         if (v >= omegaMin && v <= omegaMax)
         {
@@ -340,31 +408,22 @@ private:
         }
         if (v > omegaMax && v < 1.0e100)
         {
-            // Asymptotic expansion y0 = v - L + L/v with degree-8 Taylor ln(1 - t)
-            // and 1 Newton refinement avoids the 12-iteration loop + extra Log for
-            // all physical sustained VCA states (v ~ 240..400), accurate to < 4e-15.
-            const double l = protocodus::dsp::math::Log(v);
-            const double lOverV = l / v;
-            const double y0 = v - l + lOverV;
-            const double t = (l - lOverV) / v;
-            const double t2 = t * t;
-            const double t4 = t2 * t2;
-            const double p01 = 1.0 + 0.5 * t;
-            const double p23 = (1.0 / 3.0) + 0.25 * t;
-            const double p45 = 0.2 + (1.0 / 6.0) * t;
-            const double p67 = (1.0 / 7.0) + 0.125 * t;
-            const double ln1mt = -t * ((p01 + t2 * p23) + t4 * (p45 + t2 * p67));
-            const double res = (y0 - v) + l + ln1mt;
-            return y0 - res * (y0 / (y0 + 1.0));
+            if (cache && cache->lastHighV > omegaMax
+                && protocodus::dsp::math::Abs(v - cache->lastHighV) <= 0.02 * cache->lastHighV)
+            {
+                const double d = (v - cache->lastHighV) / cache->lastHighV;
+                const double d2 = d * d;
+                const double d4 = d2 * d2;
+                const double q01 = 1.0 - 0.5 * d;
+                const double q23 = (1.0 / 3.0) - 0.25 * d;
+                const double q45 = 0.2 - (1.0 / 6.0) * d;
+                const double q67 = (1.0 / 7.0) - 0.125 * d;
+                const double l = cache->lastHighLogV + d * ((q01 + d2 * q23) + d4 * (q45 + d2 * q67));
+                return asymptoticOmega(v, l);
+            }
+            return evalLogHighMiss(v, cache);
         }
-        if (v < omegaMin && v >= -745.0)
-        {
-            const double e = protocodus::dsp::math::Exp(v);
-            if (e == 0.0)
-                return 0.0;
-            return e * (1.0 - e * (1.0 - 1.5 * e));
-        }
-        return wrightOmega(v);
+        return evalOmegaLowOrFallback(v, cache);
     }
     YOUKNOW_VCA_ALWAYS_INLINE void ensureMapping(double celsius, CurrentCache& cache) const noexcept
     {
@@ -387,7 +446,7 @@ private:
             return cache.lastEmitter;
         ensureMapping(celsius, cache);
         const double clamped = protocodus::dsp::math::Clamp(charge, minimumCharge, maximumCharge);
-        const double result = cache.vtOverR * evalOmega(cache.vOffset + cache.vSlope * clamped);
+        const double result = cache.vtOverR * evalOmega(cache.vOffset + cache.vSlope * clamped, &cache);
         cache.lastCharge = charge;
         cache.lastEmitter = result;
         cache.lastValid = true;
@@ -411,3 +470,4 @@ private:
 } // namespace youknow
 
 #undef YOUKNOW_VCA_ALWAYS_INLINE
+#undef YOUKNOW_VCA_NOINLINE
