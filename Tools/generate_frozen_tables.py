@@ -11,9 +11,9 @@ chorus and SUB control source. The storage/startup changes share exactly the
 same interpolation and processing code with the native builders. The 24 sets
 cover current and compatibility BBD transfer/noise, VCF interpolation/resonance,
 oscillator correction, control junctions, service calibration and firmware data.
-The temperature-dependent VCA set has 40 x 8,193 nodes (two binary64 currents and
-two binary32 slopes per node): 7,865,280 bytes plus its span, shared read-only
-rather than allocated in every engine. Its text is most of the ~26 MiB data.
+The temperature-dependent VCA solver collapses analytically via the Wright omega
+function to a 1D 2,049-node cubic-Hermite table (32,784 bytes plus its span),
+shared read-only rather than allocated per engine.
 
 The generators include the shipping source directly and expose private tables
 only in their offline translation units. --check rebuilds the 24 data files and
@@ -30,6 +30,7 @@ import argparse
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -46,12 +47,13 @@ with tempfile.TemporaryDirectory(prefix="youknow-frozen-") as temporary:
             executable = temporary / (name + ("Embedded" if embedded else "Native"))
             defines = (["-DYOUKNOW_EMBEDDED_TARGET", "-DYOUKNOW_VERIFY_FROZEN_TABLES"]
                        if embedded else [])
-            subprocess.run([args.cxx, "-std=c++20", "-O2", "-ffunction-sections",
-                            "-fdata-sections",
+            gc_flag = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
+            subprocess.run([args.cxx, "-std=c++20", "-O2", "-ffp-contract=off",
+                            "-ffunction-sections", "-fdata-sections",
                             "-I", str(root / "External" / "ProtocodusDSP" / "Source"),
                             *defines,
                             str(root / f"Tools/GenerateFrozen{name}Tables.cpp"),
-                            "-Wl,--gc-sections", "-o", str(executable)], check=True)
+                            gc_flag, "-o", str(executable)], check=True)
             subprocess.run([str(executable), str(output)], check=True)
     generate(generated)
     if args.check:

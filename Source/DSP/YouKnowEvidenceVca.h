@@ -2,6 +2,7 @@
 
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "YouKnowWrightOmega.h"
 
 #include <array>
 
@@ -141,13 +142,15 @@ public:
     static constexpr double minimumCharge = -.01;
     static constexpr double maximumCharge = 1.01;
     static constexpr double capacitanceFarads = .1e-6;
+    static constexpr int omegaSteps = 2048;
+    static constexpr double omegaMin = -16.0;
+    static constexpr double omegaMax = 240.0;
+    static constexpr double omegaStep = (omegaMax - omegaMin) / omegaSteps;
+    static constexpr double omegaInvStep = omegaSteps / (omegaMax - omegaMin);
     struct CurrentCache
     {
-        double celsius {}, span {}, first {}, difference {};
-        // The cell's left edge as a double: the same value as the cell
-        // number sampleCached computes, read from here on a hit.
-        double cellPosition {};
-        std::size_t index {};
+        double celsius {}, span {};
+        double vtOverR {}, vSlope {}, vOffset {};
         bool valid {};
         // advance() is a pure function of its inputs and the circuit. When an
         // interval returns its own starting charge (a settled card at a held
@@ -157,67 +160,31 @@ public:
         bool settled {};
         double lastCharge {}, lastEmitter {};
         bool lastValid {};
-        double tempCelsius {}, tempFraction {}, tempOneMinusFraction {}, tempWeight {}, tempTwoFMinus1 {};
-        std::size_t tempLow {};
-        bool tempValid {};
     };
-
-private:
-    struct Row
+    struct OmegaNode
     {
-        std::array<double, tableSteps + 1> capacitor {};
-        std::array<double, tableSteps + 1> control {};
-        std::array<float, tableSteps + 1> capacitorTemperatureSlope {};
-        std::array<float, tableSteps + 1> controlTemperatureSlope {};
+        double value {};
+        double scaledSlope {};
     };
 public:
 
     constexpr VcaJunctionTemperatureCircuit(double span,
-        const std::array<Row, maximumCelsius - minimumCelsius + 1>& rows) noexcept
-        : span_(span), inverseSpanCapacitance_(1.0 / (span * capacitanceFarads)), rows_(rows)
+        const std::array<OmegaNode, omegaSteps + 1>& omegaTable) noexcept
+        : span_(span), inverseSpanCapacitance_(1.0 / (span * capacitanceFarads)),
+          omegaTable_(omegaTable)
     {
     }
 
     explicit VcaJunctionTemperatureCircuit(double span) noexcept
         : span_(span), inverseSpanCapacitance_(1.0 / (span * capacitanceFarads))
     {
-        const double emitterReference = EvidenceVcaCalibration::referenceCollectorAmps
-            * (1 + 1 / EvidenceVcaCalibration::beta);
-        for (int temperature = minimumCelsius; temperature <= maximumCelsius; ++temperature)
+        for (int index = 0; index <= omegaSteps; ++index)
         {
-            auto& row = rows_[static_cast<std::size_t>(temperature - minimumCelsius)];
-            const double thermal = EvidenceVcaCalibration::thermalVolts
-                * ((temperature + 273.15) / 298.15);
-            const double vbe = EvidenceVcaCalibration::referenceVbe
-                + EvidenceVcaCalibration::referenceVbeVoltsPerCelsius * (temperature - 25);
-            const double logIs = protocodus::dsp::math::Log(emitterReference) - vbe / thermal;
-            for (int index = 0; index <= tableSteps; ++index)
-            {
-                const double control = static_cast<double>(index) / tableSteps;
-                const double charge = minimumCharge + control * (maximumCharge - minimumCharge);
-                row.capacitor[static_cast<std::size_t>(index)] = solveEmitter(
-                    EvidenceVcaCalibration::standoffVolts + span * charge,
-                    EvidenceVcaCalibration::emitterOhms, thermal, logIs);
-                row.control[static_cast<std::size_t>(index)] = solveEmitter(
-                    EvidenceVcaCalibration::standoffVolts + span * control,
-                    EvidenceVcaCalibration::inputOhms + EvidenceVcaCalibration::emitterOhms,
-                    thermal, logIs);
-                // Implicit differentiation at fixed applied voltage:
-                // dIe/dT = -(dVbe_ref/dT + dVt/dT*log(Ie/Ie_ref))
-                //          /(R + Vt/Ie). Float storage affects this small
-                // interpolation correction, not the retained current table.
-                const auto derivative = [&](double current, double resistance) noexcept {
-                    return static_cast<float>(-(EvidenceVcaCalibration::referenceVbeVoltsPerCelsius
-                        + EvidenceVcaCalibration::thermalVolts / 298.15
-                            * protocodus::dsp::math::Log(current / emitterReference))
-                        / (resistance + thermal / current));
-                };
-                row.capacitorTemperatureSlope[static_cast<std::size_t>(index)] = derivative(
-                    row.capacitor[static_cast<std::size_t>(index)], EvidenceVcaCalibration::emitterOhms);
-                row.controlTemperatureSlope[static_cast<std::size_t>(index)] = derivative(
-                    row.control[static_cast<std::size_t>(index)],
-                    EvidenceVcaCalibration::inputOhms + EvidenceVcaCalibration::emitterOhms);
-            }
+            const double v = omegaMin + static_cast<double>(index) * omegaStep;
+            const double y = wrightOmega(v);
+            omegaTable_[static_cast<std::size_t>(index)] = {
+                y, omegaStep * y / (1.0 + y)
+            };
         }
     }
     [[nodiscard]] double emitterAmpsAtCharge(double charge, double celsius,
@@ -312,110 +279,83 @@ private:
         return advanceDriven(charge, seconds, celsius,
             [target](double) noexcept { return target; }, steps, cache);
     }
-    static double solveEmitter(double supply, double series, double thermal, double logIs) noexcept
+    struct ThermalMapping
     {
-        double logarithm = protocodus::dsp::math::Log(protocodus::dsp::math::Max(supply / series, 1e-30));
-        for (int iteration = 0; iteration < 24; ++iteration)
-        {
-            const double current = protocodus::dsp::math::Exp(logarithm);
-            const double step = (series * current + thermal * (logarithm - logIs) - supply)
-                / (series * current + thermal);
-            logarithm -= step;
-            if (protocodus::dsp::math::Abs(step) < 1e-14) break;
-        }
-        return protocodus::dsp::math::Exp(logarithm);
+        double vtOverR {};
+        double vSlope {};
+        double vOffset {};
+    };
+    [[nodiscard]] ThermalMapping mappingFor(double celsius, double resistance) const noexcept
+    {
+        const double clampedCelsius = protocodus::dsp::math::Clamp(celsius,
+            static_cast<double>(minimumCelsius), static_cast<double>(maximumCelsius));
+        const double thermal = EvidenceVcaCalibration::thermalVolts
+            * ((clampedCelsius + 273.15) / 298.15);
+        const double vbe = EvidenceVcaCalibration::referenceVbe
+            + EvidenceVcaCalibration::referenceVbeVoltsPerCelsius * (clampedCelsius - 25.0);
+        constexpr double emitterReference = EvidenceVcaCalibration::referenceCollectorAmps
+            * (1.0 + 1.0 / EvidenceVcaCalibration::beta);
+        const double logIs = protocodus::dsp::math::Log(emitterReference) - vbe / thermal;
+        const double invThermal = 1.0 / thermal;
+        return {
+            thermal / resistance,
+            span_ * invThermal,
+            EvidenceVcaCalibration::standoffVolts * invThermal
+                + protocodus::dsp::math::Log(resistance * invThermal) + logIs
+        };
+    }
+    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double evalOmega(double v) const noexcept
+    {
+        if (!(v >= omegaMin && v <= omegaMax))
+            return wrightOmega(v);
+        const double u = (v - omegaMin) * omegaInvStep;
+        const int cell = protocodus::dsp::math::Min(static_cast<int>(u), omegaSteps - 1);
+        const auto index = static_cast<std::size_t>(cell);
+        const double f = u - static_cast<double>(cell);
+        const double oneMinusF = 1.0 - f;
+        const auto& a = omegaTable_[index];
+        const auto& b = omegaTable_[index + 1u];
+        const double diff = b.value - a.value;
+        return a.value + f * diff
+            + (f * oneMinusF) * (oneMinusF * a.scaledSlope - f * b.scaledSlope + (2.0 * f - 1.0) * diff);
     }
     [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double sampleCached(double charge, double celsius,
                                                                 CurrentCache& cache) const noexcept
     {
         if (cache.lastValid && cache.lastCharge == charge && cache.celsius == celsius && cache.span == span_)
             return cache.lastEmitter;
-        constexpr double inverseChargeSpan = 1.0 / (maximumCharge - minimumCharge);
-        const double normalized = (charge - minimumCharge) * inverseChargeSpan;
-        const double position = protocodus::dsp::math::Clamp(normalized, 0.0, 1.0) * tableSteps;
-        // Convert the cell through int, not size_t: the same value, without the
-        // unsigned-to-double sequence on the RK stages' serial chain.
-        const int cell = protocodus::dsp::math::Min(static_cast<int>(position), tableSteps - 1);
-        const auto index = static_cast<std::size_t>(cell);
-        if (!cache.valid || cache.index != index || cache.celsius != celsius || cache.span != span_)
-            refreshCache(index, celsius, cache);
-        // Temperature interpolation and charge interpolation commute. Cache
-        // only the two knots of the current cell, preserving all 8192 cells,
-        // every RK4 evaluation and the exact temperature. This reassociation
-        // changes double rounding only; no control is quantized or held.
-        // The fraction reads the cached cell edge, so on the RK stages' serial
-        // chain the int round trip above only feeds the (predicted) check.
-        const double result = cache.first + (position - cache.cellPosition) * cache.difference;
+        if (!cache.valid || cache.celsius != celsius || cache.span != span_)
+        {
+            const auto mapping = mappingFor(celsius, EvidenceVcaCalibration::emitterOhms);
+            cache.vtOverR = mapping.vtOverR;
+            cache.vSlope = mapping.vSlope;
+            cache.vOffset = mapping.vOffset;
+            cache.celsius = celsius;
+            cache.span = span_;
+            cache.valid = true;
+            cache.lastValid = false;
+        }
+        const double clamped = protocodus::dsp::math::Clamp(charge, minimumCharge, maximumCharge);
+        const double result = cache.vtOverR * evalOmega(cache.vOffset + cache.vSlope * clamped);
         cache.lastCharge = charge;
         cache.lastEmitter = result;
         cache.lastValid = true;
         return result;
     }
-    void refreshCache(std::size_t index, double celsius, CurrentCache& cache) const noexcept
-    {
-        if (!cache.tempValid || cache.tempCelsius != celsius)
-        {
-            const double temperature = protocodus::dsp::math::Clamp(celsius,
-                static_cast<double>(minimumCelsius), static_cast<double>(maximumCelsius)) - minimumCelsius;
-            const auto low = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(temperature),
-                maximumCelsius - minimumCelsius - 1));
-            const double fraction = temperature - low;
-            cache.tempCelsius = celsius;
-            cache.tempLow = low;
-            cache.tempFraction = fraction;
-            cache.tempOneMinusFraction = 1.0 - fraction;
-            cache.tempWeight = fraction * cache.tempOneMinusFraction;
-            cache.tempTwoFMinus1 = 2.0 * fraction - 1.0;
-            cache.tempValid = true;
-        }
-        const auto low = cache.tempLow;
-        const double fraction = cache.tempFraction;
-        const double oneMinusFraction = cache.tempOneMinusFraction;
-        const double weight = cache.tempWeight;
-        const double twoFMinus1 = cache.tempTwoFMinus1;
-        const auto knot = [&](std::size_t at) {
-            const double first = rows_[low].capacitor[at];
-            const double difference = rows_[low+1].capacitor[at] - first;
-            return first + fraction * difference + weight
-                * (oneMinusFraction * rows_[low].capacitorTemperatureSlope[at]
-                    - fraction * rows_[low+1].capacitorTemperatureSlope[at]
-                    + twoFMinus1 * difference);
-        };
-        const double first = knot(index);
-        cache.celsius = celsius; cache.span = span_; cache.first = first;
-        cache.difference = knot(index+1)-first; cache.index = index; cache.valid = true;
-        cache.cellPosition = static_cast<double>(index);
-        cache.lastValid = false;
-    }
     [[nodiscard]] double sample(double coordinate, double celsius, bool capacitor) const noexcept
     {
-        const double temperature = protocodus::dsp::math::Clamp(celsius,
-            static_cast<double>(minimumCelsius), static_cast<double>(maximumCelsius)) - minimumCelsius;
-        const auto low = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(temperature),
-            maximumCelsius - minimumCelsius - 1));
-        const double fraction = temperature - low;
-        const double normalized = capacitor
-            ? (coordinate - minimumCharge) / (maximumCharge - minimumCharge) : coordinate;
-        const double position = protocodus::dsp::math::Clamp(normalized, 0.0, 1.0) * tableSteps;
-        const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(position), tableSteps - 1));
-        const auto at = [&](const Row& row) noexcept {
-            const auto& values = capacitor ? row.capacitor : row.control;
-            return values[index] + (position - index) * (values[index + 1] - values[index]);
-        };
-        const auto slopeAt = [&](const Row& row) noexcept {
-            const auto& values = capacitor ? row.capacitorTemperatureSlope : row.controlTemperatureSlope;
-            return static_cast<double>(values[index]) + (position - index)
-                * (static_cast<double>(values[index + 1]) - values[index]);
-        };
-        const double first = at(rows_[low]);
-        const double difference = at(rows_[low + 1]) - first;
-        return first + fraction * difference + fraction * (1-fraction)
-            * ((1-fraction) * slopeAt(rows_[low]) - fraction * slopeAt(rows_[low+1])
-                + (2*fraction-1) * difference);
+        const double clamped = capacitor
+            ? protocodus::dsp::math::Clamp(coordinate, minimumCharge, maximumCharge)
+            : protocodus::dsp::math::Clamp(coordinate, 0.0, 1.0);
+        const double resistance = capacitor
+            ? EvidenceVcaCalibration::emitterOhms
+            : (EvidenceVcaCalibration::inputOhms + EvidenceVcaCalibration::emitterOhms);
+        const auto mapping = mappingFor(celsius, resistance);
+        return mapping.vtOverR * evalOmega(mapping.vOffset + mapping.vSlope * clamped);
     }
     double span_;
     double inverseSpanCapacitance_;
-    std::array<Row, maximumCelsius - minimumCelsius + 1> rows_ {};
+    std::array<OmegaNode, omegaSteps + 1> omegaTable_ {};
 };
 } // namespace youknow
 

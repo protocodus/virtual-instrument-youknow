@@ -4549,7 +4549,7 @@ using PairState = std::array<Pair, 4>;
 }
 } // namespace settled_pair
 
-[[gnu::always_inline]] bool YouKnowEngine::OtaCascade::checkSettledLane(
+bool YouKnowEngine::OtaCascade::checkSettledLane(
     const OtaCascade& cascade, float input, float omegaStep,
     float feedback, float headroom,
     const ControlTrajectory* trajectory, double earlyCeiling,
@@ -4615,7 +4615,7 @@ using PairState = std::array<Pair, 4>;
     return true;
 }
 
-[[gnu::always_inline]] void YouKnowEngine::OtaCascade::resolveSettledControlAtNode(
+void YouKnowEngine::OtaCascade::resolveSettledControlAtNode(
     const OtaCascade& cascade, const SettledLaneMeta& meta,
     const ControlTrajectory* trajectory, std::size_t point,
     double& outOmega, double& outFeedback,
@@ -4653,7 +4653,7 @@ using PairState = std::array<Pair, 4>;
         : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
 }
 
-[[gnu::always_inline]] void YouKnowEngine::OtaCascade::finishSettledLane(
+void YouKnowEngine::OtaCascade::finishSettledLane(
     OtaCascade& cascade, const SettledLaneMeta& meta, float& output) noexcept
 {
     for (std::size_t point = cascade.inputHistory.size() - 1u; point > 0u; --point)
@@ -5860,7 +5860,6 @@ std::array<float, 95> buildYouKnowHalfbandKernel() noexcept
     // far-stopband alias gate in AuditDcoScanQuality keeps its exact margin.
     constexpr int halfbandTaps = 95;
     constexpr double kaiserBeta = 7.7;
-    constexpr double pi = 3.14159265358979323846;
     const double besselDenominator = protocodus::dsp::math::BesselI0(kaiserBeta);
 
     std::array<float, halfbandTaps> kernel {};
