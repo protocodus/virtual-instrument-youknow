@@ -3939,6 +3939,43 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
                      bool useMeasuredLineBalance,
                      bool monoWet) noexcept
 {
+    processImpl(input, mode, noiseScale, left, right, calibration,
+                enableNarrowOneTwo, enableMuteDrive, enableLineGainSpread,
+                timingProfile, enableClockMuteCircuit, enableFiniteMuteDrive,
+                enableCorrelatedNoise, noiseTransferFraction,
+                noiseTransferCorrelation, enableFiniteTr5Drive,
+                enableContinuousMuteLoading, enableClockSourceSpread,
+                enableInverterSpread, enableLargeSignalWetSwitch,
+                enableSummerLegSpread, enableClockDependentHiss,
+                useMeasuredModeHissLevels, enableClockFeedthrough,
+                useMeasuredLineBalance, monoWet, false);
+}
+
+void Chorus::processImpl(float input, ChorusMode mode, float noiseScale,
+                         float& left, float& right,
+                         float calibration,
+                         bool enableNarrowOneTwo,
+                         bool enableMuteDrive,
+                         bool enableLineGainSpread,
+                         ChorusTimingProfile timingProfile,
+                         bool enableClockMuteCircuit,
+                         bool enableFiniteMuteDrive,
+                         bool enableCorrelatedNoise,
+                         float noiseTransferFraction,
+                         float noiseTransferCorrelation,
+                         bool enableFiniteTr5Drive,
+                         bool enableContinuousMuteLoading,
+                         bool enableClockSourceSpread,
+                         bool enableInverterSpread,
+                         bool enableLargeSignalWetSwitch,
+                         bool enableSummerLegSpread,
+                         bool enableClockDependentHiss,
+                         bool useMeasuredModeHissLevels,
+                         bool enableClockFeedthrough,
+                         bool useMeasuredLineBalance,
+                         bool monoWet,
+                         bool forceScalarPair) noexcept
+{
 #if defined(YOUKNOW_WORK_AUDIT)
     YOUKNOW_COUNT_DOMAIN_WORK(chorusFrames, 1);
 #endif
@@ -4247,6 +4284,7 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
     float wetA {};
     float wetB {};
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD) && !defined(YOUKNOW_WORK_AUDIT)
+    if (!forceScalarPair)
     {
         const auto& eventMap = wetOutputTransition.heldOutputMap;
         const bool eventOutput = eventMap.available;
@@ -4288,14 +4326,19 @@ void Chorus::process(float input, ChorusMode mode, float noiseScale,
             lineB_, exactOutB, eventOutput ? &forcingB : nullptr, heldStartB,
             wetOutputTransition, wetA, wetB);
     }
-#else
-    wetA = lineA_.process(limitedInput, clockA, sampleRate_,
-                          wetOutputTransition, noiseA, true, capture,
-                          clocksStopped_ ? nullptr : &trajectoryA);
-    wetB = lineB_.process(limitedInput, clockB, sampleRate_,
-                          wetOutputTransition, noiseB, true, capture,
-                          clocksStopped_ ? nullptr : &trajectoryB);
+    else
 #endif
+    {
+#if !defined(YOUKNOW_HAS_DOUBLE2_SIMD) || defined(YOUKNOW_WORK_AUDIT)
+        (void) forceScalarPair;
+#endif
+        wetA = lineA_.process(limitedInput, clockA, sampleRate_,
+                              wetOutputTransition, noiseA, true, capture,
+                              clocksStopped_ ? nullptr : &trajectoryA);
+        wetB = lineB_.process(limitedInput, clockB, sampleRate_,
+                              wetOutputTransition, noiseB, true, capture,
+                              clocksStopped_ ? nullptr : &trajectoryB);
+    }
     if (enableClockFeedthrough)
     {
         if (sampleRate_ != feedthroughRate_)

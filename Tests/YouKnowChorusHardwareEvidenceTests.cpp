@@ -117,31 +117,11 @@ struct YouKnowTestAccess
     static void stepScalarPair(Chorus& chorus, float input,
                                float& left, float& right)
     {
-        const auto settings = Chorus::settingsFor(ChorusMode::One, ChorusTimingProfile::HardwareEvidence);
-        const double intervalStartPhase = chorus.lfoPhase_;
-        chorus.lfoPhase_ = intervalStartPhase + static_cast<double>(settings.rateHz) / static_cast<double>(chorus.sampleRate_);
-        if (chorus.lfoPhase_ >= 1.0)
-            chorus.lfoPhase_ -= std::floor(chorus.lfoPhase_);
-        const auto trajectoryA = Chorus::ClockTrajectory::make(
-            intervalStartPhase, settings.rateHz, settings.centreDelaySeconds,
-            settings.sweepSeconds, chorus.sampleRate_, 1.0);
-        const auto trajectoryB = Chorus::ClockTrajectory::make(
-            intervalStartPhase, settings.rateHz, settings.centreDelaySeconds,
-            settings.sweepSeconds, chorus.sampleRate_, -1.0);
-        const double clockA = trajectoryA.intervalCycles * chorus.sampleRate_;
-        const double clockB = trajectoryB.intervalCycles * chorus.sampleRate_;
-        const bool capturePending = chorus.support_.denseInput.available
-            && ((clockA > 0.0 && chorus.lineA_.clockPhase + clockA / chorus.sampleRate_ >= 1.0)
-                || (clockB > 0.0 && chorus.lineB_.clockPhase + clockB / chorus.sampleRate_ >= 1.0));
-        const float limitedInput = chorus.advanceInputSupport(input, capturePending);
-        const auto* capture = chorus.inputSupport_.captureInterval.enabled
-            ? &chorus.inputSupport_.captureInterval : nullptr;
-        const float wetA = chorus.lineA_.process(limitedInput, clockA, chorus.sampleRate_,
-            chorus.support_.exactOutputConnected, 0.0f, true, capture, &trajectoryA);
-        const float wetB = chorus.lineB_.process(limitedInput, clockB, chorus.sampleRate_,
-            chorus.support_.exactOutputConnected, 0.0f, true, capture, &trajectoryB);
-        left = Chorus::dryMixGain * (input + wetA * settings.wetGain);
-        right = Chorus::dryMixGain * (input + wetB * settings.wetGain);
+        chorus.processImpl(input, ChorusMode::One, 0.0f, left, right, 0.0f,
+                           false, false, false, ChorusTimingProfile::HardwareEvidence,
+                           false, false, false, 0.0f, 1.0f, false, false,
+                           false, false, false, false, false, false, false, false, false,
+                           true);
     }
 };
 }
@@ -467,9 +447,6 @@ void asymmetricHarmonicsAndModeOne()
     require(spectrum(0.001, servicedAsymmetric).fundamentalGain > 0.999999,
             "asymmetric transfer changed small-signal unity slope");
 
-    // Regression lock for the declared ServicedBiasAsymmetric curve at 48 kHz:
-    // verify 1 kHz / -12 dBFS Mode I chorus path produces H2-dominant
-    // distortion (H2 in [-53, -46] dBc, H2 >= H3 + 10 dB).
     constexpr double rate = 48000.0;
     auto chorus = std::make_unique<Chorus>();
     require(chorus->configureSupportProfile(ChorusSupportProfile::Nominal2SA1015Nonlinear),
@@ -514,6 +491,8 @@ void asymmetricHarmonicsAndModeOne()
     const double p3 = bandPower(3000.0);
     const double h2Db = 10.0 * std::log10(std::max(p2 / p1, 1e-30));
     const double h3Db = 10.0 * std::log10(std::max(p3 / p1, 1e-30));
+    // Regression lock for the declared ServicedBiasAsymmetric curve at 48 kHz
+    // (1 kHz / -12 dBFS Mode I chorus path: H2 in [-53, -46] dBc, H2 >= H3 + 10 dB).
     require(h2Db >= -53.0 && h2Db <= -46.0,
             "Mode I -12 dBFS H2 outside target [-53, -46] dBc window");
     require(h2Db >= h3Db + 10.0,

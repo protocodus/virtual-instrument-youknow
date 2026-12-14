@@ -1048,6 +1048,30 @@ public:
 
 private:
     friend struct YouKnowTestAccess;
+    void processImpl(float input, ChorusMode mode, float noiseScale,
+                     float& left, float& right,
+                     float calibration,
+                     bool enableNarrowOneTwo,
+                     bool enableMuteDrive,
+                     bool enableLineGainSpread,
+                     ChorusTimingProfile timingProfile,
+                     bool enableClockMuteCircuit,
+                     bool enableFiniteMuteDrive,
+                     bool enableCorrelatedNoise,
+                     float noiseTransferFraction,
+                     float noiseTransferCorrelation,
+                     bool enableFiniteTr5Drive,
+                     bool enableContinuousMuteLoading,
+                     bool enableClockSourceSpread,
+                     bool enableInverterSpread,
+                     bool enableLargeSignalWetSwitch,
+                     bool enableSummerLegSpread,
+                     bool enableClockDependentHiss,
+                     bool useMeasuredModeHissLevels,
+                     bool enableClockFeedthrough,
+                     bool useMeasuredLineBalance,
+                     bool monoWet,
+                     bool forceScalarPair) noexcept;
     void advanceMuteDrive(bool commandMute) noexcept;
     void advanceClockMuteDrive(bool commandMute) noexcept;
     void updateWetGate() noexcept;

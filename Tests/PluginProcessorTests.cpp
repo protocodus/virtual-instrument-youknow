@@ -9688,10 +9688,25 @@ void testPlayabilityExtensionsAndChannelPressureInPlugin()
                 std::string ("CC 121 Reset All Controllers did not clear ") + id);
     }
 
-    // 3. Velocity VCF/PWM, Unison Spread/Sync, and Chorus Mono reach host audio in BOTH Original (default) and Direct timing.
+    // 3. Velocity (VCA/VCF), Velocity VCF/PWM, Unison Spread/Sync, and Chorus Mono reach host audio in BOTH Original (default) and Direct timing.
     for (const float timing : { 1.0f, 0.0f })
     {
         const std::string modeLabel = timing > 0.5f ? "Original" : "Direct";
+        const auto [softVelL, softVelR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, timing);
+            setParameterValue (p, parameters::cutoff, 1.0f);
+            setParameterValue (p, parameters::vcfEnv, 0.0f);
+            setParameterValue (p, parameters::velocity, 1.0f);
+        }, false, false, 0.15f);
+        const auto [hardVelL, hardVelR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, timing);
+            setParameterValue (p, parameters::cutoff, 1.0f);
+            setParameterValue (p, parameters::vcfEnv, 0.0f);
+            setParameterValue (p, parameters::velocity, 1.0f);
+        }, false, false, 1.0f);
+        expect (std::max (maxDiff (softVelL, hardVelL), maxDiff (softVelR, hardVelR)) > 1.0e-2,
+                "Velocity (velocityDepth) did not reach plugin output in " + modeLabel);
+
         const auto [softVcfL, softVcfR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
             setParameterValue (p, parameters::originalPerformance, timing);
             setParameterValue (p, parameters::cutoff, 0.25f);

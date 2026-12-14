@@ -2737,28 +2737,9 @@ struct YouKnowTestAccess
         };
     }
 #endif
-    static void freezeZeroJohnson(YouKnowEngine& engine) noexcept
+    static unsigned scaleSerialPitchCvCode(unsigned code, std::int32_t atWord) noexcept
     {
-        engine.driftControlCountdown_ = 1 << 28;
-        for (auto& card : engine.cards_)
-            card.johnsonTemperatureScale = 0.0f;
-    }
-
-    static void preventIslandRestForTest(YouKnowEngine& engine) noexcept
-    {
-        for (auto& voice : engine.voices_)
-            voice.islandSilentFrames = 0;
-    }
-
-    static bool isIslandResting(const YouKnowEngine& engine, int slot) noexcept
-    {
-        return engine.voices_[static_cast<std::size_t>(slot)].islandResting;
-    }
-
-    static void zeroCardJohnsonTemperatureScale(YouKnowEngine& engine) noexcept
-    {
-        for (auto& card : engine.cards_)
-            card.johnsonTemperatureScale = 0.0f;
+        return YouKnowEngine::scaleSerialPitchCvCode(code, atWord);
     }
 
     static float glidedUnisonSpread(const YouKnowEngine& engine) noexcept
@@ -2775,21 +2756,6 @@ struct YouKnowTestAccess
     {
         engine.silenceVoice(engine.voices_[static_cast<std::size_t>(slot)]);
         engine.updateActiveVoiceCount();
-    }
-
-    static std::uint16_t islandSilentFrames(
-        const YouKnowEngine& engine, int slot) noexcept
-    {
-        return engine.voices_[static_cast<std::size_t>(slot)]
-            .islandSilentFrames;
-    }
-
-    static bool isVoiceFilterQuiescent(
-        const YouKnowEngine& engine, int slot) noexcept
-    {
-        return engine.isVoiceFilterQuiescent(
-            engine.voices_[static_cast<std::size_t>(slot)],
-            YouKnowEngine::VoiceFilterFrame {});
     }
 
     static double peekFilterShotNext(
@@ -17688,8 +17654,29 @@ void testOriginalModePlayabilityExtensions()
                "Original timing vintage default changed under Channel Pressure or velocity");
     }
 
-    // 2. Independent Velocity VCF and Velocity PWM in Original timing.
+    // 2. Existing Velocity (VCA + VCF envelope) and independent Velocity VCF / Velocity PWM in Original timing.
     {
+        EngineParameters vcaParams;
+        vcaParams.calibration = 0.0f;
+        vcaParams.cutoff = 1.0f;
+        vcaParams.envDepth = 0.0f;
+        vcaParams.velocityDepth = 1.0f;
+        const auto [vcaSoftL, vcaSoftR] = renderOriginal(vcaParams, false, 0.15f);
+        const auto [vcaHardL, vcaHardR] = renderOriginal(vcaParams, false, 1.0f);
+        expect(maxStereoDiff(vcaSoftL, vcaSoftR, vcaHardL, vcaHardR) > 1.0e-2,
+               "Original timing velocityDepth failed to separate soft vs hard VCA levels");
+
+        EngineParameters vcfEnvParams;
+        vcfEnvParams.calibration = 0.0f;
+        vcfEnvParams.vcaMode = VcaMode::Gate;
+        vcfEnvParams.cutoff = 0.15f;
+        vcfEnvParams.envDepth = 0.90f;
+        vcfEnvParams.velocityDepth = 1.0f;
+        const auto [vcfEnvSoftL, vcfEnvSoftR] = renderOriginal(vcfEnvParams, false, 0.15f);
+        const auto [vcfEnvHardL, vcfEnvHardR] = renderOriginal(vcfEnvParams, false, 1.0f);
+        expect(maxStereoDiff(vcfEnvSoftL, vcfEnvSoftR, vcfEnvHardL, vcfEnvHardR) > 1.0e-2,
+               "Original timing velocityDepth failed to scale VCF envelope depth");
+
         EngineParameters p;
         p.calibration = 0.0f;
         p.cutoff = 0.25f;
@@ -17861,6 +17848,11 @@ void testAftertouchLfoDirectVsOriginalParityAndZeroAm()
     expect(oAm < 0.25 && dAm < 0.25,
            "Aftertouch LFO introduced unwanted AM (Direct=" + std::to_string(dAm)
                + " dB, Original=" + std::to_string(oAm) + " dB)");
+    // Zero PitchCv code must remain 0 under positive or negative Aftertouch LFO offset.
+    expect(YouKnowTestAccess::scaleSerialPitchCvCode(0u, 1024) == 0u
+               && YouKnowTestAccess::scaleSerialPitchCvCode(0u, -1024) == 0u
+               && YouKnowTestAccess::scaleSerialPitchCvCode(512u, 1024) > 512u,
+           "Aftertouch LFO PitchCv scaling clamped 0 code up to 1 or failed to scale nonzero code");
 }
 
 void testUnisonSpreadHardPanRejectionAndZipperSmoothing()
@@ -18012,111 +18004,10 @@ void testUnisonSyncBandlimitedNoClick()
            "unisonSync fresh onset after release created an unbandlimited click");
 }
 
-void testMaxQuiescentRestingAndGainZeroRngParity()
+void testGainZeroRngSkipChronologyParity()
 {
     constexpr double sampleRate = 48000.0;
-    // (a) CircuitRate::Max quiescent voice resting vs un-rested reference, plus retrigger wake.
-    {
-        auto makeEngine = []() {
-            auto e = std::make_unique<YouKnowEngine>();
-            e->prepare(sampleRate, 256, 1);
-            EngineParameters p;
-            ProductFidelityProfile::applyTo(p);
-            p.calibration = 0.0f;
-            p.enableVoiceFilterRateIsland = true;
-            p.enableVoiceVcaAntialias = true;
-            p.enableVoiceVcaControlReconstruction = false;
-            p.enableConverterHoldDroop = false;
-            p.enableSawUnipolarNodeCoupling = false;
-            p.vcfTanhMode = VcfTanhMode::PolyZoned;
-            p.vcfFastEarlyMode = VcfFastEarlyMode::Cubic;
-            p.vcfSolverMode = VcfSolverMode::Rk4Single;
-            p.chorus = ChorusMode::Off;
-            p.chorusNoise = 0.0f;
-            p.noiseLevel = 0.0f;
-            p.sawEnabled = false;
-            p.pulseEnabled = false;
-            p.subLevel = 0.0f;
-            p.attack = 0.0f;
-            p.decay = 0.05f;
-            p.sustain = 0.0f;
-            p.release = 0.05f;
-            e->setParameters(p);
-            YouKnowTestAccess::freezeZeroJohnson(*e);
-            return e;
-        };
-        auto resting = makeEngine();
-        auto unRested = makeEngine();
-        auto renderPair = [&](int totalSamples) {
-            std::vector<float> restL(static_cast<std::size_t>(totalSamples));
-            std::vector<float> restR(static_cast<std::size_t>(totalSamples));
-            std::vector<float> refL(static_cast<std::size_t>(totalSamples));
-            std::vector<float> refR(static_cast<std::size_t>(totalSamples));
-            for (int off = 0; off < totalSamples; off += 64)
-            {
-                const int n = std::min(64, totalSamples - off);
-                YouKnowTestAccess::freezeZeroJohnson(*resting);
-                YouKnowTestAccess::freezeZeroJohnson(*unRested);
-                YouKnowTestAccess::preventIslandRestForTest(*unRested);
-                resting->process(&restL[static_cast<std::size_t>(off)],
-                                 &restR[static_cast<std::size_t>(off)], n);
-                unRested->process(&refL[static_cast<std::size_t>(off)],
-                                  &refR[static_cast<std::size_t>(off)], n);
-            }
-            return std::pair { restL, refL };
-        };
-        // Render 4096 silent frames so CircuitRate::Max enters quiescent rest.
-        const auto [idleRestL, idleRefL] = renderPair(4096);
-        expect(YouKnowTestAccess::isVoiceFilterQuiescent(*resting, 0)
-                   && YouKnowTestAccess::isIslandResting(*resting, 0),
-               "CircuitRate::Max voice failed to enter quiescent rest after silence");
-        expect(!YouKnowTestAccess::isIslandResting(*unRested, 0),
-               "reference engine unexpectedly rested");
-        double maxIdleDiff = 0.0;
-        for (std::size_t i = idleRestL.size() / 2; i < idleRestL.size(); ++i)
-            maxIdleDiff = std::max(maxIdleDiff, std::abs(static_cast<double>(idleRestL[i]) - idleRefL[i]));
-        expect(maxIdleDiff < 1.0e-4,
-               "Max quiescent resting residual exceeded bound during silence");
-
-        // Retrigger wake must resume cleanly and match un-rested output closely.
-        EngineParameters wakeParams;
-        ProductFidelityProfile::applyTo(wakeParams);
-        wakeParams.calibration = 0.0f;
-        wakeParams.enableVoiceFilterRateIsland = true;
-        wakeParams.enableVoiceVcaAntialias = true;
-        wakeParams.enableVoiceVcaControlReconstruction = false;
-        wakeParams.enableConverterHoldDroop = false;
-        wakeParams.enableSawUnipolarNodeCoupling = false;
-        wakeParams.vcfTanhMode = VcfTanhMode::PolyZoned;
-        wakeParams.vcfFastEarlyMode = VcfFastEarlyMode::Cubic;
-        wakeParams.vcfSolverMode = VcfSolverMode::Rk4Single;
-        wakeParams.chorus = ChorusMode::Off;
-        wakeParams.chorusNoise = 0.0f;
-        wakeParams.noiseLevel = 0.0f;
-        wakeParams.sawEnabled = true;
-        wakeParams.pulseEnabled = false;
-        wakeParams.subLevel = 0.0f;
-        wakeParams.attack = 0.0f;
-        wakeParams.sustain = 1.0f;
-        resting->setParameters(wakeParams);
-        unRested->setParameters(wakeParams);
-        resting->noteOn(64, 1.0f);
-        unRested->noteOn(64, 1.0f);
-        const auto [wakeRestL, wakeRefL] = renderPair(4096);
-        expect(!YouKnowTestAccess::isVoiceFilterQuiescent(*resting, 0)
-                   && !YouKnowTestAccess::isIslandResting(*resting, 0),
-               "quiescent Max voice failed to wake on retrigger");
-        double wakePeak = 0.0, wakeDiff = 0.0;
-        for (std::size_t i = 0; i < wakeRestL.size(); ++i)
-        {
-            wakePeak = std::max(wakePeak, std::abs(static_cast<double>(wakeRefL[i])));
-            wakeDiff = std::max(wakeDiff, std::abs(static_cast<double>(wakeRestL[i]) - wakeRefL[i]));
-        }
-        expect(wakePeak > 0.01 && wakeDiff < 0.02,
-               "Max voice retrigger wake diverged from un-rested reference");
-    }
-
-    // (e) Gain-0 RNG Skip chronology parity.
+    // Gain-0 RNG Skip chronology parity.
     {
         auto makeShotEngine = [&] {
             auto engine = std::make_unique<YouKnowEngine>();
@@ -18559,7 +18450,7 @@ int main()
     testAftertouchLfoDirectVsOriginalParityAndZeroAm();
     testUnisonSpreadHardPanRejectionAndZipperSmoothing();
     testUnisonSyncBandlimitedNoClick();
-    testMaxQuiescentRestingAndGainZeroRngParity();
+    testGainZeroRngSkipChronologyParity();
 
     if (failures != 0)
     {

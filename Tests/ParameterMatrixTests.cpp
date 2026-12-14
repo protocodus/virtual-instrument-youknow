@@ -276,12 +276,6 @@ public:
         // the hardware's KEY TRANSPOSE moves the keys struck after it.
         if (is ("Transpose"))
             return rule (Reach::NewNotes, "the keys struck after it; a held key keeps the contact it was struck on");
-        // Original timing plays the hardware's velocity-blind keybed ("Original
-        // uses six cards and hardware velocity behavior", fidelity research):
-        // the firmware replay gives every voice velocity 1. The VELOCITY
-        // extension acts in Direct timing.
-        if (is ("Velocity"))
-            return rule (Reach::Held, "", { { at ("Performance Timing"), direct } });
         // The BBD hiss, only with a chorus line in the path, and heard where
         // the filter has taken the voice's harmonics away: with Chorus I on
         // the base patch full HISS moves the probe 0.07 dB, with the filter

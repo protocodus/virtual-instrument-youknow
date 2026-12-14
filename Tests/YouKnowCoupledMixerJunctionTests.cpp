@@ -1,5 +1,6 @@
 #include "../Source/DSP/YouKnowCoupledMixer.h"
 #include "../Source/DSP/YouKnowEngine.h"
+#include "../Source/DSP/YouKnowProductHardwareRealism.h"
 #include "../Source/DSP/YouKnowVcaControl.h"
 #include "../Source/DSP/YouKnowWrightOmega.h"
 
@@ -7,11 +8,15 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <initializer_list>
+#include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -329,6 +334,181 @@ void testWrightOmegaUnderflow()
         previous = amps;
     }
 }
+
+// Protocol (OQ-15 in-repo measurement):
+// - Engine: YouKnowEngine under ProductHardwareRealismProfile, switching only
+//   CoupledSubMixer::SourcePrior between LowerRoot (~4.98 kOhm, 1.5.0 default)
+//   and UpperRoot (~95.66 kOhm, 1.4.9 prior), keeping all other profile
+//   selections identical.
+// - Render: 48 kHz, 256-sample blocks, C4 (MIDI 60), cutoff = 1.0, res = 0.0,
+//   envDepth = 0.0, keyFollow = 0.0, VcaMode::Gate, ChorusMode::Off,
+//   1.0 s settle followed by 2.0 s (96,000 samples) Hann-windowed analysis.
+// - Isolated 50% pulse: saw=off, pulse=on, pwmSource=Manual, pwmDepth=0.0,
+//   subLevel=0.0, noiseLevel=0.0. Measures f0/2 sub-harmonic bleed relative to
+//   f0 (dBc) via peak Hann-windowed DFT projection near f0 and f0/2.
+// - Saw + Sub 100%: compares Sub (f0/2) level with Saw+Sub100% against Sub-only
+//   (dB shift) to quantify WAVE-node D6 loading / low-end sub sag.
+void testCoupledMixerPulseBleedAndSawSubBalance()
+{
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 256;
+    constexpr int settleSamples = 48000;
+    constexpr int windowSamples = 96000;
+    constexpr double twoPi = 6.28318530717958647692;
+
+    auto renderC4 = [&](Mixer::SourcePrior prior, bool originalTiming,
+                        bool saw, bool pulse, float subLevel,
+                        youknow::HighPassMode hpf, float calibration) {
+        auto engine = std::make_unique<youknow::YouKnowEngine>();
+        if (prior == Mixer::SourcePrior::LowerRoot)
+        {
+            youknow::ProductHardwareRealismProfile::configureBeforePrepare(*engine);
+        }
+        else
+        {
+            const auto upperMixer = Mixer::evidenceCalibration(Mixer::SourcePrior::UpperRoot);
+            require(youknow::ProductFidelityProfile::tryConfigureBeforePrepare(*engine, &upperMixer)
+                        && engine->configureChorusBbdTransferProfile(
+                            youknow::ChorusBbdTransferProfile::ServicedBiasAsymmetric)
+                        && engine->configureChorusBbdInsertionGainProfile(
+                            youknow::ChorusBbdInsertionGainProfile::HoltersParkerJuno60Estimate),
+                    "failed to configure UpperRoot comparison engine");
+        }
+        engine->setOriginalPerformanceMode(originalTiming);
+        engine->prepare(sampleRate, blockSize, 1);
+
+        youknow::EngineParameters p;
+        youknow::ProductHardwareRealismProfile::applyTo(p);
+        p.calibration = calibration;
+        p.cutoff = 1.0f;
+        p.resonance = 0.0f;
+        p.envDepth = 0.0f;
+        p.keyFollow = 0.0f;
+        p.vcaMode = youknow::VcaMode::Gate;
+        p.chorus = youknow::ChorusMode::Off;
+        p.highPass = hpf;
+        p.sawEnabled = saw;
+        p.pulseEnabled = pulse;
+        p.pwmSource = youknow::PwmSource::Manual;
+        p.pwmDepth = 0.0f;
+        p.subLevel = subLevel;
+        p.noiseLevel = 0.0f;
+        p.attack = 0.0f;
+        p.sustain = 1.0f;
+        p.release = 0.0f;
+        engine->setParameters(p);
+        engine->noteOn(60, 1.0f);
+
+        std::vector<float> dummyL(blockSize), dummyR(blockSize);
+        for (int off = 0; off < settleSamples; off += blockSize)
+            engine->process(dummyL.data(), dummyR.data(),
+                            std::min(blockSize, settleSamples - off));
+
+        std::vector<double> out(windowSamples);
+        for (int off = 0; off < windowSamples; off += blockSize)
+        {
+            const int n = std::min(blockSize, windowSamples - off);
+            engine->process(dummyL.data(), dummyR.data(), n);
+            for (int i = 0; i < n; ++i)
+                out[static_cast<std::size_t>(off + i)] = dummyL[static_cast<std::size_t>(i)];
+        }
+        return out;
+    };
+
+    auto hannToneAmplitude = [&](const std::vector<double>& samples, double centerHz,
+                                 double spanHz, double stepHz, double* peakHz = nullptr) {
+        double bestMag = 0.0;
+        double bestFreq = centerHz;
+        double windowSum = 0.0;
+        std::vector<double> windowed(samples.size());
+        for (std::size_t n = 0; n < samples.size(); ++n)
+        {
+            const double w = 0.5 * (1.0 - std::cos(twoPi * static_cast<double>(n)
+                                                   / static_cast<double>(samples.size())));
+            windowed[n] = samples[n] * w;
+            windowSum += w;
+        }
+        for (double f = centerHz - spanHz; f <= centerHz + spanHz + 1e-9; f += stepHz)
+        {
+            const std::complex<double> rot = std::polar(1.0, -twoPi * f / sampleRate);
+            std::complex<double> phase { 1.0, 0.0 };
+            std::complex<double> acc {};
+            for (double s : windowed)
+            {
+                acc += s * phase;
+                phase *= rot;
+            }
+            const double mag = std::abs(acc) * 2.0 / windowSum;
+            if (mag > bestMag)
+            {
+                bestMag = mag;
+                bestFreq = f;
+            }
+        }
+        if (peakHz != nullptr)
+            *peakHz = bestFreq;
+        return bestMag;
+    };
+
+    auto measurePulseBleedDbc = [&](Mixer::SourcePrior prior, bool originalTiming,
+                                    youknow::HighPassMode hpf, float calibration) {
+        const auto signal = renderC4(prior, originalTiming, false, true, 0.0f, hpf, calibration);
+        double f0Hz = 261.6256;
+        const double f0Amp = hannToneAmplitude(signal, 261.6256, 1.5, 0.05, &f0Hz);
+        const double halfAmp = hannToneAmplitude(signal, 0.5 * f0Hz, 0.5, 0.05);
+        return 20.0 * std::log10(std::max(halfAmp, 1e-15) / std::max(f0Amp, 1e-15));
+    };
+
+    const double lowerDirectDbc = measurePulseBleedDbc(
+        Mixer::SourcePrior::LowerRoot, false, youknow::HighPassMode::One, 1.0f);
+    const double lowerOriginalDbc = measurePulseBleedDbc(
+        Mixer::SourcePrior::LowerRoot, true, youknow::HighPassMode::One, 1.0f);
+    const double lowerBoostDbc = measurePulseBleedDbc(
+        Mixer::SourcePrior::LowerRoot, false, youknow::HighPassMode::Boost, 1.0f);
+    const double lowerCal0Dbc = measurePulseBleedDbc(
+        Mixer::SourcePrior::LowerRoot, false, youknow::HighPassMode::One, 0.0f);
+    const double upperDirectDbc = measurePulseBleedDbc(
+        Mixer::SourcePrior::UpperRoot, false, youknow::HighPassMode::One, 1.0f);
+    const double upperOriginalDbc = measurePulseBleedDbc(
+        Mixer::SourcePrior::UpperRoot, true, youknow::HighPassMode::One, 1.0f);
+
+    require(lowerDirectDbc < -95.0 && lowerOriginalDbc < -95.0
+                && lowerBoostDbc < -95.0 && lowerCal0Dbc < -95.0,
+            "LowerRoot isolated 50% pulse f0/2 bleed exceeded -95 dBc");
+    require(upperDirectDbc > -20.0 && upperOriginalDbc > -20.0,
+            "UpperRoot isolated 50% pulse f0/2 bleed was unexpectedly small");
+
+    auto measureSawSubShiftDb = [&](Mixer::SourcePrior prior) {
+        const auto subOnly = renderC4(prior, false, false, false, 1.0f,
+                                      youknow::HighPassMode::One, 1.0f);
+        const auto sawSub = renderC4(prior, false, true, false, 1.0f,
+                                     youknow::HighPassMode::One, 1.0f);
+        double subHz = 130.8128;
+        const double subOnlyAmp = hannToneAmplitude(subOnly, 130.8128, 1.0, 0.05, &subHz);
+        const double sawSubAmp = hannToneAmplitude(sawSub, subHz, 0.25, 0.05);
+        return 20.0 * std::log10(std::max(sawSubAmp, 1e-15) / std::max(subOnlyAmp, 1e-15));
+    };
+    const double lowerSawSubShiftDb = measureSawSubShiftDb(Mixer::SourcePrior::LowerRoot);
+    const double upperSawSubShiftDb = measureSawSubShiftDb(Mixer::SourcePrior::UpperRoot);
+    require(std::abs(lowerSawSubShiftDb) < 1.0 && upperSawSubShiftDb < -2.0,
+            "Saw+Sub100% WAVE loading contrast between LowerRoot and UpperRoot moved out of range");
+
+    const auto savedFlags = std::cout.flags();
+    const auto savedPrecision = std::cout.precision();
+    std::cout << std::fixed << std::setprecision(2)
+              << "OQ-15 C4 48kHz isolated 50% pulse f0/2 bleed: "
+              << "LowerRoot(Direct=" << lowerDirectDbc
+              << " dBc, Original=" << lowerOriginalDbc
+              << " dBc, Boost=" << lowerBoostDbc
+              << " dBc, cal0=" << lowerCal0Dbc
+              << " dBc) vs UpperRoot(Direct=" << upperDirectDbc
+              << " dBc, Original=" << upperOriginalDbc
+              << " dBc); Saw+Sub100% f0/2 shift vs Sub-only: LowerRoot="
+              << lowerSawSubShiftDb << " dB, UpperRoot="
+              << upperSawSubShiftDb << " dB\n";
+    std::cout.flags(savedFlags);
+    std::cout.precision(savedPrecision);
+}
 }
 
 int main()
@@ -459,6 +639,7 @@ int main()
             "rate change replaced retained C56 voltage");
         testPreparedTrajectory();
         testWrightOmegaUnderflow();
+        testCoupledMixerPulseBleedAndSawSubBalance();
         std::cout << "soft coupled mixer: cases=" << cases
                   << " worst_node_error_V=" << worstVolts
                   << " worst_KCL_A=" << worstAmps

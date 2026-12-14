@@ -8600,7 +8600,6 @@ void YouKnowEngine::initialiseVoice(Voice& voice, int slot, int midiNote,
     voice.velocity = velocity;
     voice.generation = ++generation_;
     voice.energy = 0.0f;
-    voice.islandSilentFrames = 0;
 
     const float target = static_cast<float>(voiceMidi);
     voice.targetMidi = target;
@@ -12871,48 +12870,6 @@ void YouKnowEngine::resetVoiceFilterIsland(Voice& voice, bool warm) noexcept
     voice.islandCouplingBase = -1.0f;
     voice.filterShotFactorFrame = -1;
     voice.cutoffChainCounts = -1.0e30f;
-    voice.islandSilentFrames = warm
-        ? 0
-        : static_cast<std::uint16_t>(voiceIslandClosedRingThreshold());
-}
-
-int YouKnowEngine::voiceIslandClosedRingThreshold() const noexcept
-{
-    const int factor = std::max(1, voiceVcaAntialiasKernel_.factor);
-    return VoiceVcaAntialias::delaySamples / 2 + 2
-         + VoiceVcaAntialias::outputRingSize / factor;
-}
-
-bool YouKnowEngine::isVoiceFilterQuiescent(
-    const Voice& voice, const VoiceFilterFrame& frame) const noexcept
-{
-    if (voice.active || voice.vca != 0.0f || voice.vcaGain != 0.0f
-        || voice.vcaControl != 0.0 || voice.energy != 0.0f)
-        return false;
-    if (static_cast<int>(voice.islandSilentFrames) < voiceIslandClosedRingThreshold()
-        || voice.vcaAntialias.zeroLocalOutputs < VoiceVcaAntialias::outputRingSize)
-        return false;
-    // Card noise would immediately break numerical quiescence on the very first
-    // resting frame unless card Johnson floor is active with zero scale.
-    const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
-    if (!activeParameters_.enableCardJohnsonFloor || card.johnsonTemperatureScale != 0.0f)
-        return false;
-    constexpr double quietThreshold = 1.0e-12;
-    if (inlineAbs(frame.input) > 1.0e-12f
-        || inlineAbs(voice.islandLastInput) > 1.0e-12f
-        || inlineAbs(voice.vcaInputCoupling.state) > quietThreshold)
-        return false;
-    for (double s : voice.filter.state)
-        if (inlineAbs(s) > quietThreshold)
-            return false;
-    for (double h : voice.filter.inputHistory)
-        if (inlineAbs(h) > quietThreshold)
-            return false;
-    for (const auto& nh : voice.filter.stageNoiseHistory)
-        for (double n : nh)
-            if (inlineAbs(n) > quietThreshold)
-                return false;
-    return true;
 }
 
 void YouKnowEngine::restVoiceFilterIsland(Voice& voice,
@@ -13123,17 +13080,6 @@ YouKnowEngine::prepareVoiceFilterIslandContext(
     voice.islandControlPrimed = true;
     voice.islandLastInput = frame.input;
     voice.islandBaseRate = oversampledRate_;
-    if (!voice.active && voice.vca == 0.0f && voice.vcaGain == 0.0f
-        && voice.vcaControl == 0.0)
-    {
-        const int cap = voiceIslandClosedRingThreshold();
-        if (static_cast<int>(voice.islandSilentFrames) < cap)
-            ++voice.islandSilentFrames;
-    }
-    else
-    {
-        voice.islandSilentFrames = 0;
-    }
     return context;
 }
 
@@ -13881,12 +13827,8 @@ float YouKnowEngine::renderVoice(Voice& voice,
         // The render loop sums active cards only, so an idle card's island
         // output is discarded; only the state a later note starts from is at
         // stake. Normal keeps that card's filter and C59 running on the
-        // internal grid without the island (Docs/decisions.md, 2026-10-16);
-        // Max rests only genuinely quiescent cards so active-audio parity
-        // stays <= -130 dB.
-        if (!voice.active
-            && (circuitRateApplied_ == CircuitRate::Normal
-                || isVoiceFilterQuiescent(voice, frame)))
+        // internal grid without the island (Docs/decisions.md, 2026-10-16).
+        if (!voice.active && circuitRateApplied_ == CircuitRate::Normal)
         {
             restVoiceFilterIsland(voice, frame);
             return 0.0f;
@@ -13918,12 +13860,10 @@ std::array<float, 2> YouKnowEngine::renderVoicePair(
     {
         const bool restFirst = firstFrame.needsFilter
             && !first.active
-            && (circuitRateApplied_ == CircuitRate::Normal
-                || isVoiceFilterQuiescent(first, firstFrame));
+            && circuitRateApplied_ == CircuitRate::Normal;
         const bool restSecond = secondFrame.needsFilter
             && !second.active
-            && (circuitRateApplied_ == CircuitRate::Normal
-                || isVoiceFilterQuiescent(second, secondFrame));
+            && circuitRateApplied_ == CircuitRate::Normal;
 #if !defined(YOUKNOW_WORK_AUDIT)
         if (restFirst && restSecond)
         {
@@ -16088,6 +16028,17 @@ bool YouKnowEngine::decodeFirmwareSerialDac(unsigned pa, ConverterWrite& write) 
     return true;
 }
 
+unsigned YouKnowEngine::scaleSerialPitchCvCode(unsigned code, std::int32_t atWord) noexcept
+{
+    if (atWord == 0 || code == 0u)
+        return code;
+    const double ratio = protocodus::dsp::math::Exp2(
+        static_cast<double>(atWord) / (256.0 * 12.0));
+    return static_cast<unsigned>(std::clamp(
+        protocodus::dsp::math::Lround(static_cast<double>(code) * ratio),
+        1L, 4095L));
+}
+
 float YouKnowEngine::firmwareSerialDacTarget(const ConverterWrite& write, unsigned code) const noexcept
 {
     if (write.destination == ConverterDestination::Pwm)
@@ -16095,10 +16046,22 @@ float YouKnowEngine::firmwareSerialDacTarget(const ConverterWrite& write, unsign
     if (write.destination == ConverterDestination::Vcf)
     {
         float counts = static_cast<float>(code * 4);
+        const bool hasVelocityDepth = activeParameters_.velocityDepth != 0.0f
+            && write.voice >= 0 && write.voice < hardwareVoices;
         const bool hasVelocityVcf = activeParameters_.velocityVcfDepth != 0.0f
             && write.voice >= 0 && write.voice < hardwareVoices;
         const bool hasAftertouchVcf = activeParameters_.aftertouchVcfDepth != 0.0f
             && channelAftertouch_ != 0.0f;
+        if (hasVelocityDepth)
+        {
+            const auto& voice = voices_[static_cast<std::size_t>(write.voice)];
+            const auto& serialRam = firmwareControlState_.ram;
+            const float envelopeSign = (serialRam[0x37] & 2u) != 0u ? 1.0f : -1.0f;
+            const float envCounts = envelopeSign * static_cast<float>(
+                vcfEnvelopeCountsWord(voice.envelope.level,
+                    static_cast<std::uint8_t>(serialRam[0x41] >> 1u)));
+            counts -= envCounts * (1.0f - velocityGain(activeParameters_, voice));
+        }
         if (hasVelocityVcf)
         {
             const auto& voice = voices_[static_cast<std::size_t>(write.voice)];
@@ -16109,7 +16072,7 @@ float YouKnowEngine::firmwareSerialDacTarget(const ConverterWrite& write, unsign
         if (hasAftertouchVcf)
             counts += activeParameters_.aftertouchVcfDepth
                     * channelAftertouch_ * (3.0f * vcfCountsPerOctave);
-        if (hasVelocityVcf || hasAftertouchVcf)
+        if (hasVelocityDepth || hasVelocityVcf || hasAftertouchVcf)
             counts = std::clamp(counts, 0.0f, vcfCountsCeiling);
         return counts + vcfConverterCarryCounts(counts)
             * ((activeParameters_.useServiced439522VcfCalibration && !activeParameters_.useOriginalCardVcfCalibration) ? 1.0f : activeParameters_.calibration);
@@ -16119,6 +16082,7 @@ float YouKnowEngine::firmwareSerialDacTarget(const ConverterWrite& write, unsign
         const auto& voice = voices_[static_cast<std::size_t>(write.voice)];
         const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
         return clamp01(static_cast<float>(code) / 4095.0f
+            * velocityGain(activeParameters_, voice)
             + card.vcaControlOffset * VoiceResidualEstimates::vcaControlFraction * activeParameters_.calibration);
     }
     return static_cast<float>(code) / 4095.0f;
@@ -16451,19 +16415,11 @@ void YouKnowEngine::advanceFirmwareSerialInterval(double seconds) noexcept
             { firmwareSerialStatus_ = FirmwareSerialTrace::Status::UnsupportedPath; continue; }
             if (write.destination == ConverterDestination::Pitch)
             {
-                unsigned code = event.value;
                 const auto& serialRam = firmwareControlState_.ram;
                 const std::int32_t atWord = aftertouchDcoLfoPitchWordOffset(
                     static_cast<std::uint16_t>(serialRam[0x4d] + 256u * serialRam[0x4e]),
                     (serialRam[0x4a] & 2u) == 0u);
-                if (atWord != 0)
-                {
-                    const double ratio = protocodus::dsp::math::Exp2(
-                        static_cast<double>(atWord) / (256.0 * 12.0));
-                    code = static_cast<unsigned>(std::clamp(
-                        protocodus::dsp::math::Lround(static_cast<double>(code) * ratio),
-                        1L, 4095L));
-                }
+                const unsigned code = scaleSerialPitchCvCode(event.value, atWord);
                 appendDco(write.voice, SerialDcoEvent::Kind::PitchCv, code, position);
                 continue;
             }

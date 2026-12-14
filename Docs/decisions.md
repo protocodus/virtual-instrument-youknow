@@ -16,70 +16,74 @@ MIDI Channel Pressure (`setChannelAftertouch`, cleared on `reset()`,
 `allSoundOff()`):
 
 - **Vintage-default bit-exactness.** At default settings (`0%` / `Free` /
-  `Off`), both `Original` and `Direct` timing remain bit-exact against pre-1.5.0
-  renders even with active velocity variation and Channel Pressure `127`.
+  `Off`), both `Original` and `Direct` timing remain bit-exact against 1.5.0
+  without the extensions (base 1.5.0 BBD and coupled-mixer engine) even with
+  active velocity variation and Channel Pressure `127`.
 - **Unified `Original` and `Direct` semantics.** Per-note velocity latches on
   rising gate / pitch change in `Original` serial replay (`applyFirmwareSerialRamEvent`),
-  `Velocity PWM` clamps downward only (`min(pwmTargetVolts, max(0.35f, ...))`),
+  driving both the existing `Velocity` (`velocityDepth`, VCA level and VCF
+  envelope depth in `firmwareSerialDacTarget`, bit-exact at `Velocity = 0` and
+  now active for existing `Original`-timing sessions with `Velocity > 0`) and the
+  independent `Velocity VCF` / `Velocity PWM` extensions. `Velocity PWM` clamps
+  downward only (`min(pwmTargetVolts, max(0.35f, ...))`),
   `Aftertouch LFO` shares one unified pitch-word (`±3.98 st`) and matching
   ramp-current scale across `Original` and `Direct` without AM or `IC35` clock
-  desync, `Unison Phase Sync` aligns freshly triggered unison DCOs from idle
-  purely via bandlimited mode-3 PIT resets, and `Unison Spread` uses a matched
-  `HighPassSwitch` side bus, polyphase `ChorusRateIsland` `stereoSide`
-  interpolation, and 5 ms zipper glides snapping to `0.0f` below `1e-7f`.
+  desync (preserving `0` DAC pitch codes as `0`), `Unison Phase Sync` aligns
+  freshly triggered unison DCOs from idle purely via bandlimited mode-3 PIT
+  resets, and `Unison Spread` uses a matched `HighPassSwitch` side bus,
+  polyphase `ChorusRateIsland` `stereoSide` interpolation, and 5 ms zipper
+  glides snapping to `0.0f` below `1e-7f`.
 - **Host reach (`YouKnow.ParameterReach`).** Passes `63 parameters, 80 changes,
-  0 failed` (with Channel Pressure injected for aftertouch rules and `Original`
-  timing for `Velocity VCF`/`Velocity PWM`/`Unison Phase`); only structural
-  checks remain `Exempt` (`HQ`, `Quality`, `VCF Tanh`, `VCF Fast Early`,
-  `VCF Solver`, light `Output Load` `0.75`/`1.0`, low `Output Capacitance`
-  `0.25`/`0.5`). See [1.5.0 Release Notes](release/1.5.0.md).
+  0 failed` (with Channel Pressure injected for aftertouch rules and default
+  `Original` timing for `Velocity`, `Velocity VCF`, `Velocity PWM`, and
+  `Unison Phase`); only structural checks remain `Exempt` (`HQ`, `Quality`,
+  `VCF Tanh`, `VCF Fast Early`, `VCF Solver`, light `Output Load` `0.75`/`1.0`,
+  low `Output Capacitance` `0.25`/`0.5`). See [1.5.0 Release Notes](release/1.5.0.md).
 
-## 2026-12-13 — CircuitRate::Max quiescent resting & paired SIMD islands (1.5.0)
+## 2026-12-13 — Paired SIMD islands & closed-ring CPU optimizations (1.5.0)
 
 Reduced CPU load while keeping active audio within `<= -130 dB` (`1` float ULP
 / `−129.85 dB` on `192 kHz` paired `Double2` chorus vs scalar `Line::process`;
 floating-point addition reassociation in 4-lane symmetric FIR decimators) and
 preserving `120`-sample latency at 48 kHz (`7562f97` + `swarm/opus-fixes`):
 
-- **`CircuitRate::Max` quiescent resting.** `YouKnowEngine` rests quiescent
-  voice cards (`isVoiceFilterQuiescent` / `voiceIslandClosedRingThreshold`)
-  when `enableCardJohnsonFloor` has `johnsonTemperatureScale == 0.0f` and card,
-  filter, coupler, and `vcaControl` states decay below `1e-12` with closed
-  local VCA output rings; under `ProductHardwareRealismProfile`
-  (`johnsonTemperatureScale ~ 1.0f`), active cards keep running to preserve
-  continuous Johnson floor chronology.
-- **Paired SIMD & zero-output short-circuits.** Paired SIMD voice-filter islands
-  (`YOUKNOW_HAS_VCF_PAIR_SIMD`), `Double2` chorus Newton followers and exact
-  support transitions, `VoiceVcaAntialias::zeroLocalOutputs` closed-ring skips,
-  and gain-0 `OtaShotNoise::Random::skip` chronology preservation. See
-  [1.5.0 CPU Benchmarks](benchmarks/1.5.0-cpu.md) for reproducible `1×`
-  `YouKnowOversamplingAudit` and `4×` `YouKnow.CpuBudget` (`9.2×` U7 pass with
-  U12 worst-block warnings noted honestly) numbers, and
+- **Paired SIMD, unrolled island FIR, `ChorusMode::Off` skip & RNG chronology.**
+  `OtaCascade` paired RK4 cards + `prepareInterval` SIMD, paired SIMD
+  voice-filter islands (`YOUKNOW_HAS_VCF_PAIR_SIMD`), unrolled island FIR
+  decimation, `Double2` chorus Newton followers and exact support transitions,
+  `ChorusMode::Off` settled skip, `VoiceVcaAntialias::zeroLocalOutputs`
+  closed-ring short-circuits, and closed-VCA `finishInterval` /
+  `applyVoiceFilterShotNoise` `OtaShotNoise::Random::skip` chronology
+  preservation. See [1.5.0 CPU Benchmarks](benchmarks/1.5.0-cpu.md) for
+  reproducible `1×` `YouKnowOversamplingAudit` and `4×` `YouKnow.CpuBudget`
+  (`9.2×` U7 pass with U12 worst-block warnings noted honestly) numbers, and
   [1.5.0 Release Notes](release/1.5.0.md).
 
 ## 2026-12-13 — Balanced LowerRoot coupled-mixer prior default (OQ-15, 1.5.0)
 
-On `2026-12-13`, after reviewing isolated-pulse `f₀/2` bleed and
-mixed-oscillator sub-sag measurements, the owner directed restoring
-`CoupledSubMixer::SourcePrior::LowerRoot` (`4,978.4216 Ω`,
-`sourceScale = 0.0623`, `diodeReferenceAmps = 139.8892 µA`) as the `1.5.0`
-product default in place of the `2026-11-14` `UpperRoot` selection (`1.4.9`),
-recalibrating all 144 bundled digital `Output Trim`s (`3e39faa`) while keeping
-`SourcePrior::UpperRoot` explicitly selectable (`OQ-15` remains open pending
-mixed-source and `WAVE`-node captures).
+By owner direction (`2026-12-13`), after reviewing isolated-pulse `f₀/2` bleed
+and mixed-oscillator sub-sag measurements alongside the competition review, the
+owner directed restoring `CoupledSubMixer::SourcePrior::LowerRoot`
+(`4,978.4216 Ω`, `sourceScale = 0.0623`, `diodeReferenceAmps = 139.8892 µA`) as
+the `1.5.0` product default in place of the `2026-11-14` `UpperRoot` selection
+(`1.4.9`), recalibrating all 144 bundled digital `Output Trim`s (`3e39faa`)
+while keeping `SourcePrior::UpperRoot` explicitly selectable (`OQ-15` remains
+open pending mixed-source and `WAVE`-node captures).
 
-- **Reconciling `−38.49 dBc` (`1.4.9`) vs `−110.16..−118.51 dBc` (`1.5.0`).**
-  The `2026-11-14` (`1.4.9`) decision below recorded `−38.49 dBc` for
-  `LowerRoot` vs `−15.51 dBc` for `UpperRoot` from an unscaled/unsettled
-  mixer comparison. Under steady-state settled `YouKnowEngine` playback
-  (`ProductHardwareRealismProfile`, `C4`, `48 kHz`, 50% pulse, `SUB = 0`, 2 s
-  settled Hann window), `LowerRoot`'s `sourceScale = 0.0623` and
-  `sourceBiasVolts = +0.1895 V` keep the isolated 50% pulse node in
-  `[−0.047 V, +0.426 V]` (strictly above `D6` forward turn-on), reading
-  `−114.09 dBc` (`Direct`, `cal=1`), `−118.51 dBc` (`Original`, `cal=1`),
-  `−112.57 dBc` (`HPF=Boost`), and `−126.57 dBc` (`cal=0`), against `UpperRoot`'s
-  `−15.54..−15.55 dBc` (`−13.40 dBc` `HPF=Boost`). See
-  [1.5.0 Release Notes](release/1.5.0.md).
+- **Verified in-repo `LowerRoot` vs `UpperRoot` measurements
+  (`YouKnow.CoupledMixerJunction` / `YouKnow.CoupledMixerSwitch`).** Under the
+  deterministic in-repo `YouKnowEngine` protocol in
+  `Tests/YouKnowCoupledMixerJunctionTests.cpp` (`ProductHardwareRealismProfile`,
+  `C4`, `48 kHz`, isolated 50% pulse, `SUB = 0`, 1 s settle + 2 s Hann window),
+  `LowerRoot` measures `−116.99 dBc` (`Direct`, `cal=1`), `−118.20 dBc`
+  (`Original`, `cal=1`), `−118.53 dBc` (`HPF=Boost`), and `−122.73 dBc`
+  (`cal=0`), against `UpperRoot`'s `−15.56 dBc` (`Direct` / `Original`); for
+  `Saw + Sub 100%`, `f₀/2` shifts `−0.30 dB` (`LowerRoot`) vs `−3.62 dB`
+  (`UpperRoot`) relative to `Sub`-only (`YouKnow.CoupledMixerSwitch` also
+  verifies bandlimited `Tr19` switch parity `< −85 dBr` for both roots).
+  The `2026-11-14` (`1.4.9`) decision below recorded a historical `−38.49 dBc`
+  figure for `LowerRoot`, which remains unreconciled with the current in-repo
+  engine and mixer tests. See [1.5.0 Release Notes](release/1.5.0.md).
 
 ## 2026-12-13 — Asymmetric MN3009 serviced-bias BBD transfer (OQ-03/04, 1.5.0)
 

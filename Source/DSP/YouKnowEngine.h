@@ -3792,7 +3792,6 @@ private:
         // internal grid and its noise streams keep their chronology, while
         // the closed amplifier and the island's local histories are idle.
         bool islandResting {};
-        std::uint16_t islandSilentFrames {};
 
         // The pin 9 node itself, held after each internal sample: the value
         // the voice VCA multiplies, in volts. It is what the service
@@ -4116,9 +4115,6 @@ private:
     void resumeVoiceFilterIslandIfResting(Voice& voice, float input) noexcept;
     [[nodiscard]] float renderVoiceFilterIsland(Voice& voice, const VoiceFilterFrame& frame) noexcept;
     void resetVoiceFilterIsland(Voice& voice, bool warm) noexcept;
-    [[nodiscard]] int voiceIslandClosedRingThreshold() const noexcept;
-    [[nodiscard]] bool isVoiceFilterQuiescent(
-        const Voice& voice, const VoiceFilterFrame& frame) const noexcept;
     void restVoiceFilterIsland(Voice& voice, const VoiceFilterFrame& frame) noexcept;
 #if defined(YOUKNOW_HAS_VCF_PAIR_SIMD)
     [[nodiscard]] std::array<float, 2> renderVoiceFilterIslandPair(
@@ -4765,6 +4761,7 @@ private:
     void applyFirmwareSerialRamEvent(const FirmwareSerialTrace::Event&) noexcept;
     [[nodiscard]] bool decodeFirmwareSerialDac(unsigned pa, ConverterWrite&) const noexcept;
     [[nodiscard]] float firmwareSerialDacTarget(const ConverterWrite&,unsigned code) const noexcept;
+    [[nodiscard]] static unsigned scaleSerialPitchCvCode(unsigned code, std::int32_t atWord) noexcept;
 
 };
 
