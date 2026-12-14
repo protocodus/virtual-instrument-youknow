@@ -77,16 +77,19 @@ see [local listening renders](#local-listening-renders).
   `−3.62 dB`), and recalibrated all 144 digital Output Trims around `−36 dBFS`
   without changing tone bytes or analog `VR1` positions (`1.4.9`'s historical
   `−38.49 dBc` `LowerRoot` figure remains unreconciled).
-- **Paired SIMD islands, closed-ring short-circuits & RNG chronology skips.**
-  `OtaCascade` paired RK4 cards + `prepareInterval` SIMD, paired `Double2`
-  chorus processing, unrolled 4-lane symmetric FIR decimation with polyphase
-  `stereoSide` interpolation, `ChorusMode::Off` settled skip, exact `+0.0f`
-  closed-ring `VoiceVcaAntialias::zeroLocalOutputs` short-circuits, and
-  closed-VCA `finishInterval` / `applyVoiceFilterShotNoise` RNG chronology
-  skipping. See [1.5.0 CPU Benchmarks](Docs/benchmarks/1.5.0-cpu.md) for
-  reproducible `1×` (`0.279×–0.558×` RT for 0–6 voices) and `4×`
-  `YouKnow.CpuBudget` (`1.0151×–1.1706×` RT, with U12 block-share warnings
-  noted honestly) measurements.
+- **Constant-control/trajectory fast paths, paired `Double2` chorus & closed-ring skips.**
+  Lazy RK4-pair node build + constant-control `OtaCascade` RK4 fast path,
+  constant-trajectory island fast path + pairing idle physical cards on the
+  island path (`hasLiveAudioCell`), `Double2` paired chorus support/follower
+  stepping, unrolled 4-partial `VoiceVcaAntialias` / `ChorusRateIsland`
+  symmetric FIR decimation (+ `stereoSide` polyphase support), gain-0 early
+  return + exact `+0.0f` closed-ring `VoiceVcaAntialias::zeroLocalOutputs`
+  short-circuits, and closed-VCA `finishInterval` /
+  `applyVoiceFilterShotNoise` RNG `skip` chronology preservation. See
+  [1.5.0 CPU Benchmarks](Docs/benchmarks/1.5.0-cpu.md) for reproducible `1×`
+  (`0.279×–0.558×` RT for 0–6 voices) and `4×` `YouKnow.CpuBudget`
+  (`1.0151×–1.1706×` RT, with U12 block-share warnings noted honestly)
+  measurements.
 - **Eight vintage-default expressive & playability extensions (`55 → 63`
   public parameters: `52` automatable, `11` switches).** Adds `Aftertouch
   VCF/VCA/LFO` (MIDI Channel Pressure, reset by CC 121), independent
@@ -1888,14 +1891,17 @@ the voice and chorus FIRs' own grid (4× at 44.1/48 kHz); Normal halves it,
 down to the direct law once the internal grid reaches 88.2 kHz, and rests an
 idle card's island: its output is not summed, so its filter and C59 advance
 one internal-grid step per sample, as on the direct path, and its noise
-streams keep their chronology until a note wakes it. In `1.5.0`, paired SIMD
-voice-filter islands, `OtaCascade` paired RK4 cards, unrolled 4-lane FIR
-decimation, closed-ring `VoiceVcaAntialias::zeroLocalOutputs` skips, closed-VCA
-RNG `Skip` chronology, `ChorusMode::Off` settled skips, and vectorized chorus
-follower/decimation kernels reduce CPU while preserving active audio to
-`<= -130 dB` (1 float ULP / `-129.85 dB` on 192 kHz paired chorus; float-addition
-reassociation in 4-lane FIR reductions) and keeping the `120`-sample latency
-report unchanged. See [1.5.0 CPU Benchmarks](Docs/benchmarks/1.5.0-cpu.md)
+streams keep their chronology until a note wakes it. In `1.5.0`, lazy RK4-pair
+node build and constant-control `OtaCascade` RK4 fast paths, constant-trajectory
+island fast paths plus pairing idle physical cards (`hasLiveAudioCell`),
+unrolled 4-partial symmetric FIR decimation (+ `stereoSide` polyphase support),
+gain-0 early return with closed-ring `VoiceVcaAntialias::zeroLocalOutputs`
+short-circuits, closed-VCA `finishInterval` / `applyVoiceFilterShotNoise` RNG
+`skip` chronology preservation, and `Double2` paired chorus support/follower
+stepping reduce CPU while preserving active audio to `<= -130 dB` (1 float ULP /
+`-129.85 dB` on 192 kHz paired chorus; float-addition reassociation in 4-partial
+FIR reductions) and keeping the `120`-sample latency report unchanged. See
+[1.5.0 CPU Benchmarks](Docs/benchmarks/1.5.0-cpu.md)
 (`YouKnow.CpuBudget` passes its `9.2×` U7 target at `1.0151×–1.1706×` while
 printing non-failing U12 worst-block ceiling warnings on all 16 `4×` runs). The
 latency pad keeps the report and the delivered alignment unchanged where Normal

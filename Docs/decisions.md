@@ -47,16 +47,18 @@ Reduced CPU load while keeping active audio within `<= -130 dB` (`1` float ULP
 floating-point addition reassociation in 4-lane symmetric FIR decimators) and
 preserving `120`-sample latency at 48 kHz (`7562f97` + `swarm/opus-fixes`):
 
-- **Paired SIMD, unrolled island FIR, `ChorusMode::Off` skip & RNG chronology.**
-  `OtaCascade` paired RK4 cards + `prepareInterval` SIMD, paired SIMD
-  voice-filter islands (`YOUKNOW_HAS_VCF_PAIR_SIMD`), unrolled island FIR
-  decimation, `Double2` chorus Newton followers and exact support transitions,
-  `ChorusMode::Off` settled skip, `VoiceVcaAntialias::zeroLocalOutputs`
-  closed-ring short-circuits, and closed-VCA `finishInterval` /
-  `applyVoiceFilterShotNoise` `OtaShotNoise::Random::skip` chronology
-  preservation. See [1.5.0 CPU Benchmarks](benchmarks/1.5.0-cpu.md) for
-  reproducible `1×` `YouKnowOversamplingAudit` and `4×` `YouKnow.CpuBudget`
-  (`9.2×` U7 pass with U12 worst-block warnings noted honestly) numbers, and
+- **Constant-control/trajectory fast paths, `Double2` chorus, unrolled FIR & RNG chronology.**
+  Lazy RK4-pair node build + constant-control `OtaCascade` RK4 fast path,
+  constant-trajectory island fast path + pairing idle physical cards on the
+  island path (`hasLiveAudioCell`), unrolled 4-partial island /
+  `VoiceVcaAntialias` symmetric FIR decimation (+ `stereoSide` polyphase
+  support), `Double2` paired chorus support/follower stepping, gain-0 early
+  return (`VoiceVcaAntialias::zeroLocalOutputs` closed-ring short-circuits),
+  and closed-VCA `finishInterval` / `applyVoiceFilterShotNoise`
+  `OtaShotNoise::Random::skip` chronology preservation. See
+  [1.5.0 CPU Benchmarks](benchmarks/1.5.0-cpu.md) for reproducible `1×`
+  `YouKnowOversamplingAudit` and `4×` `YouKnow.CpuBudget` (`9.2×` U7 pass with
+  U12 worst-block warnings noted honestly) numbers, and
   [1.5.0 Release Notes](release/1.5.0.md).
 
 ## 2026-12-13 — Balanced LowerRoot coupled-mixer prior default (OQ-15, 1.5.0)
