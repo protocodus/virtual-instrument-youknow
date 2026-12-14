@@ -10123,18 +10123,22 @@ void YouKnowEngine::advanceEnvelopeHolds(
                 voice.vcaJunctionCharge = circuit.advanceDriven(
                     voice.vcaJunctionCharge, fast, temperature,
                     [&input](double t) { return input.at(t); },
-                    std::max(1, static_cast<int>(protocodus::dsp::math::Ceil(4.0 * fast / input.tau))));
+                    std::max(1, static_cast<int>(protocodus::dsp::math::Ceil(4.0 * fast / input.tau))),
+                    &voice.vcaJunctionCurrentCache);
             const double rest = seconds - fast;
             if (rest > 0.0)
             {
                 if (input.exponential == 0.0 && input.slope == 0.0)
                     voice.vcaJunctionCharge = circuit.advance(
-                        voice.vcaJunctionCharge, input.constant, rest, temperature);
+                        voice.vcaJunctionCharge, input.constant, rest, temperature,
+                        &voice.vcaJunctionCurrentCache);
                 else voice.vcaJunctionCharge = circuit.advanceDriven(
                     voice.vcaJunctionCharge, rest, temperature,
-                    [&input, fast](double t) { return input.at(t + fast); }, 8);
+                    [&input, fast](double t) { return input.at(t + fast); }, 8,
+                    &voice.vcaJunctionCurrentCache);
             }
-            control = circuit.controlAtCharge(voice.vcaJunctionCharge, temperature);
+            control = circuit.controlAtCharge(voice.vcaJunctionCharge, temperature,
+                &voice.vcaJunctionCurrentCache);
         }
         else
         {

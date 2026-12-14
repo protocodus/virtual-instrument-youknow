@@ -155,6 +155,11 @@ public:
         double settledCharge {}, settledTarget {}, settledSeconds {}, settledCelsius {},
             settledSpan {};
         bool settled {};
+        double lastCharge {}, lastEmitter {};
+        bool lastValid {};
+        double tempCelsius {}, tempFraction {}, tempOneMinusFraction {}, tempWeight {}, tempTwoFMinus1 {};
+        std::size_t tempLow {};
+        bool tempValid {};
     };
 
 private:
@@ -241,7 +246,8 @@ public:
                                         CurrentCache* cache = nullptr) const noexcept
     {
         if (!(seconds > 0.0)) return charge;
-        const double dt = seconds / protocodus::dsp::math::Max(steps, 1);
+        const int stepCount = protocodus::dsp::math::Max(steps, 1);
+        const double dt = stepCount == 1 ? seconds : seconds / stepCount;
         // The four RK stages are one serial chain. Multiplying by these fixed
         // reciprocals instead of dividing by the RC products keeps divider
         // latency off that chain; the results differ only in final-bit
@@ -252,7 +258,7 @@ public:
             return (protocodus::dsp::math::Clamp(target, 0.0, 1.0) - q) * inverseInputTime
                 - emitterAmpsAtCharge(q, celsius, cache) * inverseSpanCapacitance_;
         };
-        for (int step = 0; step < protocodus::dsp::math::Max(steps, 1); ++step)
+        for (int step = 0; step < stepCount; ++step)
         {
             const double t = step * dt;
             const double a = derivative(charge, drive(t));
@@ -293,12 +299,16 @@ private:
     [[nodiscard]] double advanceUncached(double charge, double target, double seconds,
                                          double celsius, CurrentCache* cache) const noexcept
     {
-        const double thermal = EvidenceVcaCalibration::thermalVolts
-            * ((protocodus::dsp::math::Clamp(celsius, 25.0, 64.0) + 273.15) / 298.15);
-        const int steps = charge < .08 && target > charge
-            && seconds * (target - charge)
-                / (EvidenceVcaCalibration::inputOhms * capacitanceFarads)
-                    > .5 * thermal / span_ ? 8 : 1;
+        int steps = 1;
+        if (charge < .08 && target > charge)
+        {
+            const double thermal = EvidenceVcaCalibration::thermalVolts
+                * ((protocodus::dsp::math::Clamp(celsius, 25.0, 64.0) + 273.15) / 298.15);
+            if (seconds * (target - charge)
+                    / (EvidenceVcaCalibration::inputOhms * capacitanceFarads)
+                        > .5 * thermal / span_)
+                steps = 8;
+        }
         return advanceDriven(charge, seconds, celsius,
             [target](double) noexcept { return target; }, steps, cache);
     }
@@ -318,6 +328,8 @@ private:
     [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double sampleCached(double charge, double celsius,
                                                                 CurrentCache& cache) const noexcept
     {
+        if (cache.lastValid && cache.lastCharge == charge && cache.celsius == celsius && cache.span == span_)
+            return cache.lastEmitter;
         constexpr double inverseChargeSpan = 1.0 / (maximumCharge - minimumCharge);
         const double normalized = (charge - minimumCharge) * inverseChargeSpan;
         const double position = protocodus::dsp::math::Clamp(normalized, 0.0, 1.0) * tableSteps;
@@ -333,27 +345,47 @@ private:
         // changes double rounding only; no control is quantized or held.
         // The fraction reads the cached cell edge, so on the RK stages' serial
         // chain the int round trip above only feeds the (predicted) check.
-        return cache.first + (position - cache.cellPosition) * cache.difference;
+        const double result = cache.first + (position - cache.cellPosition) * cache.difference;
+        cache.lastCharge = charge;
+        cache.lastEmitter = result;
+        cache.lastValid = true;
+        return result;
     }
     void refreshCache(std::size_t index, double celsius, CurrentCache& cache) const noexcept
     {
-        const double temperature = protocodus::dsp::math::Clamp(celsius,
-            static_cast<double>(minimumCelsius), static_cast<double>(maximumCelsius)) - minimumCelsius;
-        const auto low = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(temperature),
-            maximumCelsius - minimumCelsius - 1));
-        const double fraction = temperature - low;
+        if (!cache.tempValid || cache.tempCelsius != celsius)
+        {
+            const double temperature = protocodus::dsp::math::Clamp(celsius,
+                static_cast<double>(minimumCelsius), static_cast<double>(maximumCelsius)) - minimumCelsius;
+            const auto low = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(temperature),
+                maximumCelsius - minimumCelsius - 1));
+            const double fraction = temperature - low;
+            cache.tempCelsius = celsius;
+            cache.tempLow = low;
+            cache.tempFraction = fraction;
+            cache.tempOneMinusFraction = 1.0 - fraction;
+            cache.tempWeight = fraction * cache.tempOneMinusFraction;
+            cache.tempTwoFMinus1 = 2.0 * fraction - 1.0;
+            cache.tempValid = true;
+        }
+        const auto low = cache.tempLow;
+        const double fraction = cache.tempFraction;
+        const double oneMinusFraction = cache.tempOneMinusFraction;
+        const double weight = cache.tempWeight;
+        const double twoFMinus1 = cache.tempTwoFMinus1;
         const auto knot = [&](std::size_t at) {
             const double first = rows_[low].capacitor[at];
             const double difference = rows_[low+1].capacitor[at] - first;
-            return first + fraction * difference + fraction * (1-fraction)
-                * ((1-fraction) * rows_[low].capacitorTemperatureSlope[at]
+            return first + fraction * difference + weight
+                * (oneMinusFraction * rows_[low].capacitorTemperatureSlope[at]
                     - fraction * rows_[low+1].capacitorTemperatureSlope[at]
-                    + (2*fraction-1) * difference);
+                    + twoFMinus1 * difference);
         };
         const double first = knot(index);
         cache.celsius = celsius; cache.span = span_; cache.first = first;
         cache.difference = knot(index+1)-first; cache.index = index; cache.valid = true;
         cache.cellPosition = static_cast<double>(index);
+        cache.lastValid = false;
     }
     [[nodiscard]] double sample(double coordinate, double celsius, bool capacitor) const noexcept
     {
