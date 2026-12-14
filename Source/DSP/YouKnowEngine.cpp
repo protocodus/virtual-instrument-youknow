@@ -4549,7 +4549,7 @@ using PairState = std::array<Pair, 4>;
 }
 } // namespace settled_pair
 
-bool YouKnowEngine::OtaCascade::checkSettledLane(
+[[gnu::always_inline]] inline bool YouKnowEngine::OtaCascade::checkSettledLane(
     const OtaCascade& cascade, float input, float omegaStep,
     float feedback, float headroom,
     const ControlTrajectory* trajectory, double earlyCeiling,
@@ -4615,7 +4615,7 @@ bool YouKnowEngine::OtaCascade::checkSettledLane(
     return true;
 }
 
-void YouKnowEngine::OtaCascade::resolveSettledControlAtNode(
+[[gnu::always_inline]] inline void YouKnowEngine::OtaCascade::resolveSettledControlAtNode(
     const OtaCascade& cascade, const SettledLaneMeta& meta,
     const ControlTrajectory* trajectory, std::size_t point,
     double& outOmega, double& outFeedback,
@@ -4653,7 +4653,7 @@ void YouKnowEngine::OtaCascade::resolveSettledControlAtNode(
         : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
 }
 
-void YouKnowEngine::OtaCascade::finishSettledLane(
+[[gnu::always_inline]] inline void YouKnowEngine::OtaCascade::finishSettledLane(
     OtaCascade& cascade, const SettledLaneMeta& meta, float& output) noexcept
 {
     for (std::size_t point = cascade.inputHistory.size() - 1u; point > 0u; --point)
