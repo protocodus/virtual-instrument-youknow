@@ -11437,7 +11437,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
         ? static_cast<double>(previousThresholdVolts) : 6.0;
     const double thresholdEnd = finiteValue(thresholdVolts)
         ? static_cast<double>(thresholdVolts) : thresholdStart;
-    const double thresholdSlope = intervalSeconds > 0.0
+    const double thresholdSlope = (intervalSeconds > 0.0 && thresholdEnd != thresholdStart)
         ? (thresholdEnd - thresholdStart) / intervalSeconds : 0.0;
     const bool comparatorPinnedForInterval =
         previousPinnedHigh && pinnedHigh;
@@ -11472,15 +11472,17 @@ void YouKnowEngine::advanceDcoPitAndRamp(
             : rangeClockClocksToNextFallingEdge(atElapsed, range);
     };
 
+    const double voltsFactor = 0.5 * static_cast<double>(rampAmplitudeVolts)
+        * initialTotalRampScale;
+    const double initialRampVolts = voltsFactor * (dco.rampValue + 1.0);
+
     // A live card-current edit changes the physical interpretation of the
     // retained base coordinate before this interval begins. Reconcile that
     // left-boundary truth here; otherwise a stationary ramp can cross solely
     // from the scale change and be repaired incorrectly at samplesAgo=0.
     if (addCorrections && !comparatorPinnedForInterval)
     {
-        const double rampVolts = 0.5 * rampAmplitudeVolts
-            * initialTotalRampScale * (dco.rampValue + 1.0);
-        const float stateAtStart = rampVolts >= thresholdStart
+        const float stateAtStart = initialRampVolts >= thresholdStart
             ? 1.0f : -1.0f;
         if (stateAtStart != dco.pulseState)
         {
@@ -11497,6 +11499,63 @@ void YouKnowEngine::advanceDcoPitAndRamp(
     const unsigned serialEventCount = serialReplay
         ? firmwareSerialDcoCounts_[static_cast<std::size_t>(voice.cardIndex)] : 0;
 
+    const double rampSlopeVoltsFast = voltsFactor * dco.rampSlopePerSecond;
+    const bool fastNoEvents =
+        intervalSeconds > eventToleranceSeconds
+        && !dco.positiveRailHeld
+        && !dco.physicalResetActive
+        && dco.pitState == Dco::PitState::running
+        && dco.pitWriteState == Dco::PitWriteState::idle
+        && serialEventCount == 0
+        && dco.resetSecondsRemaining <= 0.0
+        && dco.subStorageSecondsRemaining <= 0.0
+        && dco.rampSlopePerSecond >= 0.0
+        && initialTotalRampScale >= 1.0e-12
+        && dco.pitClocksToEvent > (intervalSeconds + 2.0 * eventToleranceSeconds) * pitClockHz
+        && initialRampVolts + rampSlopeVoltsFast * (intervalSeconds + 2.0 * eventToleranceSeconds)
+               < static_cast<double>(dcoPositiveRailVolts) - 1.0e-6;
+
+    if (fastNoEvents)
+    {
+        if (addCorrections && !comparatorPinnedForInterval)
+        {
+            const double relativeSlope = rampSlopeVoltsFast - thresholdSlope;
+            if (protocodus::dsp::math::Abs(relativeSlope) > 1.0e-14)
+            {
+                const double startDiff = initialRampVolts - thresholdStart;
+                const double endDiff = startDiff + relativeSlope * intervalSeconds;
+                const double tolBand = protocodus::dsp::math::Abs(relativeSlope)
+                    * (2.0 * eventToleranceSeconds);
+                if ((startDiff <= tolBand && endDiff >= -tolBand)
+                    || (startDiff >= -tolBand && endDiff <= tolBand))
+                {
+                    const double crossing = (thresholdStart - initialRampVolts)
+                                          / relativeSlope;
+                    if (crossing >= -eventToleranceSeconds
+                        && crossing <= intervalSeconds + eventToleranceSeconds)
+                    {
+                        const float state = relativeSlope > 0.0 ? 1.0f : -1.0f;
+                        if (state != dco.pulseState)
+                        {
+                            addStep(dco.pulse, state - dco.pulseState,
+                                    eventSamplesAgo(std::min(
+                                        std::max(0.0, crossing), intervalSeconds)));
+                            dco.pulseState = state;
+#if defined(YOUKNOW_WORK_AUDIT)
+                            YOUKNOW_COUNT_DOMAIN_WORK(
+                                dcoComparatorTransitions, 1);
+#endif
+                        }
+                    }
+                }
+            }
+        }
+        dco.rampValue += dco.rampSlopePerSecond * intervalSeconds;
+        dco.pitClocksToEvent = std::max(
+            0.0, dco.pitClocksToEvent - intervalSeconds * pitClockHz);
+    }
+    else
+    {
     // At 8 kHz, 1x, the 4 MHz range clock and divider 8, the closed interval
     // can contain 126 OUT transitions plus 63 reset completions, 63 supply
     // hits and 32 delayed sub edges. A fixed pitch transaction adds one
@@ -11873,6 +11932,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
                 dco.cpuStatesToWrite = 0.0;
             }
         }
+    }
     }
 
     if (addCorrections)
