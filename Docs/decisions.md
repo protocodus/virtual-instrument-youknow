@@ -5,6 +5,135 @@ engineering choices are identified as such; neither turns an assumed parameter
 into a measured value. Remaining calibration limits stay under
 [known gaps](../README.md#known-gaps).
 
+## 2026-12-14 — Vintage-default expressive & playability extensions (1.5.0)
+
+Added eight host-automatable playability extensions (`Source/DSP/YouKnowEngine.h`,
+`Source/DSP/YouKnowPanel.h`, `Source/PluginProcessor.cpp`,
+`Tests/PublicParameterOrder.h`), expanding the public host parameter table from
+55 to 63 parameters and adding MIDI Channel Pressure handling
+(`setChannelAftertouch`, cleared on `reset()` and `allNotesOff()`, preserved
+across `allSoundOff()`):
+
+- **Aftertouch (`aftertouchVcf`, `aftertouchVca`, `aftertouchLfo`).** Routes
+  MIDI Channel Pressure to filter cutoff, VCA output level, and DCO vibrato
+  depth (0–100%, default `0%`).
+- **Velocity (`velocityVcf`, `velocityPwm`).** Independent velocity-to-VCF and
+  velocity-to-PWM sensitivity alongside the existing `velocity` (VCA) control
+  (0–100%, default `0%`).
+- **Unison (`unisonSync` / `Unison Phase`, `unisonSpread`).** `Unison Phase`
+  selects `Free` (default, Juno-106 free-running stack) or `Sync` (re-aligning
+  all active unison DCO ramps, sub-dividers, and pulse comparators on a fresh
+  unison keydown without disturbing per-card trims). `Unison Spread` pans
+  active unison cards symmetrically across the stereo bus via a differential
+  side bus that stays completely idle at `0%` or outside Unison (0–100%,
+  default `0%`).
+- **Chorus (`chorusMono`).** Folds the stereo BBD wet return to mono while
+  preserving dry summer leg behaviour (`Off` default).
+
+**Vintage-default parity & active probe (`youknow_probe_1_5_0`, 48 kHz).**
+When all new controls stay at their defaults (`0%` / `Free` / `Off`), both
+polyphonic and Unison+Chorus renders remain bit-exact (`0.0` max absolute
+difference even with Channel Pressure `127`, confirmed in
+`YouKnow.Engine::testVintageDefaultPlayabilityExtensions` and
+`metrics_1_5_0.json`). Under active verification: `aftertouchVcf=100%` lifts a
+25%-cutoff Saw by `+42.19 dB` at pressure `127`; `aftertouchVca=100%` adds
+`+6.02 dB` (`×2.0`); `aftertouchLfo=100%` adds `±3.88` semitones DCO
+vibrato; `velocityVcf=100%` separates velocity `19` vs `127` by `+60.02 dB`;
+`velocityPwm=100%` shifts pulse duty from `43.85%` (`vel=19`) to `8.40%`
+(`vel=127`); `unisonSync` alters unison attack phase alignment after staggered
+polyphonic play (`max_abs_diff = 0.015787`); `unisonSpread` widens stereo
+`L−R / L+R` from `−33.93 dB` (`0%`) to `−10.64 dB` (`50%`) and `−4.65 dB`
+(`100%`); and `chorusMono` folds `C3` Saw Chorus I `L−R / L+R` from `−0.08 dB`
+to `−33.88 dB`. `YouKnow.ParameterReach` verifies all 63 parameters (`0`
+failures).
+
+## 2026-12-13 — CircuitRate::Max quiescent resting & paired SIMD islands (1.5.0)
+
+Reduced CPU load without altering active audio or reported latency (`120`
+samples at 48 kHz) (`7562f97`):
+
+- **`CircuitRate::Max` quiescent voice resting.** `YouKnowEngine` now rests
+  genuinely quiescent voice cards in `CircuitRate::Max`
+  (`isVoiceFilterQuiescent` / `voiceIslandClosedRingThreshold`) once the card's
+  VCA/envelope is idle, filter/coupler states fall below `1e-12`, and
+  `VoiceVcaAntialias::zeroLocalOutputs` fills the local output ring, while
+  preserving `enableCardJohnsonFloor` noise chronology.
+- **Paired SIMD voice & chorus paths.** Added paired SIMD voice-filter island
+  execution (`YOUKNOW_HAS_VCF_PAIR_SIMD` / `renderVoiceFilterIslandPair`),
+  vectorized chorus Newton follower solving and exact support transitions
+  (`Double2` in `YouKnowChorus.cpp`), and 4-lane symmetric FIR decimation in
+  `ChorusRateIsland`.
+
+**Verified CPU (`youknow_probe_1_5_0` vs `1.4.16` `metrics.json`, 48 kHz, Apple
+M1 Max, 3-round median).** `warm_pad_ch2` (`Max`) fell from `438.92` to
+`422.37 ms/s` (`Normal`: `286.96` → `284.49 ms/s`); `brass_lead_ch1` (`Max`)
+from `431.42` to `406.16 ms/s` (`Normal`: `236.96` → `234.48 ms/s`); and
+`sub_bass_boost` (`Max`, single-voice bass with rests) from `357.55` to
+`308.89 ms/s` (`−13.6%`; `Normal`: `180.82` → `162.24 ms/s`, `−10.3%`). Probe
+workloads measured `265.75 ms/s` (`1v_saw_dry` `Max`, `130.50` `Normal`),
+`330.88 ms/s` (`6v_full_mixer_dry` `Max`, `226.53` `Normal`), `417.56 ms/s`
+(`6v_full_mixer_chorus2` `Max`, `270.87` `Normal`), and `397.40 ms/s`
+(`idle_chorus_I` `Max`, falling to `103.95 ms/s` under
+`processHoldingIdleCards()` at `Max` and `58.56 ms/s` at `Normal`). On the
+4× / `Exact` tanh / `MersonHalfSteps` preset-demo suite (`build-dsp/cpu.json`),
+all 8 demos and 8 stress runs pass `YouKnow.CpuBudget` at `1.0113×–1.2413×`
+realtime (median `1.0673×`).
+
+## 2026-12-13 — Balanced LowerRoot coupled-mixer prior default (OQ-15, 1.5.0)
+
+Returned the product's coupled `WAVE`/`SUB`/`D6`/`C56` mixer default from
+`CoupledSubMixer::SourcePrior::UpperRoot` (`~95.66 kΩ`, adopted in `1.4.9`) to
+the balanced `CoupledSubMixer::SourcePrior::LowerRoot` (`4,978.4216 Ω`,
+`sourceScale = 0.0623`, `diodeReferenceAmps = 139.8892 µA`) and recalibrated all
+144 bundled digital `Output Trim`s (`3e39faa`).
+
+- **Evidence (`youknow_probe_1_5_0` vs `1.4.16` `metrics.json`, C4, 48 kHz).**
+  Switching back to `LowerRoot` eliminates `UpperRoot`'s `D6` negative-swing
+  clamping into the `0 V` `SUB = 0` rail during `Tr19`'s open half-period:
+  isolated 50% pulse `f_0/2` sub-harmonic leak drops from `−15.55 dBc` to
+  `−110.16 dBc` (`−94.61 dB`), isolated 50% pulse RMS recovers from `+2.79 dB` to
+  `+3.46 dB` relative to saw, `Saw + Sub 100%` RMS vs linear sum improves from
+  `−2.89 dB` to `−0.35 dB` (with `Sub` H1 shift moving from `−3.63 dB` to
+  `−0.30 dB`), and `warm_pad_ch2` low-end octave energy recovers by `+6.95 dB`
+  in `32–63 Hz` (`−52.82` → `−45.87 dB`) and `+8.54 dB` in `63–125 Hz`
+  (`−41.67` → `−33.13 dB`).
+- **Preset trims & limits.** All 144 `factoryOutputTrimDb` and
+  `productOutputTrimDb` entries (`Source/DSP/YouKnowPresets.cpp`) were
+  recalibrated with `Tools/CalibratePresets.cpp` on `2026-12-13` to hold the
+  `−36 dBFS ± 1 dB` playing-level reference across Direct and Original modes
+  while keeping every 18-byte tone and analog `VR1` position untouched
+  (`YouKnow.PresetLevels` passes). `SourcePrior::UpperRoot` remains explicitly
+  selectable for diagnostic comparison; `OQ-15` stays open pending mixed-source
+  and `WAVE`-node measurements.
+
+## 2026-12-13 — Asymmetric MN3009 serviced-bias BBD transfer (OQ-03/04, 1.5.0)
+
+Selected `ChorusBbdTransferProfile::ServicedBiasAsymmetric` as the product
+BBD transfer in `ProductHardwareRealismProfile` (`75399df`, `c732313`,
+1024-interval cubic Hermite table in
+`Source/DSP/FrozenTables/BbdServicedBiasAsymmetric.inc`).
+
+- **Circuit basis.** Roland's [Service Notes p. 19](https://www.synfo.nl/servicemanuals/Roland/ROLAND_JUNO-106_SERVICE_NOTES_1st.pdf#page=19)
+  bias adjustment (`TP2` serviced to symmetrical clipping near `−8.3 V`,
+  shifted `+0.8 V` from the `−9.1 V` minimum-THD point) drives the MN3009
+  p-channel enhancement MOSFET source follower (`VDD = −15 V`, `Vth ≈ −2 V`,
+  `RL = 47 kΩ`, small-signal gain `~0.85`) with square-law overdrive asymmetry
+  `κ_2 ≈ 0.0207`. The transfer `f(x) = x / (1 + c1·(x/L) + c2·(x/L)^2 + |x/L|^p)^(1/p)`
+  (`c1 = 0.240`, `c2 = 0.300`, `p = 10.3`) passes `0` exactly, remains strictly
+  monotone over `[−2, +2]` normalized drive, and preserves the `±2.924 V`
+  (`±1.1246614`) headroom ceiling.
+- **Verified harmonics & invariance.** In `YouKnow.ChorusHardwareEvidence`,
+  32,768-point transfer THD reads `0.4319%` at `0.78 Vrms` and `2.2071%` at
+  `2.0 Vrms` (inside the conditional noise-deembedded Panasonic p. 38–40
+  bracket). In the 96 kHz standalone Mode I `1 kHz −12 dBFS` probe
+  (`youknow_probe_1_5_0` vs `1.4.16` `metrics.json`), `H2` rises from
+  `−65.81 dBc` to `−48.83 dBc` (`[−53, −46] dBc` window), `H3` drops from
+  `−50.52 dBc` to `−63.59 dBc`, and `H2 − H3` flips from `−15.29 dB` to
+  `+14.75 dB` (`H2..H5` THD `0.3677%` / `−48.69 dBc`), while Mode I idle noise
+  (`−87.4 dBFS` A-weighted) and LFO trajectory (`0.51675 Hz`, `±2.017 / ±1.923 ms`)
+  stay unchanged. `ServicedBiasEstimate` and `Legacy03Percent` remain available
+  for explicit comparison; installed bias and noise split remain `OQ-03`/`OQ-04`.
+
 ## 2026-11-16 — Low session rates run on a full grid (1.4.10)
 
 The owner chose B by ear and asked that it ship. A was the shipping engine,
