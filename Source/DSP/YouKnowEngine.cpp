@@ -4387,143 +4387,13 @@ float YouKnowEngine::OtaCascade::process(float input, float omegaStep,
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wignored-attributes"
 #endif
-bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
-    OtaCascade& first, float firstInput, float firstOmegaStep,
-    float firstFeedback, float firstHeadroom,
-    OtaCascade& second, float secondInput, float secondOmegaStep,
-    float secondFeedback, float secondHeadroom,
-    bool enableEarlyEffect, float calibration,
-    float& firstOutput, float& secondOutput,
-    const ControlTrajectory* firstTrajectory,
-    const ControlTrajectory* secondTrajectory) noexcept
-{
-    const double currentCalibration = std::clamp(
-        finiteValue(calibration) ? static_cast<double>(calibration) : 0.0,
-        0.0, static_cast<double>(EngineParameters::calibrationCeiling));
-    const bool applyEarlyEffect = enableEarlyEffect
-                               && currentCalibration > 0.0;
-    const double earlyAmount =
-        static_cast<double>(otaEarlyEffectCoefficient) * currentCalibration;
-    const double earlyCeiling = enableEarlyEffect
-        ? 1.0 + static_cast<double>(otaEarlyEffectCoefficient)
-                    * currentCalibration
-        : 1.0;
-
-    struct LaneMeta
-    {
-        double input {};
-        double omega {};
-        double feedback {};
-        double headroom {};
-        bool constantTrajectoryOmega {};
-        bool constantTrajectoryFeedback {};
-        bool constantTrajectoryHeadroom {};
-        bool constantControls {};
-        Tableau tableau { Tableau::MersonHalf };
-    };
-
-    const auto allSameBits = [](const std::array<double, 7>& values) noexcept {
-        const auto firstBits = bitCast<std::uint64_t>(values[0]);
-        for (std::size_t point = 1; point < 7; ++point)
-            if (bitCast<std::uint64_t>(values[point]) != firstBits)
-                return false;
-        return true;
-    };
-
-    const auto checkLane = [&](const OtaCascade& cascade, float input,
-                               float omegaStep, float feedback,
-                               float headroom,
-                               const ControlTrajectory* trajectory,
-                               LaneMeta& meta) noexcept {
-        if (!cascade.parameterHistoryPrimed
-            || cascade.inputHistoryCount != 2
-            || !std::all_of(
-                cascade.state.begin(), cascade.state.end(), [](double value) {
-                    return inlineAbs(value) <= 64.0;
-                }))
-            return false;
-
-        const double currentOmega = clampOmegaStep(
-            static_cast<double>(omegaStep));
-        const double currentFeedback = std::clamp(
-            finiteValue(feedback) ? static_cast<double>(feedback) : 0.0,
-            0.0, 8.0);
-        const double currentHeadroom = std::max(
-            finiteValue(headroom) ? static_cast<double>(headroom) : 0.0,
-            1.0e-5);
-
-        meta.constantTrajectoryOmega =
-            trajectory != nullptr && allSameBits(trajectory->omegaStep);
-        meta.constantTrajectoryFeedback =
-            trajectory != nullptr && allSameBits(trajectory->feedback);
-        meta.constantTrajectoryHeadroom =
-            trajectory != nullptr && allSameBits(trajectory->headroom);
-
-        double planOmega = std::max(cascade.previousOmegaStep, currentOmega);
-        double planFeedback = std::max(cascade.previousFeedback, currentFeedback);
-        if (trajectory != nullptr)
-        {
-            if (meta.constantTrajectoryOmega)
-                planOmega = std::max(planOmega, clampOmegaStep(trajectory->omegaStep[0]));
-            else
-                for (std::size_t point = 0; point < 7; ++point)
-                    planOmega = std::max(planOmega, clampOmegaStep(trajectory->omegaStep[point]));
-            if (meta.constantTrajectoryFeedback)
-                planFeedback = std::max(planFeedback, std::clamp(
-                    finiteValue(trajectory->feedback[0]) ? trajectory->feedback[0] : 0.0,
-                    0.0, 8.0));
-            else
-                for (std::size_t point = 0; point < 7; ++point)
-                    planFeedback = std::max(planFeedback, std::clamp(
-                        finiteValue(trajectory->feedback[point]) ? trajectory->feedback[point] : 0.0,
-                        0.0, 8.0));
-        }
-
-        double largestScale = 0.0;
-        for (const float scale : cascade.gScale)
-            largestScale = std::max(
-                largestScale, static_cast<double>(inlineAbs(scale)));
-        const Tableau tableau = planTableau(
-            VcfSolverMode::Rk4Single,
-            planOmega * largestScale * earlyCeiling, planFeedback);
-        if (tableau == Tableau::MersonHalf)
-            return false;
-
-        meta.input = finiteValue(input) ? static_cast<double>(input) : 0.0;
-        meta.omega = currentOmega;
-        meta.feedback = currentFeedback;
-        meta.headroom = currentHeadroom;
-        meta.tableau = tableau;
-        const bool settledEndpointControls = trajectory == nullptr
-            && cascade.previousOmegaStep == currentOmega
-            && cascade.previousFeedback == currentFeedback
-            && cascade.previousHeadroom == currentHeadroom;
-        meta.constantControls = settledEndpointControls
-            || (meta.constantTrajectoryOmega
-                && meta.constantTrajectoryFeedback
-                && meta.constantTrajectoryHeadroom);
-        return true;
-    };
-
-    LaneMeta meta0, meta1;
-    if (!checkLane(first, firstInput, firstOmegaStep, firstFeedback,
-                   firstHeadroom, firstTrajectory, meta0)
-        || !checkLane(second, secondInput, secondOmegaStep, secondFeedback,
-                      secondHeadroom, secondTrajectory, meta1))
-        return false;
-    if (meta0.tableau != meta1.tableau)
-        return false;
-
-    const Tableau sharedTableau = meta0.tableau;
-    const unsigned int nodeMask = tableauNodeMask(sharedTableau);
-    first.prepareStageNoise(nodeMask);
-    second.prepareStageNoise(nodeMask);
 
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
-    using Pair = Double2;
-    const auto pack = [](double low, double high) {
-        return double2Pack(low, high);
-    };
+using SettledPair = Double2;
+[[gnu::always_inline]] inline SettledPair settledPack(double low, double high) noexcept
+{
+    return double2Pack(low, high);
+}
 #define pairLow(value) double2Low(value)
 #define pairHigh(value) double2High(value)
 #define pairSplat(value) double2Splat(value)
@@ -4535,10 +4405,11 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
 #define pairMultiplySubtract(addend, first, second) double2MulSub((addend), (first), (second))
 #define pairMultiplyAddScalar(addend, value, scalar) double2MulAdd((addend), (value), double2Splat(scalar))
 #elif !defined(YOUKNOW_EMBEDDED_TARGET) && defined(__aarch64__) && defined(__ARM_NEON)
-    using Pair = float64x2_t;
-    const auto pack = [](double low, double high) {
-        return vsetq_lane_f64(high, vdupq_n_f64(low), 1);
-    };
+using SettledPair = float64x2_t;
+[[gnu::always_inline]] inline SettledPair settledPack(double low, double high) noexcept
+{
+    return vsetq_lane_f64(high, vdupq_n_f64(low), 1);
+}
 #define pairLow(value) vgetq_lane_f64((value), 0)
 #define pairHigh(value) vgetq_lane_f64((value), 1)
 #define pairSplat(value) vdupq_n_f64(value)
@@ -4546,72 +4417,282 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
 #define pairSubtract(first, second) vsubq_f64((first), (second))
 #define pairMultiply(first, second) vmulq_f64((first), (second))
 #define pairMultiplyScalar(value, scalar) vmulq_n_f64((value), (scalar))
-#define pairMultiplyAdd(addend, first, second) \
-    vfmaq_f64((addend), (first), (second))
-#define pairMultiplySubtract(addend, first, second) \
-    vfmsq_f64((addend), (first), (second))
-#define pairMultiplyAddScalar(addend, value, scalar) \
-    vfmaq_n_f64((addend), (value), (scalar))
+#define pairMultiplyAdd(addend, first, second) vfmaq_f64((addend), (first), (second))
+#define pairMultiplySubtract(addend, first, second) vfmsq_f64((addend), (first), (second))
+#define pairMultiplyAddScalar(addend, value, scalar) vfmaq_n_f64((addend), (value), (scalar))
 #elif !defined(YOUKNOW_EMBEDDED_TARGET) && defined(__x86_64__) && defined(__SSE2__)
-    using Pair = __m128d;
-    const auto pack = [](double low, double high) {
-        return _mm_set_pd(high, low);
-    };
+using SettledPair = __m128d;
+[[gnu::always_inline]] inline SettledPair settledPack(double low, double high) noexcept
+{
+    return _mm_set_pd(high, low);
+}
 #define pairLow(value) _mm_cvtsd_f64(value)
 #define pairHigh(value) _mm_cvtsd_f64(_mm_unpackhi_pd((value), (value)))
 #define pairSplat(value) _mm_set1_pd(value)
 #define pairAdd(first, second) _mm_add_pd((first), (second))
 #define pairSubtract(first, second) _mm_sub_pd((first), (second))
 #define pairMultiply(first, second) _mm_mul_pd((first), (second))
-#define pairMultiplyScalar(value, scalar) \
-    _mm_mul_pd((value), _mm_set1_pd(scalar))
-#define pairMultiplyAdd(addend, first, second) \
-    _mm_add_pd((addend), _mm_mul_pd((first), (second)))
-#define pairMultiplySubtract(addend, first, second) \
-    _mm_sub_pd((addend), _mm_mul_pd((first), (second)))
-#define pairMultiplyAddScalar(addend, value, scalar) \
-    _mm_add_pd((addend), _mm_mul_pd((value), _mm_set1_pd(scalar)))
+#define pairMultiplyScalar(value, scalar) _mm_mul_pd((value), _mm_set1_pd(scalar))
+#define pairMultiplyAdd(addend, first, second) _mm_add_pd((addend), _mm_mul_pd((first), (second)))
+#define pairMultiplySubtract(addend, first, second) _mm_sub_pd((addend), _mm_mul_pd((first), (second)))
+#define pairMultiplyAddScalar(addend, value, scalar) _mm_add_pd((addend), _mm_mul_pd((value), _mm_set1_pd(scalar)))
 #endif
-    using PairState = std::array<Pair, 4>;
-    const auto polyTanhPair = [&](Pair value) noexcept {
-        const Pair u = pairMultiply(value, value);
-        if (pairLow(u) >= 1.0 || pairHigh(u) >= 1.0)
-            return pack(polyZonedTanhImpl(pairLow(value)),
-                        polyZonedTanhImpl(pairHigh(value)));
 
-        const Pair uSquared = pairMultiply(u, u);
-        const Pair top = pairMultiplyAddScalar(
-            pairSplat(0.016720855179576926), u,
-            -0.00305822903759879);
-        const Pair high = pairMultiplyAddScalar(
-            pairSplat(0.1328072064598552), u,
-            -0.051585988404218436);
-        const Pair low = pairMultiplyAddScalar(
-            pairSplat(0.9999993948006496), u,
-            -0.3332895137021704);
-        const Pair upper = pairMultiplyAdd(high, top, uSquared);
-        const Pair factor = pairMultiplyAdd(low, upper, uSquared);
-        return pairMultiply(value, factor);
+namespace settled_pair
+{
+using Pair = SettledPair;
+using PairState = std::array<Pair, 4>;
+
+[[gnu::always_inline]] inline bool allSameBits(
+    const std::array<double, 7>& values) noexcept
+{
+    const auto firstBits = bitCast<std::uint64_t>(values[0]);
+    for (std::size_t point = 1; point < 7; ++point)
+        if (bitCast<std::uint64_t>(values[point]) != firstBits)
+            return false;
+    return true;
+}
+
+[[gnu::always_inline]] inline Pair polyTanhPair(Pair value) noexcept
+{
+    const Pair u = pairMultiply(value, value);
+    if (pairLow(u) >= 1.0 || pairHigh(u) >= 1.0)
+        return settledPack(polyZonedTanhImpl(pairLow(value)),
+                           polyZonedTanhImpl(pairHigh(value)));
+
+    const Pair uSquared = pairMultiply(u, u);
+    const Pair top = pairMultiplyAddScalar(
+        pairSplat(0.016720855179576926), u,
+        -0.00305822903759879);
+    const Pair high = pairMultiplyAddScalar(
+        pairSplat(0.1328072064598552), u,
+        -0.051585988404218436);
+    const Pair low = pairMultiplyAddScalar(
+        pairSplat(0.9999993948006496), u,
+        -0.3332895137021704);
+    const Pair upper = pairMultiplyAdd(high, top, uSquared);
+    const Pair factor = pairMultiplyAdd(low, upper, uSquared);
+    return pairMultiply(value, factor);
+}
+
+[[gnu::always_inline]] inline Pair cubicEarlyPair(Pair value, double (*cubicEarlyFn)(double) noexcept) noexcept
+{
+    if (inlineAbs(pairLow(value)) >= 1.5
+        || inlineAbs(pairHigh(value)) >= 1.5)
+        return settledPack(cubicEarlyFn(pairLow(value)),
+                           cubicEarlyFn(pairHigh(value)));
+
+    const Pair scaled = pairMultiplyScalar(value, -(4.0 / 27.0));
+    const Pair factor = pairMultiplyAdd(pairSplat(1.0), scaled, value);
+    return pairMultiply(value, factor);
+}
+
+[[gnu::always_inline]] inline PairState evalDerivative(
+    const PairState& value, Pair drive,
+    bool hasFeedback, Pair fbGain,
+    Pair invLoopH, Pair invH, Pair runH,
+    const PairState& stageOm, const PairState& stageOff,
+    Pair resonanceCompensation, Pair resonanceOffset,
+    bool applyEarlyEffect, double earlyAmount,
+    double (*cubicEarlyFn)(double) noexcept) noexcept
+{
+    Pair loopReturn = drive;
+    if (hasFeedback)
+    {
+        const Pair feedbackArgument = pairMultiply(
+            pairAdd(pairMultiplySubtract(value[3], resonanceCompensation, drive),
+                    resonanceOffset),
+            invLoopH);
+        const Pair feedbackTanh = polyTanhPair(feedbackArgument);
+        loopReturn = pairMultiplySubtract(drive, fbGain, feedbackTanh);
+    }
+
+    const PairState stageArgument {
+        pairMultiply(pairAdd(pairSubtract(loopReturn, value[0]), stageOff[0]), invH),
+        pairMultiply(pairAdd(pairSubtract(value[0], value[1]), stageOff[1]), invH),
+        pairMultiply(pairAdd(pairSubtract(value[1], value[2]), stageOff[2]), invH),
+        pairMultiply(pairAdd(pairSubtract(value[2], value[3]), stageOff[3]), invH)
     };
-    const auto cubicEarlyPair = [&](Pair value) noexcept {
-        if (inlineAbs(pairLow(value)) >= 1.5
-            || inlineAbs(pairHigh(value)) >= 1.5)
-            return pack(cubicEarlyTanh(pairLow(value)),
-                        cubicEarlyTanh(pairHigh(value)));
+    PairState stageTanh;
+    for (std::size_t stage = 0; stage < 4; ++stage)
+        stageTanh[stage] = polyTanhPair(stageArgument[stage]);
 
-        const Pair scaled = pairMultiplyScalar(value, -(4.0 / 27.0));
-        const Pair factor = pairMultiplyAdd(pairSplat(1.0), scaled, value);
-        return pairMultiply(value, factor);
-    };
-
-    const auto advanceOne = [](const PairState& origin,
-                               const PairState& slope, double distance) noexcept {
-        PairState result;
+    PairState result;
+    if (applyEarlyEffect)
+    {
         for (std::size_t stage = 0; stage < 4; ++stage)
-            result[stage] = pairMultiplyAddScalar(
-                origin[stage], slope[stage], distance);
-        return result;
-    };
+        {
+            const Pair earlyTanh = cubicEarlyPair(pairMultiply(value[stage], invH), cubicEarlyFn);
+            const Pair early = pairMultiplyAddScalar(pairSplat(1.0), earlyTanh, earlyAmount);
+            result[stage] = pairMultiply(
+                pairMultiply(pairMultiply(stageOm[stage], early), runH),
+                stageTanh[stage]);
+        }
+    }
+    else
+    {
+        for (std::size_t stage = 0; stage < 4; ++stage)
+            result[stage] = pairMultiply(
+                pairMultiply(stageOm[stage], runH),
+                stageTanh[stage]);
+    }
+    return result;
+}
+
+[[gnu::always_inline]] inline PairState advanceOne(
+    const PairState& origin, const PairState& slope, double distance) noexcept
+{
+    PairState result;
+    for (std::size_t stage = 0; stage < 4; ++stage)
+        result[stage] = pairMultiplyAddScalar(origin[stage], slope[stage], distance);
+    return result;
+}
+} // namespace settled_pair
+
+[[gnu::always_inline]] bool YouKnowEngine::OtaCascade::checkSettledLane(
+    const OtaCascade& cascade, float input, float omegaStep,
+    float feedback, float headroom,
+    const ControlTrajectory* trajectory, double earlyCeiling,
+    SettledLaneMeta& meta) noexcept
+{
+    if (!cascade.parameterHistoryPrimed || cascade.inputHistoryCount != 2)
+        return false;
+    for (const double value : cascade.state)
+        if (!(inlineAbs(value) <= 64.0))
+            return false;
+
+    const double currentOmega = clampOmegaStep(static_cast<double>(omegaStep));
+    const double currentFeedback = std::clamp(
+        finiteValue(feedback) ? static_cast<double>(feedback) : 0.0,
+        0.0, 8.0);
+    const double currentHeadroom = std::max(
+        finiteValue(headroom) ? static_cast<double>(headroom) : 0.0,
+        1.0e-5);
+
+    const bool constTrajOm = trajectory != nullptr && settled_pair::allSameBits(trajectory->omegaStep);
+    const bool constTrajFb = trajectory != nullptr && settled_pair::allSameBits(trajectory->feedback);
+    const bool constTrajHd = trajectory != nullptr && settled_pair::allSameBits(trajectory->headroom);
+    meta.constantTrajectoryOmega = constTrajOm;
+    meta.constantTrajectoryFeedback = constTrajFb;
+    meta.constantTrajectoryHeadroom = constTrajHd;
+
+    double planOmega = std::max(cascade.previousOmegaStep, currentOmega);
+    double planFeedback = std::max(cascade.previousFeedback, currentFeedback);
+    if (trajectory != nullptr)
+    {
+        if (constTrajOm)
+            planOmega = std::max(planOmega, clampOmegaStep(trajectory->omegaStep[0]));
+        else
+            for (std::size_t point = 0; point < 7; ++point)
+                planOmega = std::max(planOmega, clampOmegaStep(trajectory->omegaStep[point]));
+        if (constTrajFb)
+            planFeedback = std::max(planFeedback, std::clamp(
+                finiteValue(trajectory->feedback[0]) ? trajectory->feedback[0] : 0.0,
+                0.0, 8.0));
+        else
+            for (std::size_t point = 0; point < 7; ++point)
+                planFeedback = std::max(planFeedback, std::clamp(
+                    finiteValue(trajectory->feedback[point]) ? trajectory->feedback[point] : 0.0,
+                    0.0, 8.0));
+    }
+
+    double largestScale = 0.0;
+    for (const float scale : cascade.gScale)
+        largestScale = std::max(largestScale, static_cast<double>(inlineAbs(scale)));
+    meta.tableau = planTableau(
+        VcfSolverMode::Rk4Single,
+        planOmega * largestScale * earlyCeiling, planFeedback);
+    meta.input = finiteValue(input) ? static_cast<double>(input) : 0.0;
+    meta.omega = currentOmega;
+    meta.feedback = currentFeedback;
+    meta.headroom = currentHeadroom;
+    const bool settledEndpointControls = trajectory == nullptr
+        && cascade.previousOmegaStep == currentOmega
+        && cascade.previousFeedback == currentFeedback
+        && cascade.previousHeadroom == currentHeadroom;
+    meta.constantControls = settledEndpointControls
+        || (constTrajOm && constTrajFb && constTrajHd);
+    return true;
+}
+
+[[gnu::always_inline]] void YouKnowEngine::OtaCascade::resolveSettledControlAtNode(
+    const OtaCascade& cascade, const SettledLaneMeta& meta,
+    const ControlTrajectory* trajectory, std::size_t point,
+    double& outOmega, double& outFeedback,
+    double& outHeadroom, double& outLoopHeadroom) noexcept
+{
+    if (trajectory != nullptr)
+    {
+        outOmega = meta.constantTrajectoryOmega
+            ? clampOmegaStep(trajectory->omegaStep[0])
+            : clampOmegaStep(trajectory->omegaStep[point]);
+        outFeedback = meta.constantTrajectoryFeedback
+            ? std::clamp(finiteValue(trajectory->feedback[0]) ? trajectory->feedback[0] : 0.0, 0.0, 8.0)
+            : std::clamp(finiteValue(trajectory->feedback[point]) ? trajectory->feedback[point] : 0.0, 0.0, 8.0);
+        outHeadroom = meta.constantTrajectoryHeadroom
+            ? std::max(finiteValue(trajectory->headroom[0]) ? trajectory->headroom[0] : 0.0, 1.0e-5)
+            : std::max(finiteValue(trajectory->headroom[point]) ? trajectory->headroom[point] : 0.0, 1.0e-5);
+    }
+    else if (meta.constantControls)
+    {
+        outOmega = meta.omega;
+        outFeedback = meta.feedback;
+        outHeadroom = meta.headroom;
+    }
+    else
+    {
+        const double position = controlNodePositions[point];
+        outOmega = cascade.previousOmegaStep + position * (meta.omega - cascade.previousOmegaStep);
+        outFeedback = cascade.previousFeedback + position * (meta.feedback - cascade.previousFeedback);
+        outHeadroom = std::max(
+            cascade.previousHeadroom + position * (meta.headroom - cascade.previousHeadroom),
+            1.0e-5);
+    }
+    outLoopHeadroom = cascade.resonanceHeadroomFollowsStage
+        ? resonanceHeadroomFor(outHeadroom)
+        : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
+}
+
+[[gnu::always_inline]] void YouKnowEngine::OtaCascade::finishSettledLane(
+    OtaCascade& cascade, const SettledLaneMeta& meta, float& output) noexcept
+{
+    for (std::size_t point = cascade.inputHistory.size() - 1u; point > 0u; --point)
+        cascade.inputHistory[point] = cascade.inputHistory[point - 1u];
+    cascade.inputHistory[0] = meta.input;
+    cascade.inputHistoryCount = std::min(cascade.inputHistoryCount + 1, 2);
+    cascade.previousOmegaStep = meta.omega;
+    cascade.previousFeedback = meta.feedback;
+    cascade.previousHeadroom = meta.headroom;
+
+    for (const double value : cascade.state)
+    {
+        if (!(inlineAbs(value) <= 64.0))
+        {
+            cascade.state.fill(0.0);
+            cascade.inputHistory.fill(meta.input);
+            cascade.inputHistoryCount = 2;
+            output = 0.0f;
+            return;
+        }
+    }
+    output = static_cast<float>(cascade.state[3]);
+}
+
+bool YouKnowEngine::OtaCascade::runSettledRk4Pair(
+    OtaCascade& first, const SettledLaneMeta& meta0,
+    OtaCascade& second, const SettledLaneMeta& meta1,
+    bool applyEarlyEffect, double earlyAmount,
+    float& firstOutput, float& secondOutput,
+    const ControlTrajectory* firstTrajectory,
+    const ControlTrajectory* secondTrajectory) noexcept
+{
+    using Pair = settled_pair::Pair;
+    using PairState = settled_pair::PairState;
+    const auto sharedTableau = meta0.tableau;
+    const unsigned int nodeMask = tableauNodeMask(sharedTableau);
+    first.prepareStageNoise(nodeMask);
+    second.prepareStageNoise(nodeMask);
+
     const auto finishRk4 = [](const PairState& origin,
                               const PairState& k1,
                               const PairState& k2,
@@ -4621,175 +4702,55 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         for (std::size_t stage = 0; stage < 4; ++stage)
         {
             Pair weighted = pairMultiplyScalar(k2[stage], 1.0 / 3.0);
-            weighted = pairMultiplyAddScalar(
-                weighted, k1[stage], 1.0 / 6.0);
-            weighted = pairMultiplyAddScalar(
-                weighted, k3[stage], 1.0 / 3.0);
-            weighted = pairMultiplyAddScalar(
-                weighted, k4[stage], 1.0 / 6.0);
-            result[stage] = pairMultiplyAddScalar(
-                origin[stage], weighted, stepSize);
+            weighted = pairMultiplyAddScalar(weighted, k1[stage], 1.0 / 6.0);
+            weighted = pairMultiplyAddScalar(weighted, k3[stage], 1.0 / 3.0);
+            weighted = pairMultiplyAddScalar(weighted, k4[stage], 1.0 / 6.0);
+            result[stage] = pairMultiplyAddScalar(origin[stage], weighted, stepSize);
         }
         return result;
     };
 
     PairState state {
-        pack(first.state[0], second.state[0]),
-        pack(first.state[1], second.state[1]),
-        pack(first.state[2], second.state[2]),
-        pack(first.state[3], second.state[3])
+        settledPack(first.state[0], second.state[0]),
+        settledPack(first.state[1], second.state[1]),
+        settledPack(first.state[2], second.state[2]),
+        settledPack(first.state[3], second.state[3])
     };
-    const Pair resonanceCompensation = pack(
+    const Pair resonanceCompensation = settledPack(
         static_cast<double>(first.inputCompensationCoefficient),
         static_cast<double>(second.inputCompensationCoefficient));
-    const Pair resonanceOffset = pack(
+    const Pair resonanceOffset = settledPack(
         static_cast<double>(first.resonanceOffsetVolts),
         static_cast<double>(second.resonanceOffsetVolts));
     const PairState baseOffset {
-        pack(static_cast<double>(first.offsetVoltage[0]),
-             static_cast<double>(second.offsetVoltage[0])),
-        pack(static_cast<double>(first.offsetVoltage[1]),
-             static_cast<double>(second.offsetVoltage[1])),
-        pack(static_cast<double>(first.offsetVoltage[2]),
-             static_cast<double>(second.offsetVoltage[2])),
-        pack(static_cast<double>(first.offsetVoltage[3]),
-             static_cast<double>(second.offsetVoltage[3]))
+        settledPack(static_cast<double>(first.offsetVoltage[0]), static_cast<double>(second.offsetVoltage[0])),
+        settledPack(static_cast<double>(first.offsetVoltage[1]), static_cast<double>(second.offsetVoltage[1])),
+        settledPack(static_cast<double>(first.offsetVoltage[2]), static_cast<double>(second.offsetVoltage[2])),
+        settledPack(static_cast<double>(first.offsetVoltage[3]), static_cast<double>(second.offsetVoltage[3]))
     };
     const PairState stageScale {
-        pack(static_cast<double>(first.gScale[0]),
-             static_cast<double>(second.gScale[0])),
-        pack(static_cast<double>(first.gScale[1]),
-             static_cast<double>(second.gScale[1])),
-        pack(static_cast<double>(first.gScale[2]),
-             static_cast<double>(second.gScale[2])),
-        pack(static_cast<double>(first.gScale[3]),
-             static_cast<double>(second.gScale[3]))
+        settledPack(static_cast<double>(first.gScale[0]), static_cast<double>(second.gScale[0])),
+        settledPack(static_cast<double>(first.gScale[1]), static_cast<double>(second.gScale[1])),
+        settledPack(static_cast<double>(first.gScale[2]), static_cast<double>(second.gScale[2])),
+        settledPack(static_cast<double>(first.gScale[3]), static_cast<double>(second.gScale[3]))
     };
-    const auto reconstructDrive = [&](double currentWeight,
-                                      double firstWeight,
-                                      double secondWeight,
-                                      double thirdWeight) noexcept {
-        return pack(
-            currentWeight * meta0.input
-                + firstWeight * first.inputHistory[0]
-                + secondWeight * first.inputHistory[1]
-                + thirdWeight * first.inputHistory[2],
-            currentWeight * meta1.input
-                + firstWeight * second.inputHistory[0]
-                + secondWeight * second.inputHistory[1]
-                + thirdWeight * second.inputHistory[2]);
+    const Pair h0Pair = settledPack(first.inputHistory[0], second.inputHistory[0]);
+    const Pair inPair = settledPack(meta0.input, meta1.input);
+    const auto reconstructDrive = [&](double w0, double w1, double w2, double w3) noexcept {
+        return settledPack(
+            w0 * meta0.input + w1 * first.inputHistory[0]
+                + w2 * first.inputHistory[1] + w3 * first.inputHistory[2],
+            w0 * meta1.input + w1 * second.inputHistory[0]
+                + w2 * second.inputHistory[1] + w3 * second.inputHistory[2]);
     };
-    const Pair h0Pair = pack(first.inputHistory[0], second.inputHistory[0]);
-    const Pair inPair = pack(meta0.input, meta1.input);
     const Pair midDrive = reconstructDrive(0.3125, 0.9375, -0.3125, 0.0625);
-
-    const auto evalDerivative = [&](
-        const PairState& value, Pair drive,
-        double fb0, double fb1,
-        double loopH0, double loopH1,
-        Pair invLoopH, Pair invH, Pair runH,
-        const PairState& stageOm, const PairState& stageOff) noexcept {
-        Pair loopReturn = drive;
-        if (fb0 != 0.0 || fb1 != 0.0)
-        {
-            const Pair feedbackArgument = pairMultiply(
-                pairAdd(pairMultiplySubtract(value[3], resonanceCompensation, drive),
-                        resonanceOffset),
-                invLoopH);
-            const Pair feedbackTanh = polyTanhPair(feedbackArgument);
-            const double firstLoopReturn = fb0 == 0.0
-                ? pairLow(drive)
-                : pairLow(drive) - fb0 * loopH0 * pairLow(feedbackTanh);
-            const double secondLoopReturn = fb1 == 0.0
-                ? pairHigh(drive)
-                : pairHigh(drive) - fb1 * loopH1 * pairHigh(feedbackTanh);
-            loopReturn = pack(firstLoopReturn, secondLoopReturn);
-        }
-
-        const PairState stageArgument {
-            pairMultiply(pairAdd(pairSubtract(loopReturn, value[0]),
-                                 stageOff[0]), invH),
-            pairMultiply(pairAdd(pairSubtract(value[0], value[1]),
-                                 stageOff[1]), invH),
-            pairMultiply(pairAdd(pairSubtract(value[1], value[2]),
-                                 stageOff[2]), invH),
-            pairMultiply(pairAdd(pairSubtract(value[2], value[3]),
-                                 stageOff[3]), invH)
-        };
-        PairState stageTanh;
-        for (std::size_t stage = 0; stage < 4; ++stage)
-            stageTanh[stage] = polyTanhPair(stageArgument[stage]);
-
-        PairState result;
-        if (applyEarlyEffect)
-        {
-            for (std::size_t stage = 0; stage < 4; ++stage)
-            {
-                const Pair earlyTanh = cubicEarlyPair(
-                    pairMultiply(value[stage], invH));
-                const Pair early = pairMultiplyAddScalar(
-                    pairSplat(1.0), earlyTanh, earlyAmount);
-                result[stage] = pairMultiply(
-                    pairMultiply(pairMultiply(stageOm[stage], early), runH),
-                    stageTanh[stage]);
-            }
-        }
-        else
-        {
-            for (std::size_t stage = 0; stage < 4; ++stage)
-            {
-                result[stage] = pairMultiply(
-                    pairMultiply(stageOm[stage], runH),
-                    stageTanh[stage]);
-            }
-        }
-        return result;
-    };
-
     const auto offsetAtNode = [&](std::size_t nodePoint) noexcept {
         PairState out;
         for (std::size_t stage = 0; stage < 4; ++stage)
             out[stage] = pairAdd(baseOffset[stage],
-                pack(first.stageNoiseAt[nodePoint][stage],
-                     second.stageNoiseAt[nodePoint][stage]));
+                settledPack(first.stageNoiseAt[nodePoint][stage],
+                            second.stageNoiseAt[nodePoint][stage]));
         return out;
-    };
-
-    const auto resolveControlAtNode = [&](
-        const OtaCascade& cascade, const LaneMeta& meta,
-        const ControlTrajectory* trajectory, std::size_t point,
-        double& outOmega, double& outFeedback,
-        double& outHeadroom, double& outLoopHeadroom) noexcept {
-        if (trajectory != nullptr)
-        {
-            outOmega = meta.constantTrajectoryOmega
-                ? clampOmegaStep(trajectory->omegaStep[0])
-                : clampOmegaStep(trajectory->omegaStep[point]);
-            outFeedback = meta.constantTrajectoryFeedback
-                ? std::clamp(finiteValue(trajectory->feedback[0]) ? trajectory->feedback[0] : 0.0, 0.0, 8.0)
-                : std::clamp(finiteValue(trajectory->feedback[point]) ? trajectory->feedback[point] : 0.0, 0.0, 8.0);
-            outHeadroom = meta.constantTrajectoryHeadroom
-                ? std::max(finiteValue(trajectory->headroom[0]) ? trajectory->headroom[0] : 0.0, 1.0e-5)
-                : std::max(finiteValue(trajectory->headroom[point]) ? trajectory->headroom[point] : 0.0, 1.0e-5);
-        }
-        else if (meta.constantControls)
-        {
-            outOmega = meta.omega;
-            outFeedback = meta.feedback;
-            outHeadroom = meta.headroom;
-        }
-        else
-        {
-            const double position = controlNodePositions[point];
-            outOmega = cascade.previousOmegaStep + position * (meta.omega - cascade.previousOmegaStep);
-            outFeedback = cascade.previousFeedback + position * (meta.feedback - cascade.previousFeedback);
-            outHeadroom = std::max(
-                cascade.previousHeadroom + position * (meta.headroom - cascade.previousHeadroom),
-                1.0e-5);
-        }
-        outLoopHeadroom = cascade.resonanceHeadroomFollowsStage
-            ? resonanceHeadroomFor(outHeadroom)
-            : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
     };
 
     if (sharedTableau == Tableau::Rk4Full)
@@ -4798,12 +4759,16 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
         {
             double om0 {}, fb0 {}, h0 {}, lh0 {};
             double om1 {}, fb1 {}, h1 {}, lh1 {};
-            resolveControlAtNode(first, meta0, firstTrajectory, 0u, om0, fb0, h0, lh0);
-            resolveControlAtNode(second, meta1, secondTrajectory, 0u, om1, fb1, h1, lh1);
-            const Pair runH = pack(h0, h1);
-            const Pair invH = pack(1.0 / h0, 1.0 / h1);
-            const Pair invLoopH = pack(1.0 / lh0, 1.0 / lh1);
-            const Pair omPair = pack(om0, om1);
+            resolveSettledControlAtNode(first, meta0, firstTrajectory, 0u, om0, fb0, h0, lh0);
+            resolveSettledControlAtNode(second, meta1, secondTrajectory, 0u, om1, fb1, h1, lh1);
+            const Pair runH = settledPack(h0, h1);
+            const Pair invH = settledPack(1.0 / h0, 1.0 / h1);
+            const Pair invLoopH = settledPack(1.0 / lh0, 1.0 / lh1);
+            const bool hasFeedback = (fb0 != 0.0 || fb1 != 0.0);
+            const Pair fbGain = settledPack(
+                fb0 == 0.0 ? 0.0 : fb0 * lh0,
+                fb1 == 0.0 ? 0.0 : fb1 * lh1);
+            const Pair omPair = settledPack(om0, om1);
             const PairState stageOm {
                 pairMultiply(omPair, stageScale[0]),
                 pairMultiply(omPair, stageScale[1]),
@@ -4811,54 +4776,65 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
                 pairMultiply(omPair, stageScale[3])
             };
             const PairState origin = state;
-            const PairState k1 = evalDerivative(
-                origin, h0Pair, fb0, fb1, lh0, lh1, invLoopH, invH, runH,
-                stageOm, offsetAtNode(0u));
+            const PairState k1 = settled_pair::evalDerivative(
+                origin, h0Pair, hasFeedback, fbGain, invLoopH, invH, runH,
+                stageOm, offsetAtNode(0u), resonanceCompensation, resonanceOffset,
+                applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
             const PairState midOff = offsetAtNode(3u);
-            const PairState k2 = evalDerivative(
-                advanceOne(origin, k1, 0.5), midDrive, fb0, fb1, lh0, lh1,
-                invLoopH, invH, runH, stageOm, midOff);
-            const PairState k3 = evalDerivative(
-                advanceOne(origin, k2, 0.5), midDrive, fb0, fb1, lh0, lh1,
-                invLoopH, invH, runH, stageOm, midOff);
-            const PairState k4 = evalDerivative(
-                advanceOne(origin, k3, 1.0), inPair, fb0, fb1, lh0, lh1,
-                invLoopH, invH, runH, stageOm, offsetAtNode(6u));
+            const PairState k2 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k1, 0.5), midDrive, hasFeedback, fbGain,
+                invLoopH, invH, runH, stageOm, midOff, resonanceCompensation, resonanceOffset,
+                applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k3 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k2, 0.5), midDrive, hasFeedback, fbGain,
+                invLoopH, invH, runH, stageOm, midOff, resonanceCompensation, resonanceOffset,
+                applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k4 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k3, 1.0), inPair, hasFeedback, fbGain,
+                invLoopH, invH, runH, stageOm, offsetAtNode(6u), resonanceCompensation, resonanceOffset,
+                applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
             state = finishRk4(origin, k1, k2, k3, k4, 1.0);
         }
         else
         {
             static constexpr std::array<std::size_t, 3> fullNodes { 0u, 3u, 6u };
-            std::array<double, 3> fb0 {}, fb1 {}, lh0 {}, lh1 {};
-            std::array<Pair, 3> invLoopH {}, invH {}, runH {};
+            std::array<bool, 3> hasFb {};
+            std::array<Pair, 3> fbGain {}, invLoopH {}, invH {}, runH {};
             std::array<PairState, 3> stageOm {};
             for (std::size_t slot = 0; slot < 3; ++slot)
             {
                 const std::size_t pt = fullNodes[slot];
-                double om0 {}, h0 {}, om1 {}, h1 {};
-                resolveControlAtNode(first, meta0, firstTrajectory, pt, om0, fb0[slot], h0, lh0[slot]);
-                resolveControlAtNode(second, meta1, secondTrajectory, pt, om1, fb1[slot], h1, lh1[slot]);
-                runH[slot] = pack(h0, h1);
-                invH[slot] = pack(1.0 / h0, 1.0 / h1);
-                invLoopH[slot] = pack(1.0 / lh0[slot], 1.0 / lh1[slot]);
-                const Pair omPair = pack(om0, om1);
+                double om0 {}, fb0 {}, h0 {}, lh0 {}, om1 {}, fb1 {}, h1 {}, lh1 {};
+                resolveSettledControlAtNode(first, meta0, firstTrajectory, pt, om0, fb0, h0, lh0);
+                resolveSettledControlAtNode(second, meta1, secondTrajectory, pt, om1, fb1, h1, lh1);
+                hasFb[slot] = (fb0 != 0.0 || fb1 != 0.0);
+                fbGain[slot] = settledPack(fb0 == 0.0 ? 0.0 : fb0 * lh0,
+                                           fb1 == 0.0 ? 0.0 : fb1 * lh1);
+                runH[slot] = settledPack(h0, h1);
+                invH[slot] = settledPack(1.0 / h0, 1.0 / h1);
+                invLoopH[slot] = settledPack(1.0 / lh0, 1.0 / lh1);
+                const Pair omPair = settledPack(om0, om1);
                 for (std::size_t s = 0; s < 4; ++s)
                     stageOm[slot][s] = pairMultiply(omPair, stageScale[s]);
             }
             const PairState origin = state;
-            const PairState k1 = evalDerivative(
-                origin, h0Pair, fb0[0], fb1[0], lh0[0], lh1[0],
-                invLoopH[0], invH[0], runH[0], stageOm[0], offsetAtNode(0u));
+            const PairState k1 = settled_pair::evalDerivative(
+                origin, h0Pair, hasFb[0], fbGain[0],
+                invLoopH[0], invH[0], runH[0], stageOm[0], offsetAtNode(0u),
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
             const PairState midOff = offsetAtNode(3u);
-            const PairState k2 = evalDerivative(
-                advanceOne(origin, k1, 0.5), midDrive, fb0[1], fb1[1], lh0[1], lh1[1],
-                invLoopH[1], invH[1], runH[1], stageOm[1], midOff);
-            const PairState k3 = evalDerivative(
-                advanceOne(origin, k2, 0.5), midDrive, fb0[1], fb1[1], lh0[1], lh1[1],
-                invLoopH[1], invH[1], runH[1], stageOm[1], midOff);
-            const PairState k4 = evalDerivative(
-                advanceOne(origin, k3, 1.0), inPair, fb0[2], fb1[2], lh0[2], lh1[2],
-                invLoopH[2], invH[2], runH[2], stageOm[2], offsetAtNode(6u));
+            const PairState k2 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k1, 0.5), midDrive, hasFb[1], fbGain[1],
+                invLoopH[1], invH[1], runH[1], stageOm[1], midOff,
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k3 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k2, 0.5), midDrive, hasFb[1], fbGain[1],
+                invLoopH[1], invH[1], runH[1], stageOm[1], midOff,
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k4 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k3, 1.0), inPair, hasFb[2], fbGain[2],
+                invLoopH[2], invH[2], runH[2], stageOm[2], offsetAtNode(6u),
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
             state = finishRk4(origin, k1, k2, k3, k4, 1.0);
         }
     }
@@ -4872,53 +4848,278 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
             reconstructDrive(0.6015625, 0.6015625, -0.2578125, 0.0546875),
             inPair
         };
-        std::array<double, 5> fb0 {}, fb1 {}, lh0 {}, lh1 {};
-        std::array<Pair, 5> invLoopH {}, invH {}, runH {};
+        std::array<bool, 5> hasFb {};
+        std::array<Pair, 5> fbGain {}, invLoopH {}, invH {}, runH {};
         std::array<PairState, 5> stageOm {};
         for (std::size_t slot = 0; slot < 5; ++slot)
         {
             const std::size_t pt = halfNodes[slot];
-            double om0 {}, h0 {}, om1 {}, h1 {};
-            resolveControlAtNode(first, meta0, firstTrajectory, pt, om0, fb0[slot], h0, lh0[slot]);
-            resolveControlAtNode(second, meta1, secondTrajectory, pt, om1, fb1[slot], h1, lh1[slot]);
-            runH[slot] = pack(h0, h1);
-            invH[slot] = pack(1.0 / h0, 1.0 / h1);
-            invLoopH[slot] = pack(1.0 / lh0[slot], 1.0 / lh1[slot]);
-            const Pair omPair = pack(om0, om1);
+            double om0 {}, fb0 {}, h0 {}, lh0 {}, om1 {}, fb1 {}, h1 {}, lh1 {};
+            resolveSettledControlAtNode(first, meta0, firstTrajectory, pt, om0, fb0, h0, lh0);
+            resolveSettledControlAtNode(second, meta1, secondTrajectory, pt, om1, fb1, h1, lh1);
+            hasFb[slot] = (fb0 != 0.0 || fb1 != 0.0);
+            fbGain[slot] = settledPack(fb0 == 0.0 ? 0.0 : fb0 * lh0,
+                                       fb1 == 0.0 ? 0.0 : fb1 * lh1);
+            runH[slot] = settledPack(h0, h1);
+            invH[slot] = settledPack(1.0 / h0, 1.0 / h1);
+            invLoopH[slot] = settledPack(1.0 / lh0, 1.0 / lh1);
+            const Pair omPair = settledPack(om0, om1);
             for (std::size_t s = 0; s < 4; ++s)
                 stageOm[slot][s] = pairMultiply(omPair, stageScale[s]);
         }
         const auto advanceHalf = [&](std::size_t start, std::size_t middle,
                                      std::size_t end) noexcept {
             const PairState origin = state;
-            const PairState k1 = evalDerivative(
-                origin, drives[start], fb0[start], fb1[start], lh0[start], lh1[start],
+            const PairState k1 = settled_pair::evalDerivative(
+                origin, drives[start], hasFb[start], fbGain[start],
                 invLoopH[start], invH[start], runH[start], stageOm[start],
-                offsetAtNode(halfNodes[start]));
+                offsetAtNode(halfNodes[start]), resonanceCompensation, resonanceOffset,
+                applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
             const PairState midOff = offsetAtNode(halfNodes[middle]);
-            const PairState k2 = evalDerivative(
-                advanceOne(origin, k1, 0.25), drives[middle], fb0[middle], fb1[middle],
-                lh0[middle], lh1[middle], invLoopH[middle], invH[middle], runH[middle],
-                stageOm[middle], midOff);
-            const PairState k3 = evalDerivative(
-                advanceOne(origin, k2, 0.25), drives[middle], fb0[middle], fb1[middle],
-                lh0[middle], lh1[middle], invLoopH[middle], invH[middle], runH[middle],
-                stageOm[middle], midOff);
-            const PairState k4 = evalDerivative(
-                advanceOne(origin, k3, 0.5), drives[end], fb0[end], fb1[end],
-                lh0[end], lh1[end], invLoopH[end], invH[end], runH[end],
-                stageOm[end], offsetAtNode(halfNodes[end]));
+            const PairState k2 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k1, 0.25), drives[middle], hasFb[middle], fbGain[middle],
+                invLoopH[middle], invH[middle], runH[middle], stageOm[middle], midOff,
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k3 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k2, 0.25), drives[middle], hasFb[middle], fbGain[middle],
+                invLoopH[middle], invH[middle], runH[middle], stageOm[middle], midOff,
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k4 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k3, 0.5), drives[end], hasFb[end], fbGain[end],
+                invLoopH[end], invH[end], runH[end], stageOm[end],
+                offsetAtNode(halfNodes[end]), resonanceCompensation, resonanceOffset,
+                applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
             state = finishRk4(origin, k1, k2, k3, k4, 0.5);
         };
         advanceHalf(0u, 1u, 2u);
         advanceHalf(2u, 3u, 4u);
     }
 
-    for (std::size_t stage = 0; stage < state.size(); ++stage)
+    for (std::size_t stage = 0; stage < 4; ++stage)
     {
         first.state[stage] = pairLow(state[stage]);
         second.state[stage] = pairHigh(state[stage]);
     }
+    finishSettledLane(first, meta0, firstOutput);
+    finishSettledLane(second, meta1, secondOutput);
+    return true;
+}
+
+#if defined(_MSC_VER)
+#define YOUKNOW_MERSON_NOINLINE __declspec(noinline)
+#elif defined(__clang__) || defined(__GNUC__)
+#define YOUKNOW_MERSON_NOINLINE __attribute__((noinline))
+#else
+#define YOUKNOW_MERSON_NOINLINE
+#endif
+
+YOUKNOW_MERSON_NOINLINE
+bool YouKnowEngine::OtaCascade::runSettledMersonPair(
+    OtaCascade& first, const SettledLaneMeta& meta0,
+    OtaCascade& second, const SettledLaneMeta& meta1,
+    bool applyEarlyEffect, double earlyAmount,
+    float& firstOutput, float& secondOutput,
+    const ControlTrajectory* firstTrajectory,
+    const ControlTrajectory* secondTrajectory) noexcept
+{
+    using Pair = settled_pair::Pair;
+    using PairState = settled_pair::PairState;
+    first.prepareStageNoise(tableauNodeMask(Tableau::MersonHalf));
+    second.prepareStageNoise(tableauNodeMask(Tableau::MersonHalf));
+
+    const auto advanceTwo = [](const PairState& origin, double stepSize,
+                               const PairState& firstSlope, double firstWeight,
+                               const PairState& secondSlope, double secondWeight) noexcept {
+        PairState result;
+        for (std::size_t stage = 0; stage < 4; ++stage)
+        {
+            Pair weighted = pairMultiplyScalar(secondSlope[stage], secondWeight);
+            weighted = pairMultiplyAddScalar(weighted, firstSlope[stage], firstWeight);
+            result[stage] = pairMultiplyAddScalar(origin[stage], weighted, stepSize);
+        }
+        return result;
+    };
+    const auto advanceThree = [](const PairState& origin, double stepSize,
+                                 const PairState& firstSlope, double firstWeight,
+                                 const PairState& secondSlope, double secondWeight,
+                                 const PairState& thirdSlope, double thirdWeight) noexcept {
+        PairState result;
+        for (std::size_t stage = 0; stage < 4; ++stage)
+        {
+            Pair weighted = pairMultiplyScalar(secondSlope[stage], secondWeight);
+            weighted = pairMultiplyAddScalar(weighted, firstSlope[stage], firstWeight);
+            weighted = pairMultiplyAddScalar(weighted, thirdSlope[stage], thirdWeight);
+            result[stage] = pairMultiplyAddScalar(origin[stage], weighted, stepSize);
+        }
+        return result;
+    };
+
+    PairState state {
+        settledPack(first.state[0], second.state[0]),
+        settledPack(first.state[1], second.state[1]),
+        settledPack(first.state[2], second.state[2]),
+        settledPack(first.state[3], second.state[3])
+    };
+    const Pair resonanceCompensation = settledPack(
+        static_cast<double>(first.inputCompensationCoefficient),
+        static_cast<double>(second.inputCompensationCoefficient));
+    const Pair resonanceOffset = settledPack(
+        static_cast<double>(first.resonanceOffsetVolts),
+        static_cast<double>(second.resonanceOffsetVolts));
+    const PairState baseOffset {
+        settledPack(static_cast<double>(first.offsetVoltage[0]), static_cast<double>(second.offsetVoltage[0])),
+        settledPack(static_cast<double>(first.offsetVoltage[1]), static_cast<double>(second.offsetVoltage[1])),
+        settledPack(static_cast<double>(first.offsetVoltage[2]), static_cast<double>(second.offsetVoltage[2])),
+        settledPack(static_cast<double>(first.offsetVoltage[3]), static_cast<double>(second.offsetVoltage[3]))
+    };
+    const PairState stageScale {
+        settledPack(static_cast<double>(first.gScale[0]), static_cast<double>(second.gScale[0])),
+        settledPack(static_cast<double>(first.gScale[1]), static_cast<double>(second.gScale[1])),
+        settledPack(static_cast<double>(first.gScale[2]), static_cast<double>(second.gScale[2])),
+        settledPack(static_cast<double>(first.gScale[3]), static_cast<double>(second.gScale[3]))
+    };
+    const Pair h0Pair = settledPack(first.inputHistory[0], second.inputHistory[0]);
+    const Pair inPair = settledPack(meta0.input, meta1.input);
+    const auto reconstructDrive = [&](double w0, double w1, double w2, double w3) noexcept {
+        return settledPack(
+            w0 * meta0.input + w1 * first.inputHistory[0]
+                + w2 * first.inputHistory[1] + w3 * first.inputHistory[2],
+            w0 * meta1.input + w1 * second.inputHistory[0]
+                + w2 * second.inputHistory[1] + w3 * second.inputHistory[2]);
+    };
+    const std::array<Pair, 7> drives {
+        h0Pair,
+        reconstructDrive(0x1.1f9add3c0ca45p-4, 0x1.0da12f684bda1p+0,
+                         -0x1.3425ed097b426p-3, 0x1.ba781948b0fcfp-6),
+        reconstructDrive(0.1171875, 1.0546875, -0.2109375, 0.0390625),
+        reconstructDrive(0.3125, 0.9375, -0.3125, 0.0625),
+        reconstructDrive(0x1.f9add3c0ca457p-2, 0x1.7b425ed097b42p-1,
+                         -0x1.2f684bda12f68p-2, 0x1.f9add3c0ca458p-5),
+        reconstructDrive(0.6015625, 0.6015625, -0.2578125, 0.0546875),
+        inPair
+    };
+    const auto offsetAtNode = [&](std::size_t point) noexcept {
+        PairState out;
+        for (std::size_t stage = 0; stage < 4; ++stage)
+            out[stage] = pairAdd(baseOffset[stage],
+                settledPack(first.stageNoiseAt[point][stage],
+                            second.stageNoiseAt[point][stage]));
+        return out;
+    };
+
+    if (meta0.constantControls && meta1.constantControls)
+    {
+        double om0 {}, fb0 {}, h0 {}, lh0 {};
+        double om1 {}, fb1 {}, h1 {}, lh1 {};
+        resolveSettledControlAtNode(first, meta0, firstTrajectory, 0u, om0, fb0, h0, lh0);
+        resolveSettledControlAtNode(second, meta1, secondTrajectory, 0u, om1, fb1, h1, lh1);
+        const Pair runH = settledPack(h0, h1);
+        const Pair invH = settledPack(1.0 / h0, 1.0 / h1);
+        const Pair invLoopH = settledPack(1.0 / lh0, 1.0 / lh1);
+        const bool hasFeedback = (fb0 != 0.0 || fb1 != 0.0);
+        const Pair fbGain = settledPack(
+            fb0 == 0.0 ? 0.0 : fb0 * lh0,
+            fb1 == 0.0 ? 0.0 : fb1 * lh1);
+        const Pair omPair = settledPack(om0, om1);
+        const PairState stageOm {
+            pairMultiply(omPair, stageScale[0]),
+            pairMultiply(omPair, stageScale[1]),
+            pairMultiply(omPair, stageScale[2]),
+            pairMultiply(omPair, stageScale[3])
+        };
+        for (const std::size_t start : { 0u, 3u })
+        {
+            const PairState origin = state;
+            const PairState k1 = settled_pair::evalDerivative(
+                origin, drives[start], hasFeedback, fbGain,
+                invLoopH, invH, runH, stageOm, offsetAtNode(start),
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState midOff = offsetAtNode(start + 1u);
+            const PairState k2 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k1, 1.0 / 6.0), drives[start + 1u], hasFeedback, fbGain,
+                invLoopH, invH, runH, stageOm, midOff,
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k3 = settled_pair::evalDerivative(
+                advanceTwo(origin, 0.5, k1, 1.0 / 6.0, k2, 1.0 / 6.0),
+                drives[start + 1u], hasFeedback, fbGain,
+                invLoopH, invH, runH, stageOm, midOff,
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k4 = settled_pair::evalDerivative(
+                advanceTwo(origin, 0.5, k1, 1.0 / 8.0, k3, 3.0 / 8.0),
+                drives[start + 2u], hasFeedback, fbGain,
+                invLoopH, invH, runH, stageOm, offsetAtNode(start + 2u),
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k5 = settled_pair::evalDerivative(
+                advanceThree(origin, 0.5, k1, 1.0 / 2.0, k3, -3.0 / 2.0, k4, 2.0),
+                drives[start + 3u], hasFeedback, fbGain,
+                invLoopH, invH, runH, stageOm, offsetAtNode(start + 3u),
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            state = advanceThree(origin, 0.5, k1, 1.0 / 6.0, k4, 2.0 / 3.0, k5, 1.0 / 6.0);
+        }
+    }
+    else
+    {
+        std::array<bool, 7> hasFb {};
+        std::array<Pair, 7> fbGain {}, invLoopH {}, invH {}, runH {};
+        std::array<PairState, 7> stageOm {};
+        for (std::size_t pt = 0; pt < 7; ++pt)
+        {
+            double om0 {}, fb0 {}, h0 {}, lh0 {}, om1 {}, fb1 {}, h1 {}, lh1 {};
+            resolveSettledControlAtNode(first, meta0, firstTrajectory, pt, om0, fb0, h0, lh0);
+            resolveSettledControlAtNode(second, meta1, secondTrajectory, pt, om1, fb1, h1, lh1);
+            hasFb[pt] = (fb0 != 0.0 || fb1 != 0.0);
+            fbGain[pt] = settledPack(fb0 == 0.0 ? 0.0 : fb0 * lh0,
+                                     fb1 == 0.0 ? 0.0 : fb1 * lh1);
+            runH[pt] = settledPack(h0, h1);
+            invH[pt] = settledPack(1.0 / h0, 1.0 / h1);
+            invLoopH[pt] = settledPack(1.0 / lh0, 1.0 / lh1);
+            const Pair omPair = settledPack(om0, om1);
+            for (std::size_t s = 0; s < 4; ++s)
+                stageOm[pt][s] = pairMultiply(omPair, stageScale[s]);
+        }
+        for (const std::size_t start : { 0u, 3u })
+        {
+            const PairState origin = state;
+            const PairState k1 = settled_pair::evalDerivative(
+                origin, drives[start], hasFb[start], fbGain[start],
+                invLoopH[start], invH[start], runH[start], stageOm[start], offsetAtNode(start),
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const std::size_t midPt = start + 1u;
+            const PairState midOff = offsetAtNode(midPt);
+            const PairState k2 = settled_pair::evalDerivative(
+                settled_pair::advanceOne(origin, k1, 1.0 / 6.0), drives[midPt], hasFb[midPt], fbGain[midPt],
+                invLoopH[midPt], invH[midPt], runH[midPt], stageOm[midPt], midOff,
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const PairState k3 = settled_pair::evalDerivative(
+                advanceTwo(origin, 0.5, k1, 1.0 / 6.0, k2, 1.0 / 6.0),
+                drives[midPt], hasFb[midPt], fbGain[midPt],
+                invLoopH[midPt], invH[midPt], runH[midPt], stageOm[midPt], midOff,
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const std::size_t pt2 = start + 2u;
+            const PairState k4 = settled_pair::evalDerivative(
+                advanceTwo(origin, 0.5, k1, 1.0 / 8.0, k3, 3.0 / 8.0),
+                drives[pt2], hasFb[pt2], fbGain[pt2],
+                invLoopH[pt2], invH[pt2], runH[pt2], stageOm[pt2], offsetAtNode(pt2),
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            const std::size_t pt3 = start + 3u;
+            const PairState k5 = settled_pair::evalDerivative(
+                advanceThree(origin, 0.5, k1, 1.0 / 2.0, k3, -3.0 / 2.0, k4, 2.0),
+                drives[pt3], hasFb[pt3], fbGain[pt3],
+                invLoopH[pt3], invH[pt3], runH[pt3], stageOm[pt3], offsetAtNode(pt3),
+                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount, &cubicEarlyTanh);
+            state = advanceThree(origin, 0.5, k1, 1.0 / 6.0, k4, 2.0 / 3.0, k5, 1.0 / 6.0);
+        }
+    }
+
+    for (std::size_t stage = 0; stage < 4; ++stage)
+    {
+        first.state[stage] = pairLow(state[stage]);
+        second.state[stage] = pairHigh(state[stage]);
+    }
+    finishSettledLane(first, meta0, firstOutput);
+    finishSettledLane(second, meta1, secondOutput);
+    return true;
+}
 
 #undef pairLow
 #undef pairHigh
@@ -4931,43 +5132,83 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
 #undef pairMultiplySubtract
 #undef pairMultiplyAddScalar
 
-    const auto finishLane = [](OtaCascade& cascade, const LaneMeta& meta, float& output) noexcept {
-        for (std::size_t point = cascade.inputHistory.size() - 1u;
-             point > 0u; --point)
-            cascade.inputHistory[point] = cascade.inputHistory[point - 1u];
-        cascade.inputHistory[0] = meta.input;
-        cascade.inputHistoryCount = std::min(cascade.inputHistoryCount + 1, 2);
-        cascade.previousOmegaStep = meta.omega;
-        cascade.previousFeedback = meta.feedback;
-        cascade.previousHeadroom = meta.headroom;
+bool YouKnowEngine::OtaCascade::tryProcessSettledPair(
+    OtaCascade& first, float firstInput, float firstOmegaStep,
+    float firstFeedback, float firstHeadroom,
+    OtaCascade& second, float secondInput, float secondOmegaStep,
+    float secondFeedback, float secondHeadroom,
+    bool enableEarlyEffect, float calibration,
+    float& firstOutput, float& secondOutput,
+    const ControlTrajectory* firstTrajectory,
+    const ControlTrajectory* secondTrajectory) noexcept
+{
+    const double currentCalibration = std::clamp(
+        finiteValue(calibration) ? static_cast<double>(calibration) : 0.0,
+        0.0, static_cast<double>(EngineParameters::calibrationCeiling));
+    const bool applyEarlyEffect = enableEarlyEffect && currentCalibration > 0.0;
+    const double earlyAmount =
+        static_cast<double>(otaEarlyEffectCoefficient) * currentCalibration;
+    const double earlyCeiling = enableEarlyEffect
+        ? 1.0 + static_cast<double>(otaEarlyEffectCoefficient) * currentCalibration
+        : 1.0;
 
-        const bool valid = std::all_of(
-            cascade.state.begin(), cascade.state.end(), [](double value) {
-                return inlineAbs(value) <= 64.0;
-            });
-        if (!valid)
-        {
-            cascade.state.fill(0.0);
-            cascade.inputHistory.fill(meta.input);
-            cascade.inputHistoryCount = 2;
-            output = 0.0f;
-            return;
-        }
-        output = static_cast<float>(cascade.state[3]);
-    };
-    finishLane(first, meta0, firstOutput);
-    finishLane(second, meta1, secondOutput);
-    return true;
+    SettledLaneMeta meta0;
+    SettledLaneMeta meta1;
+    if (!checkSettledLane(
+            first, firstInput, firstOmegaStep, firstFeedback, firstHeadroom,
+            firstTrajectory, earlyCeiling, meta0)
+        || !checkSettledLane(
+            second, secondInput, secondOmegaStep, secondFeedback, secondHeadroom,
+            secondTrajectory, earlyCeiling, meta1)
+        || meta0.tableau != meta1.tableau)
+        return false;
+
+    if (meta0.tableau == Tableau::MersonHalf)
+        return runSettledMersonPair(
+            first, meta0, second, meta1, applyEarlyEffect, earlyAmount,
+            firstOutput, secondOutput, firstTrajectory, secondTrajectory);
+    return runSettledRk4Pair(
+        first, meta0, second, meta1, applyEarlyEffect, earlyAmount,
+        firstOutput, secondOutput, firstTrajectory, secondTrajectory);
 }
 
-#if defined(_MSC_VER)
-#define YOUKNOW_MERSON_NOINLINE __declspec(noinline)
-#elif defined(__clang__) || defined(__GNUC__)
-#define YOUKNOW_MERSON_NOINLINE __attribute__((noinline))
-#else
-#define YOUKNOW_MERSON_NOINLINE
-#endif
-YOUKNOW_MERSON_NOINLINE
+bool YouKnowEngine::OtaCascade::tryProcessSettledRk4Pair(
+    OtaCascade& first, float firstInput, float firstOmegaStep,
+    float firstFeedback, float firstHeadroom,
+    OtaCascade& second, float secondInput, float secondOmegaStep,
+    float secondFeedback, float secondHeadroom,
+    bool enableEarlyEffect, float calibration,
+    float& firstOutput, float& secondOutput,
+    const ControlTrajectory* firstTrajectory,
+    const ControlTrajectory* secondTrajectory) noexcept
+{
+    const double currentCalibration = std::clamp(
+        finiteValue(calibration) ? static_cast<double>(calibration) : 0.0,
+        0.0, static_cast<double>(EngineParameters::calibrationCeiling));
+    const bool applyEarlyEffect = enableEarlyEffect && currentCalibration > 0.0;
+    const double earlyAmount =
+        static_cast<double>(otaEarlyEffectCoefficient) * currentCalibration;
+    const double earlyCeiling = enableEarlyEffect
+        ? 1.0 + static_cast<double>(otaEarlyEffectCoefficient) * currentCalibration
+        : 1.0;
+
+    SettledLaneMeta meta0;
+    SettledLaneMeta meta1;
+    if (!checkSettledLane(
+            first, firstInput, firstOmegaStep, firstFeedback, firstHeadroom,
+            firstTrajectory, earlyCeiling, meta0)
+        || !checkSettledLane(
+            second, secondInput, secondOmegaStep, secondFeedback, secondHeadroom,
+            secondTrajectory, earlyCeiling, meta1)
+        || meta0.tableau != meta1.tableau
+        || meta0.tableau == Tableau::MersonHalf)
+        return false;
+
+    return runSettledRk4Pair(
+        first, meta0, second, meta1, applyEarlyEffect, earlyAmount,
+        firstOutput, secondOutput, firstTrajectory, secondTrajectory);
+}
+
 bool YouKnowEngine::OtaCascade::tryProcessSettledMersonPair(
     OtaCascade& first, float firstInput, float firstOmegaStep,
     float firstFeedback, float firstHeadroom,
@@ -4981,576 +5222,28 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledMersonPair(
     const double currentCalibration = std::clamp(
         finiteValue(calibration) ? static_cast<double>(calibration) : 0.0,
         0.0, static_cast<double>(EngineParameters::calibrationCeiling));
-    const bool applyEarlyEffect = enableEarlyEffect
-                               && currentCalibration > 0.0;
+    const bool applyEarlyEffect = enableEarlyEffect && currentCalibration > 0.0;
     const double earlyAmount =
         static_cast<double>(otaEarlyEffectCoefficient) * currentCalibration;
     const double earlyCeiling = enableEarlyEffect
-        ? 1.0 + static_cast<double>(otaEarlyEffectCoefficient)
-                    * currentCalibration
+        ? 1.0 + static_cast<double>(otaEarlyEffectCoefficient) * currentCalibration
         : 1.0;
 
-    struct Lane
-    {
-        OtaCascade* cascade {};
-        const ControlTrajectory* trajectory {};
-        double input {};
-        double omega {};
-        double feedback {};
-        double headroom {};
-        bool constantTrajectoryOmega {};
-        bool constantTrajectoryFeedback {};
-        bool constantTrajectoryHeadroom {};
-        std::array<double, 7> drive {};
-        std::array<double, 7> omegaAt {};
-        std::array<double, 7> feedbackAt {};
-        std::array<double, 7> headroomAt {};
-        std::array<double, 7> inverseHeadroomAt {};
-        std::array<double, 7> loopHeadroomAt {};
-        std::array<double, 7> inverseLoopHeadroomAt {};
-        std::array<std::array<double, 4>, 7> stageOmegaAt {};
-        std::array<std::array<double, 4>, 7> stageOffset {};
-    };
-
-    const auto allSameBits = [](const std::array<double, 7>& values) noexcept {
-        const auto firstBits = bitCast<std::uint64_t>(values[0]);
-        for (std::size_t point = 1; point < 7; ++point)
-            if (bitCast<std::uint64_t>(values[point]) != firstBits)
-                return false;
-        return true;
-    };
-
-    const auto checkLane = [&](OtaCascade& cascade, float input,
-                               float omegaStep, float feedback,
-                               float headroom,
-                               const ControlTrajectory* trajectory,
-                               Lane& lane) {
-        if (!cascade.parameterHistoryPrimed
-            || cascade.inputHistoryCount != 2
-            || !std::all_of(
-                cascade.state.begin(), cascade.state.end(), [](double value) {
-                    return inlineAbs(value) <= 64.0;
-                }))
-            return false;
-
-        const double currentOmega = clampOmegaStep(
-            static_cast<double>(omegaStep));
-        const double currentFeedback = std::clamp(
-            finiteValue(feedback) ? static_cast<double>(feedback) : 0.0,
-            0.0, 8.0);
-        const double currentHeadroom = std::max(
-            finiteValue(headroom) ? static_cast<double>(headroom) : 0.0,
-            1.0e-5);
-
-        lane.constantTrajectoryOmega =
-            trajectory != nullptr && allSameBits(trajectory->omegaStep);
-        lane.constantTrajectoryFeedback =
-            trajectory != nullptr && allSameBits(trajectory->feedback);
-        lane.constantTrajectoryHeadroom =
-            trajectory != nullptr && allSameBits(trajectory->headroom);
-        if (trajectory != nullptr)
-        {
-            if (lane.constantTrajectoryOmega)
-                lane.omegaAt.fill(clampOmegaStep(trajectory->omegaStep[0]));
-            else
-                for (std::size_t point = 0; point < 7; ++point)
-                    lane.omegaAt[point] =
-                        clampOmegaStep(trajectory->omegaStep[point]);
-            if (lane.constantTrajectoryFeedback)
-                lane.feedbackAt.fill(std::clamp(
-                    finiteValue(trajectory->feedback[0])
-                        ? trajectory->feedback[0] : 0.0,
-                    0.0, 8.0));
-            else
-                for (std::size_t point = 0; point < 7; ++point)
-                    lane.feedbackAt[point] = std::clamp(
-                        finiteValue(trajectory->feedback[point])
-                            ? trajectory->feedback[point] : 0.0,
-                        0.0, 8.0);
-        }
-
-        double planOmega = std::max(cascade.previousOmegaStep, currentOmega);
-        double planFeedback = std::max(cascade.previousFeedback, currentFeedback);
-        if (trajectory != nullptr)
-        {
-            if (lane.constantTrajectoryOmega)
-                planOmega = std::max(planOmega, lane.omegaAt[0]);
-            else
-                for (std::size_t point = 0; point < 7; ++point)
-                    planOmega = std::max(planOmega, lane.omegaAt[point]);
-            if (lane.constantTrajectoryFeedback)
-                planFeedback = std::max(planFeedback, lane.feedbackAt[0]);
-            else
-                for (std::size_t point = 0; point < 7; ++point)
-                    planFeedback = std::max(planFeedback, lane.feedbackAt[point]);
-        }
-
-        double largestScale = 0.0;
-        for (const float scale : cascade.gScale)
-            largestScale = std::max(
-                largestScale, static_cast<double>(inlineAbs(scale)));
-        if (planTableau(
-                VcfSolverMode::Rk4Single,
-                planOmega * largestScale * earlyCeiling,
-                planFeedback) != Tableau::MersonHalf)
-            return false;
-
-        lane.cascade = &cascade;
-        lane.trajectory = trajectory;
-        lane.input = finiteValue(input) ? static_cast<double>(input) : 0.0;
-        lane.omega = currentOmega;
-        lane.feedback = currentFeedback;
-        lane.headroom = currentHeadroom;
-        return true;
-    };
-
-    Lane lanes[2];
-    if (!checkLane(first, firstInput, firstOmegaStep, firstFeedback,
-                   firstHeadroom, firstTrajectory, lanes[0])
-        || !checkLane(second, secondInput, secondOmegaStep, secondFeedback,
-                      secondHeadroom, secondTrajectory, lanes[1]))
+    SettledLaneMeta meta0;
+    SettledLaneMeta meta1;
+    if (!checkSettledLane(
+            first, firstInput, firstOmegaStep, firstFeedback, firstHeadroom,
+            firstTrajectory, earlyCeiling, meta0)
+        || !checkSettledLane(
+            second, secondInput, secondOmegaStep, secondFeedback, secondHeadroom,
+            secondTrajectory, earlyCeiling, meta1)
+        || meta0.tableau != Tableau::MersonHalf
+        || meta1.tableau != Tableau::MersonHalf)
         return false;
 
-    const auto buildLaneNodes = [&](Lane& lane) {
-        auto& cascade = *lane.cascade;
-        const auto* trajectory = lane.trajectory;
-        const double currentOmega = lane.omega;
-        const double currentFeedback = lane.feedback;
-        const double currentHeadroom = lane.headroom;
-
-        const bool settledEndpointControls = trajectory == nullptr
-            && cascade.previousOmegaStep == currentOmega
-            && cascade.previousFeedback == currentFeedback
-            && cascade.previousHeadroom == currentHeadroom;
-        const bool constantOmega =
-            settledEndpointControls || lane.constantTrajectoryOmega;
-        const bool constantHeadroom =
-            settledEndpointControls || lane.constantTrajectoryHeadroom;
-        const double uniformOmega = settledEndpointControls ? currentOmega
-            : (lane.constantTrajectoryOmega ? lane.omegaAt[0] : currentOmega);
-        const double uniformHeadroom = settledEndpointControls
-            ? std::max(currentHeadroom, 1.0e-5)
-            : (lane.constantTrajectoryHeadroom
-                ? std::max(finiteValue(trajectory->headroom[0])
-                               ? trajectory->headroom[0] : 0.0,
-                           1.0e-5)
-                : std::max(currentHeadroom, 1.0e-5));
-        if (constantHeadroom)
-        {
-            lane.headroomAt.fill(uniformHeadroom);
-            lane.inverseHeadroomAt.fill(1.0 / uniformHeadroom);
-        }
-        for (std::size_t point = 0; point < 7; ++point)
-        {
-            if (settledEndpointControls)
-            {
-                lane.omegaAt[point] = currentOmega;
-                lane.feedbackAt[point] = currentFeedback;
-            }
-            else if (trajectory != nullptr)
-            {
-                if (!lane.constantTrajectoryHeadroom)
-                {
-                    lane.headroomAt[point] = std::max(
-                        finiteValue(trajectory->headroom[point])
-                            ? trajectory->headroom[point] : 0.0,
-                        1.0e-5);
-                    lane.inverseHeadroomAt[point] = 1.0 / lane.headroomAt[point];
-                }
-            }
-            else
-            {
-                const double position = controlNodePositions[point];
-                lane.omegaAt[point] = cascade.previousOmegaStep
-                    + position * (currentOmega - cascade.previousOmegaStep);
-                lane.feedbackAt[point] = cascade.previousFeedback
-                    + position * (currentFeedback - cascade.previousFeedback);
-                lane.headroomAt[point] = std::max(
-                    cascade.previousHeadroom
-                        + position * (currentHeadroom - cascade.previousHeadroom),
-                    1.0e-5);
-                lane.inverseHeadroomAt[point] = 1.0 / lane.headroomAt[point];
-            }
-        }
-        const auto loopHeadroomForNode = [&](double h) {
-            return cascade.resonanceHeadroomFollowsStage
-                ? resonanceHeadroomFor(h)
-                : static_cast<double>(
-                      VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
-        };
-        if (constantHeadroom || !cascade.resonanceHeadroomFollowsStage)
-        {
-            const double loopHeadroom = loopHeadroomForNode(uniformHeadroom);
-            lane.loopHeadroomAt.fill(loopHeadroom);
-            lane.inverseLoopHeadroomAt.fill(1.0 / loopHeadroom);
-        }
-        else
-        {
-            for (std::size_t point = 0; point < 7; ++point)
-            {
-                lane.loopHeadroomAt[point] =
-                    loopHeadroomForNode(lane.headroomAt[point]);
-                lane.inverseLoopHeadroomAt[point] =
-                    1.0 / lane.loopHeadroomAt[point];
-            }
-        }
-
-        const auto reconstruct = [&](double currentWeight,
-                                     double firstWeight,
-                                     double secondWeight,
-                                     double thirdWeight) {
-            return currentWeight * lane.input
-                + firstWeight * cascade.inputHistory[0]
-                + secondWeight * cascade.inputHistory[1]
-                + thirdWeight * cascade.inputHistory[2];
-        };
-        // These are the seven causal-cubic values produced by `makeNodes` in
-        // `process`, in Merson's 0, 1/6, 1/4, 1/2, 2/3, 3/4 and 1 order.
-        lane.drive[0] = reconstruct(0.0,    1.0,    0.0,     0.0);
-        lane.drive[1] = reconstruct(
-            0x1.1f9add3c0ca45p-4, 0x1.0da12f684bda1p+0,
-            -0x1.3425ed097b426p-3, 0x1.ba781948b0fcfp-6);
-        lane.drive[2] = reconstruct(
-            0.1171875, 1.0546875, -0.2109375, 0.0390625);
-        lane.drive[3] = reconstruct(
-            0.3125, 0.9375, -0.3125, 0.0625);
-        lane.drive[4] = reconstruct(
-            0x1.f9add3c0ca457p-2, 0x1.7b425ed097b42p-1,
-            -0x1.2f684bda12f68p-2, 0x1.f9add3c0ca458p-5);
-        lane.drive[5] = reconstruct(
-            0.6015625, 0.6015625, -0.2578125, 0.0546875);
-        lane.drive[6] = reconstruct(1.0,    0.0,    0.0,     0.0);
-        cascade.prepareStageNoise(tableauNodeMask(Tableau::MersonHalf));
-        std::array<double, 4> stageScale;
-        for (std::size_t stage = 0; stage < 4; ++stage)
-        {
-            stageScale[stage] = static_cast<double>(cascade.gScale[stage]);
-            for (std::size_t point = 0; point < 7; ++point)
-                lane.stageOffset[point][stage] =
-                    static_cast<double>(cascade.offsetVoltage[stage])
-                    + cascade.stageNoiseAt[point][stage];
-        }
-        if (constantOmega)
-        {
-            std::array<double, 4> rates {};
-            for (std::size_t stage = 0; stage < 4; ++stage)
-                rates[stage] = uniformOmega * stageScale[stage];
-            lane.stageOmegaAt.fill(rates);
-        }
-        else
-        {
-            for (std::size_t point = 0; point < 7; ++point)
-                for (std::size_t stage = 0; stage < 4; ++stage)
-                    lane.stageOmegaAt[point][stage] =
-                        lane.omegaAt[point] * stageScale[stage];
-        }
-    };
-    buildLaneNodes(lanes[0]);
-    buildLaneNodes(lanes[1]);
-
-#if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
-    using Pair = Double2;
-    const auto pack = [](double low, double high) {
-        return double2Pack(low, high);
-    };
-#define pairLow(value) double2Low(value)
-#define pairHigh(value) double2High(value)
-#define pairSplat(value) double2Splat(value)
-#define pairAdd(first, second) ((first) + (second))
-#define pairSubtract(first, second) ((first) - (second))
-#define pairMultiply(first, second) ((first) * (second))
-#define pairMultiplyScalar(value, scalar) ((value) * double2Splat(scalar))
-#define pairMultiplyAdd(addend, first, second) double2MulAdd((addend), (first), (second))
-#define pairMultiplySubtract(addend, first, second) double2MulSub((addend), (first), (second))
-#define pairMultiplyAddScalar(addend, value, scalar) double2MulAdd((addend), (value), double2Splat(scalar))
-#elif !defined(YOUKNOW_EMBEDDED_TARGET) && defined(__aarch64__) && defined(__ARM_NEON)
-    using Pair = float64x2_t;
-    const auto pack = [](double low, double high) {
-        return vsetq_lane_f64(high, vdupq_n_f64(low), 1);
-    };
-#define pairLow(value) vgetq_lane_f64((value), 0)
-#define pairHigh(value) vgetq_lane_f64((value), 1)
-#define pairSplat(value) vdupq_n_f64(value)
-#define pairAdd(first, second) vaddq_f64((first), (second))
-#define pairSubtract(first, second) vsubq_f64((first), (second))
-#define pairMultiply(first, second) vmulq_f64((first), (second))
-#define pairMultiplyScalar(value, scalar) vmulq_n_f64((value), (scalar))
-#define pairMultiplyAdd(addend, first, second) \
-    vfmaq_f64((addend), (first), (second))
-#define pairMultiplySubtract(addend, first, second) \
-    vfmsq_f64((addend), (first), (second))
-#define pairMultiplyAddScalar(addend, value, scalar) \
-    vfmaq_n_f64((addend), (value), (scalar))
-#elif !defined(YOUKNOW_EMBEDDED_TARGET) && defined(__x86_64__) && defined(__SSE2__)
-    using Pair = __m128d;
-    const auto pack = [](double low, double high) {
-        return _mm_set_pd(high, low);
-    };
-#define pairLow(value) _mm_cvtsd_f64(value)
-#define pairHigh(value) _mm_cvtsd_f64(_mm_unpackhi_pd((value), (value)))
-#define pairSplat(value) _mm_set1_pd(value)
-#define pairAdd(first, second) _mm_add_pd((first), (second))
-#define pairSubtract(first, second) _mm_sub_pd((first), (second))
-#define pairMultiply(first, second) _mm_mul_pd((first), (second))
-#define pairMultiplyScalar(value, scalar) \
-    _mm_mul_pd((value), _mm_set1_pd(scalar))
-#define pairMultiplyAdd(addend, first, second) \
-    _mm_add_pd((addend), _mm_mul_pd((first), (second)))
-#define pairMultiplySubtract(addend, first, second) \
-    _mm_sub_pd((addend), _mm_mul_pd((first), (second)))
-#define pairMultiplyAddScalar(addend, value, scalar) \
-    _mm_add_pd((addend), _mm_mul_pd((value), _mm_set1_pd(scalar)))
-#endif
-    using PairState = std::array<Pair, 4>;
-    const auto polyTanhPair = [&](Pair value) {
-        const Pair u = pairMultiply(value, value);
-        if (pairLow(u) >= 1.0 || pairHigh(u) >= 1.0)
-            return pack(polyZonedTanhImpl(pairLow(value)),
-                        polyZonedTanhImpl(pairHigh(value)));
-
-        const Pair uSquared = pairMultiply(u, u);
-        const Pair top = pairMultiplyAddScalar(
-            pairSplat(0.016720855179576926), u,
-            -0.00305822903759879);
-        const Pair high = pairMultiplyAddScalar(
-            pairSplat(0.1328072064598552), u,
-            -0.051585988404218436);
-        const Pair low = pairMultiplyAddScalar(
-            pairSplat(0.9999993948006496), u,
-            -0.3332895137021704);
-        const Pair upper = pairMultiplyAdd(high, top, uSquared);
-        const Pair factor = pairMultiplyAdd(low, upper, uSquared);
-        return pairMultiply(value, factor);
-    };
-    const auto cubicEarlyPair = [&](Pair value) {
-        if (inlineAbs(pairLow(value)) >= 1.5
-            || inlineAbs(pairHigh(value)) >= 1.5)
-            return pack(cubicEarlyTanh(pairLow(value)),
-                        cubicEarlyTanh(pairHigh(value)));
-
-        const Pair scaled = pairMultiplyScalar(value, -(4.0 / 27.0));
-        const Pair factor = pairMultiplyAdd(pairSplat(1.0), scaled, value);
-        return pairMultiply(value, factor);
-    };
-
-    PairState state;
-    std::array<PairState, 7> stageOmega;
-    std::array<PairState, 7> stageOffset;
-    std::array<Pair, 7> inverseHeadroom;
-    std::array<Pair, 7> runningHeadroom;
-    std::array<Pair, 7> inverseLoopHeadroom;
-    for (std::size_t stage = 0; stage < state.size(); ++stage)
-        state[stage] = pack(first.state[stage], second.state[stage]);
-    for (std::size_t point = 0; point < 7; ++point)
-    {
-        inverseHeadroom[point] = pack(lanes[0].inverseHeadroomAt[point],
-                                      lanes[1].inverseHeadroomAt[point]);
-        runningHeadroom[point] = pack(lanes[0].headroomAt[point],
-                                      lanes[1].headroomAt[point]);
-        inverseLoopHeadroom[point] = pack(lanes[0].inverseLoopHeadroomAt[point],
-                                          lanes[1].inverseLoopHeadroomAt[point]);
-        for (std::size_t stage = 0; stage < state.size(); ++stage)
-        {
-            stageOmega[point][stage] = pack(lanes[0].stageOmegaAt[point][stage],
-                                            lanes[1].stageOmegaAt[point][stage]);
-            stageOffset[point][stage] = pack(lanes[0].stageOffset[point][stage],
-                                             lanes[1].stageOffset[point][stage]);
-        }
-    }
-
-    // Read per cascade rather than broadcast: the coefficient is uniform
-    // across voices in practice, but two plug-in instances can differ.
-    const Pair resonanceCompensation = pack(
-        static_cast<double>(first.inputCompensationCoefficient),
-        static_cast<double>(second.inputCompensationCoefficient));
-    const Pair resonanceOffset = pack(
-        static_cast<double>(first.resonanceOffsetVolts),
-        static_cast<double>(second.resonanceOffsetVolts));
-    const auto derivative = [&](const PairState& value, Pair drive, std::size_t point) {
-        // As in the RK4 pair, match the scalar target's contraction of the
-        // differential-input subtraction when compensation is nonzero.
-        Pair loopReturn = drive;
-        if (lanes[0].feedbackAt[point] != 0.0 || lanes[1].feedbackAt[point] != 0.0)
-        {
-            const Pair feedbackArgument = pairMultiply(
-                pairAdd(pairMultiplySubtract(value[3], resonanceCompensation, drive),
-                        resonanceOffset),
-                inverseLoopHeadroom[point]);
-            const Pair feedbackTanh = polyTanhPair(feedbackArgument);
-            const double firstLoopReturn = lanes[0].feedbackAt[point] == 0.0
-                ? pairLow(drive)
-                : pairLow(drive)
-                    - lanes[0].feedbackAt[point] * lanes[0].loopHeadroomAt[point]
-                        * pairLow(feedbackTanh);
-            const double secondLoopReturn = lanes[1].feedbackAt[point] == 0.0
-                ? pairHigh(drive)
-                : pairHigh(drive)
-                    - lanes[1].feedbackAt[point] * lanes[1].loopHeadroomAt[point]
-                        * pairHigh(feedbackTanh);
-            loopReturn = pack(firstLoopReturn, secondLoopReturn);
-        }
-
-        const Pair invHeadroom = inverseHeadroom[point];
-        const Pair runHeadroom = runningHeadroom[point];
-        PairState stageArgument {
-            pairMultiply(pairAdd(pairSubtract(loopReturn, value[0]),
-                                 stageOffset[point][0]), invHeadroom),
-            pairMultiply(pairAdd(pairSubtract(value[0], value[1]),
-                                 stageOffset[point][1]), invHeadroom),
-            pairMultiply(pairAdd(pairSubtract(value[1], value[2]),
-                                 stageOffset[point][2]), invHeadroom),
-            pairMultiply(pairAdd(pairSubtract(value[2], value[3]),
-                                 stageOffset[point][3]), invHeadroom)
-        };
-        PairState stageTanh;
-        for (std::size_t stage = 0; stage < stageTanh.size(); ++stage)
-            stageTanh[stage] = polyTanhPair(stageArgument[stage]);
-
-        PairState early;
-        if (!applyEarlyEffect)
-        {
-            for (auto& valueAtStage : early)
-                valueAtStage = pairSplat(1.0);
-        }
-        else
-        {
-            for (std::size_t stage = 0; stage < early.size(); ++stage)
-            {
-                const Pair earlyTanh = cubicEarlyPair(
-                    pairMultiply(value[stage], invHeadroom));
-                early[stage] = pairMultiplyAddScalar(
-                    pairSplat(1.0), earlyTanh, earlyAmount);
-            }
-        }
-
-        PairState result;
-        for (std::size_t stage = 0; stage < result.size(); ++stage)
-        {
-            result[stage] = pairMultiply(stageOmega[point][stage], early[stage]);
-            result[stage] = pairMultiply(result[stage], runHeadroom);
-            result[stage] = pairMultiply(result[stage], stageTanh[stage]);
-        }
-        return result;
-    };
-    const auto advanceOne = [](const PairState& origin,
-                               const PairState& slope, double distance) {
-        PairState result;
-        for (std::size_t stage = 0; stage < result.size(); ++stage)
-            result[stage] = pairMultiplyAddScalar(
-                origin[stage], slope[stage], distance);
-        return result;
-    };
-    const auto advanceTwo = [](const PairState& origin, double stepSize,
-                               const PairState& firstSlope,
-                               double firstWeight,
-                               const PairState& secondSlope,
-                               double secondWeight) {
-        PairState result;
-        for (std::size_t stage = 0; stage < result.size(); ++stage)
-        {
-            Pair weighted = pairMultiplyScalar(
-                secondSlope[stage], secondWeight);
-            weighted = pairMultiplyAddScalar(
-                weighted, firstSlope[stage], firstWeight);
-            result[stage] = pairMultiplyAddScalar(
-                origin[stage], weighted, stepSize);
-        }
-        return result;
-    };
-    const auto advanceThree = [](const PairState& origin, double stepSize,
-                                 const PairState& firstSlope,
-                                 double firstWeight,
-                                 const PairState& secondSlope,
-                                 double secondWeight,
-                                 const PairState& thirdSlope,
-                                 double thirdWeight) {
-        PairState result;
-        for (std::size_t stage = 0; stage < result.size(); ++stage)
-        {
-            Pair weighted = pairMultiplyScalar(
-                secondSlope[stage], secondWeight);
-            weighted = pairMultiplyAddScalar(
-                weighted, firstSlope[stage], firstWeight);
-            weighted = pairMultiplyAddScalar(
-                weighted, thirdSlope[stage], thirdWeight);
-            result[stage] = pairMultiplyAddScalar(
-                origin[stage], weighted, stepSize);
-        }
-        return result;
-    };
-
-    for (const std::size_t start : { 0u, 3u })
-    {
-        const PairState origin = state;
-        const Pair k1Drive = pack(lanes[0].drive[start],
-                                  lanes[1].drive[start]);
-        const Pair sharedDrive = pack(lanes[0].drive[start + 1u],
-                                      lanes[1].drive[start + 1u]);
-        const Pair k4Drive = pack(lanes[0].drive[start + 2u],
-                                  lanes[1].drive[start + 2u]);
-        const Pair k5Drive = pack(lanes[0].drive[start + 3u],
-                                  lanes[1].drive[start + 3u]);
-        const PairState k1 = derivative(origin, k1Drive, start);
-        const PairState k2 = derivative(
-            advanceOne(origin, k1, 1.0 / 6.0), sharedDrive, start + 1u);
-        const PairState k3 = derivative(
-            advanceTwo(origin, 0.5, k1, 1.0 / 6.0,
-                       k2, 1.0 / 6.0), sharedDrive, start + 1u);
-        const PairState k4 = derivative(
-            advanceTwo(origin, 0.5, k1, 1.0 / 8.0,
-                       k3, 3.0 / 8.0), k4Drive, start + 2u);
-        const PairState k5 = derivative(
-            advanceThree(origin, 0.5, k1, 1.0 / 2.0,
-                         k3, -3.0 / 2.0, k4, 2.0), k5Drive, start + 3u);
-        state = advanceThree(origin, 0.5, k1, 1.0 / 6.0,
-                             k4, 2.0 / 3.0, k5, 1.0 / 6.0);
-    }
-
-    for (std::size_t stage = 0; stage < state.size(); ++stage)
-    {
-        first.state[stage] = pairLow(state[stage]);
-        second.state[stage] = pairHigh(state[stage]);
-    }
-
-#undef pairLow
-#undef pairHigh
-#undef pairSplat
-#undef pairAdd
-#undef pairSubtract
-#undef pairMultiply
-#undef pairMultiplyScalar
-#undef pairMultiplyAdd
-#undef pairMultiplySubtract
-#undef pairMultiplyAddScalar
-
-    const auto finishLane = [](Lane& lane, float& output) {
-        auto& cascade = *lane.cascade;
-        for (std::size_t point = cascade.inputHistory.size() - 1u;
-             point > 0u; --point)
-            cascade.inputHistory[point] = cascade.inputHistory[point - 1u];
-        cascade.inputHistory[0] = lane.input;
-        cascade.inputHistoryCount = std::min(cascade.inputHistoryCount + 1, 2);
-        cascade.previousOmegaStep = lane.omega;
-        cascade.previousFeedback = lane.feedback;
-        cascade.previousHeadroom = lane.headroom;
-
-        const bool valid = std::all_of(
-            cascade.state.begin(), cascade.state.end(), [](double value) {
-                return inlineAbs(value) <= 64.0;
-            });
-        if (!valid)
-        {
-            cascade.state.fill(0.0);
-            cascade.inputHistory.fill(lane.input);
-            cascade.inputHistoryCount = 2;
-            output = 0.0f;
-            return;
-        }
-        output = static_cast<float>(cascade.state[3]);
-    };
-    finishLane(lanes[0], firstOutput);
-    finishLane(lanes[1], secondOutput);
-    return true;
+    return runSettledMersonPair(
+        first, meta0, second, meta1, applyEarlyEffect, earlyAmount,
+        firstOutput, secondOutput, firstTrajectory, secondTrajectory);
 }
 
 YOUKNOW_MERSON_NOINLINE
@@ -13328,17 +13021,11 @@ void YouKnowEngine::restVoiceFilterIslandPair(
         && parameters.vcfTanhMode == VcfTanhMode::PolyZoned
         && parameters.vcfSolverMode == VcfSolverMode::Rk4Single)
     {
-        processed =
-            OtaCascade::tryProcessSettledRk4Pair(
-                first.filter, input0, firstFrame.omegaStep, first.feedback, firstFrame.headroom,
-                second.filter, input1, secondFrame.omegaStep, second.feedback, secondFrame.headroom,
-                parameters.enableVcfEarlyEffect, parameters.calibration,
-                filtered0, filtered1, trajectory0, trajectory1)
-            || OtaCascade::tryProcessSettledMersonPair(
-                first.filter, input0, firstFrame.omegaStep, first.feedback, firstFrame.headroom,
-                second.filter, input1, secondFrame.omegaStep, second.feedback, secondFrame.headroom,
-                parameters.enableVcfEarlyEffect, parameters.calibration,
-                filtered0, filtered1, trajectory0, trajectory1);
+        processed = OtaCascade::tryProcessSettledPair(
+            first.filter, input0, firstFrame.omegaStep, first.feedback, firstFrame.headroom,
+            second.filter, input1, secondFrame.omegaStep, second.feedback, secondFrame.headroom,
+            parameters.enableVcfEarlyEffect, parameters.calibration,
+            filtered0, filtered1, trajectory0, trajectory1);
     }
 #endif
     if (!processed)
@@ -13680,19 +13367,12 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
             {
                 const float fb0 = static_cast<float>(local0.trajectory.feedback.back());
                 const float fb1 = static_cast<float>(local1.trajectory.feedback.back());
-                pairSolved =
-                    OtaCascade::tryProcessSettledRk4Pair(
-                        first.filter, input0, local0.omegaStep, fb0, local0.headroom,
-                        second.filter, input1, local1.omegaStep, fb1, local1.headroom,
-                        c0.has(Context::Early), c0.character,
-                        filtered0, filtered1,
-                        &local0.trajectory, &local1.trajectory)
-                    || OtaCascade::tryProcessSettledMersonPair(
-                        first.filter, input0, local0.omegaStep, fb0, local0.headroom,
-                        second.filter, input1, local1.omegaStep, fb1, local1.headroom,
-                        c0.has(Context::Early), c0.character,
-                        filtered0, filtered1,
-                        &local0.trajectory, &local1.trajectory);
+                pairSolved = OtaCascade::tryProcessSettledPair(
+                    first.filter, input0, local0.omegaStep, fb0, local0.headroom,
+                    second.filter, input1, local1.omegaStep, fb1, local1.headroom,
+                    c0.has(Context::Early), c0.character,
+                    filtered0, filtered1,
+                    &local0.trajectory, &local1.trajectory);
             }
         }
 #endif
@@ -13903,21 +13583,13 @@ std::array<float, 2> YouKnowEngine::renderVoicePair(
             firstFrame.hasTrajectory ? &firstFrame.trajectory : nullptr;
         const auto* trajectory1 =
             secondFrame.hasTrajectory ? &secondFrame.trajectory : nullptr;
-        processed =
-            OtaCascade::tryProcessSettledRk4Pair(
-                first.filter, firstFrame.input, firstFrame.omegaStep,
-                first.feedback, firstFrame.headroom,
-                second.filter, secondFrame.input, secondFrame.omegaStep,
-                second.feedback, secondFrame.headroom,
-                parameters.enableVcfEarlyEffect, parameters.calibration,
-                filtered[0], filtered[1], trajectory0, trajectory1)
-            || OtaCascade::tryProcessSettledMersonPair(
-                first.filter, firstFrame.input, firstFrame.omegaStep,
-                first.feedback, firstFrame.headroom,
-                second.filter, secondFrame.input, secondFrame.omegaStep,
-                second.feedback, secondFrame.headroom,
-                parameters.enableVcfEarlyEffect, parameters.calibration,
-                filtered[0], filtered[1], trajectory0, trajectory1);
+        processed = OtaCascade::tryProcessSettledPair(
+            first.filter, firstFrame.input, firstFrame.omegaStep,
+            first.feedback, firstFrame.headroom,
+            second.filter, secondFrame.input, secondFrame.omegaStep,
+            second.feedback, secondFrame.headroom,
+            parameters.enableVcfEarlyEffect, parameters.calibration,
+            filtered[0], filtered[1], trajectory0, trajectory1);
     }
 #endif
     if (!processed)
@@ -14001,7 +13673,7 @@ std::array<float, 4> YouKnowEngine::renderVoiceQuad(
                     ? &frames[firstLane].trajectory : nullptr;
                 const auto* trajectory1 = frames[secondLane].hasTrajectory
                     ? &frames[secondLane].trajectory : nullptr;
-                pairProcessed = OtaCascade::tryProcessSettledRk4Pair(
+                pairProcessed = OtaCascade::tryProcessSettledPair(
                     voices[firstLane]->filter, frames[firstLane].input,
                     frames[firstLane].omegaStep,
                     voices[firstLane]->feedback, frames[firstLane].headroom,
@@ -14011,21 +13683,7 @@ std::array<float, 4> YouKnowEngine::renderVoiceQuad(
                     frames[secondLane].headroom,
                     parameters.enableVcfEarlyEffect, parameters.calibration,
                     filtered[firstLane], filtered[secondLane],
-                    trajectory0, trajectory1)
-                    || OtaCascade::tryProcessSettledMersonPair(
-                        voices[firstLane]->filter, frames[firstLane].input,
-                        frames[firstLane].omegaStep,
-                        voices[firstLane]->feedback,
-                        frames[firstLane].headroom,
-                        voices[secondLane]->filter,
-                        frames[secondLane].input,
-                        frames[secondLane].omegaStep,
-                        voices[secondLane]->feedback,
-                        frames[secondLane].headroom,
-                        parameters.enableVcfEarlyEffect,
-                        parameters.calibration,
-                        filtered[firstLane], filtered[secondLane],
-                        trajectory0, trajectory1);
+                    trajectory0, trajectory1);
             }
             if (pairProcessed)
                 return;

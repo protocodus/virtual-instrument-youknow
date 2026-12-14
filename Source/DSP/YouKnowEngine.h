@@ -3265,10 +3265,57 @@ private:
                       VcfSolverMode solverMode =
                           VcfSolverMode::MersonHalfSteps) noexcept;
 #if defined(YOUKNOW_HAS_VCF_PAIR_SIMD)
+        struct SettledLaneMeta
+        {
+            double input;
+            double omega;
+            double feedback;
+            double headroom;
+            bool constantTrajectoryOmega;
+            bool constantTrajectoryFeedback;
+            bool constantTrajectoryHeadroom;
+            bool constantControls;
+            Tableau tableau;
+        };
+        static bool checkSettledLane(
+            const OtaCascade& cascade, float input, float omegaStep,
+            float feedback, float headroom,
+            const ControlTrajectory* trajectory, double earlyCeiling,
+            SettledLaneMeta& meta) noexcept;
+        static void resolveSettledControlAtNode(
+            const OtaCascade& cascade, const SettledLaneMeta& meta,
+            const ControlTrajectory* trajectory, std::size_t point,
+            double& outOmega, double& outFeedback,
+            double& outHeadroom, double& outLoopHeadroom) noexcept;
+        static void finishSettledLane(
+            OtaCascade& cascade, const SettledLaneMeta& meta,
+            float& output) noexcept;
+        static bool runSettledRk4Pair(
+            OtaCascade& first, const SettledLaneMeta& meta0,
+            OtaCascade& second, const SettledLaneMeta& meta1,
+            bool applyEarlyEffect, double earlyAmount,
+            float& firstOutput, float& secondOutput,
+            const ControlTrajectory* firstTrajectory,
+            const ControlTrajectory* secondTrajectory) noexcept;
+        static bool runSettledMersonPair(
+            OtaCascade& first, const SettledLaneMeta& meta0,
+            OtaCascade& second, const SettledLaneMeta& meta1,
+            bool applyEarlyEffect, double earlyAmount,
+            float& firstOutput, float& secondOutput,
+            const ControlTrajectory* firstTrajectory,
+            const ControlTrajectory* secondTrajectory) noexcept;
         // Settled shipping intervals resolve to either one full RK4 step or
-        // two half steps. Advance two independent cards taking the same
-        // tableau in two FP64 SIMD lanes; false means the caller must use
-        // `process` without this function having changed either cascade.
+        // two half steps (RK4 or Merson). Check once and dispatch cleanly into
+        // the matched two-lane SIMD solver without redoing lane validation.
+        static bool tryProcessSettledPair(
+            OtaCascade& first, float firstInput, float firstOmegaStep,
+            float firstFeedback, float firstHeadroom,
+            OtaCascade& second, float secondInput, float secondOmegaStep,
+            float secondFeedback, float secondHeadroom,
+            bool enableEarlyEffect, float calibration,
+            float& firstOutput, float& secondOutput,
+            const ControlTrajectory* firstTrajectory = nullptr,
+            const ControlTrajectory* secondTrajectory = nullptr) noexcept;
         static bool tryProcessSettledRk4Pair(
             OtaCascade& first, float firstInput, float firstOmegaStep,
             float firstFeedback, float firstHeadroom,
