@@ -105,15 +105,17 @@ enum class ChorusTimingProfile
 // The symmetric transfer, unity tangent and existing clipping ceiling remain.
 // https://www.ka-electronics.com/images/pdf/Panasonic_BBD.pdf#page=40
 // https://www.synfo.nl/servicemanuals/Roland/ROLAND_JUNO-106_SERVICE_NOTES_1st.pdf#page=19
-// ServicedBiasAsymmetric extends ServicedBiasEstimate with the physical
-// p-channel enhancement MOSFET square-law and Roland p. 19 operating-bias
-// asymmetry: servicing to maximum symmetrical clipping (-8.3 V at TP2) shifts
-// the gate bias +0.8 V from the MN3009's -9.1 V minimum-THD point toward 0 V
-// (pinch-off), while the p-channel source follower (VDD = -15 V, RL to 0 V)
-// lowers transconductance gm on positive swings and raises gm on negative
-// swings. This breaks odd symmetry organically (H2-dominant even harmonics)
+// ServicedBiasAsymmetric is a declared component-model candidate adopted by
+// owner direction on 2026-12-13 (original #439522 harmonic phase and asymmetry
+// remain open under OQ-03/04). It extends ServicedBiasEstimate with the
+// MN3009 p-channel enhancement MOSFET source-follower square-law asymmetry at
+// Roland p. 19's serviced bias (-8.3 V at TP2, +0.8 V toward pinch-off from
+// the -9.1 V minimum-THD point; VDD = -15 V, Vth ~= -2 V, RL = 47 kOhm to 0 V,
+// small-signal gain ~0.85, raising gm on negative swings and lowering gm on
+// positive swings). This breaks odd symmetry (H2-dominant even distortion)
 // while preserving f(0) = 0, f'(0) = 1, strict monotonicity, +/-2.924 V rails,
-// and Panasonic's 0.4235-0.4378% (0.78 Vrms) and 2.0-2.5% (2.0 Vrms) THD.
+// and Panasonic's 0.4235-0.4378% (0.78 Vrms) and 2.0-2.5% (2.0 Vrms) THD
+// anchors.
 enum class ChorusBbdTransferProfile
 {
     Legacy,

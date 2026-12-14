@@ -172,5 +172,85 @@ void ratesAndLifecycle(){
  }
  require(allocations==0,"engine island/rate change allocated");
 }
+void unrolledFirAndSideInterpolationParity()
+{
+    for (double rate : { 48000., 96000. })
+    {
+        const auto kernel = VoiceVcaAntialias::prepare(rate);
+        ChorusRateIsland island;
+        std::array<double, 2 * ChorusRateIsland::inputSize> refInputs {}, refSide {};
+        std::array<std::array<double, 2 * ChorusRateIsland::outputSize>, 2> refOutputs {};
+        int inWrite = 0, outWrite = 0, priming = 0;
+        double maxErr = 0.0, refEnergy = 0.0;
+        for (int frame = 0; frame < 400; ++frame)
+        {
+            const float mid = 0.45f * std::sin(0.23f * frame) + 0.15f * std::cos(0.71f * frame);
+            const float side = (frame >= 200 && frame < 280) ? 0.0f
+                : 0.35f * std::sin(0.19f * frame + 0.4f);
+            ChorusRateIsland::Controls c;
+            c.stereoSide = side;
+            const auto got = island.processWith(mid, c, kernel,
+                [](float drive, const ChorusRateIsland::Controls& ctrl) {
+                    const float l = std::tanh(drive + ctrl.stereoSide);
+                    const float r = std::tanh(drive - ctrl.stereoSide);
+                    return ChorusRateIsland::Result { l, r, {} };
+                });
+
+            constexpr int im = ChorusRateIsland::inputSize - 1;
+            constexpr int om = ChorusRateIsland::outputSize - 1;
+            refInputs[static_cast<std::size_t>(inWrite)] = refInputs[static_cast<std::size_t>(inWrite + ChorusRateIsland::inputSize)] = mid;
+            refSide[static_cast<std::size_t>(inWrite)] = refSide[static_cast<std::size_t>(inWrite + ChorusRateIsland::inputSize)] = side;
+            const int source = (inWrite - ChorusRateIsland::halfDelay + ChorusRateIsland::inputSize) & im;
+            const double* recentIn = refInputs.data() + inWrite + ChorusRateIsland::inputSize;
+            const double* recentSide = refSide.data() + inWrite + ChorusRateIsland::inputSize;
+            const bool ready = priming >= ChorusRateIsland::halfDelay;
+            if (!ready) ++priming;
+            for (int phase = 0; phase < kernel.factor; ++phase)
+            {
+                double d = 0.0, sd = 0.0;
+                if (ready)
+                {
+                    if (phase == 0) { d = refInputs[static_cast<std::size_t>(source)]; sd = refSide[static_cast<std::size_t>(source)]; }
+                    else
+                    {
+                        for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; ++tap)
+                        {
+                            const double w = kernel.interpolation[static_cast<std::size_t>(phase)][static_cast<std::size_t>(tap)];
+                            d += w * recentIn[-tap];
+                            sd += w * recentSide[-tap];
+                        }
+                    }
+                }
+                const float l = ready ? std::tanh(static_cast<float>(d) + static_cast<float>(sd)) : 0.0f;
+                const float r = ready ? std::tanh(static_cast<float>(d) - static_cast<float>(sd)) : 0.0f;
+                const auto slot = static_cast<std::size_t>((outWrite + phase) & om);
+                refOutputs[0][slot] = refOutputs[0][slot + ChorusRateIsland::outputSize] = l;
+                refOutputs[1][slot] = refOutputs[1][slot + ChorusRateIsland::outputSize] = r;
+            }
+            const int centre = (kernel.taps - 1) / 2;
+            const double* ro0 = refOutputs[0].data() + outWrite + ChorusRateIsland::outputSize;
+            const double* ro1 = refOutputs[1].data() + outWrite + ChorusRateIsland::outputSize;
+            std::array<double, 2> sum {
+                kernel.decimation[static_cast<std::size_t>(centre)] * ro0[-centre],
+                kernel.decimation[static_cast<std::size_t>(centre)] * ro1[-centre]
+            };
+            for (int i = 0; i < kernel.pairCount; ++i)
+            {
+                const auto& pair = kernel.pairs[static_cast<std::size_t>(i)];
+                sum[0] += pair.weight * (ro0[-pair.tap] + ro0[-pair.opposite]);
+                sum[1] += pair.weight * (ro1[-pair.tap] + ro1[-pair.opposite]);
+            }
+            const float wantL = static_cast<float>(sum[0]);
+            const float wantR = static_cast<float>(sum[1]);
+            maxErr = std::max(maxErr, std::max(std::abs(static_cast<double>(got.left) - wantL),
+                                               std::abs(static_cast<double>(got.right) - wantR)));
+            refEnergy += wantL * wantL + wantR * wantR;
+            inWrite = (inWrite + 1) & im;
+            outWrite = (outWrite + kernel.factor) & om;
+        }
+        const double relDb = 10.0 * std::log10(std::max(maxErr * maxErr / std::max(refEnergy / 800.0, 1e-30), 1e-30));
+        require(relDb < -130.0, "unrolled island FIR or stereoSide interpolation diverged from scalar reference");
+    }
 }
-int main(){try{transportAndControls();directIdentity();directQualitySelectorLatency();ratesAndLifecycle();std::cout<<"Chorus rate-island transport, controls, high-grid identity and lifecycle passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+}
+int main(){try{transportAndControls();directIdentity();directQualitySelectorLatency();ratesAndLifecycle();unrolledFirAndSideInterpolationParity();std::cout<<"Chorus rate-island transport, controls, high-grid identity and lifecycle passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

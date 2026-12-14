@@ -74,10 +74,12 @@ struct ChorusRateIsland
     // entry is a float sample held exactly as a double, so the taps read it
     // without a per-tap conversion.
     std::array<double,2*inputSize> inputs {};
+    std::array<double,2*inputSize> sideInputs {};
     std::array<Controls,inputSize> controls {};
     std::array<Context,inputSize> contexts {};
     std::array<std::array<double,2*outputSize>,2> outputs {};
     int inputWrite {}, outputWrite {}, priming {};
+    int sideZeroInputs { inputSize };
 
     void reset() noexcept { *this = {}; }
     void resetWarm(const Controls& current) noexcept
@@ -98,10 +100,28 @@ struct ChorusRateIsland
         constexpr int im = inputSize-1, om = outputSize-1;
         inputs[static_cast<std::size_t>(inputWrite)] = input;
         inputs[static_cast<std::size_t>(inputWrite+inputSize)] = input;
+        const bool sideNonZero = bitCast<std::uint32_t>(control.stereoSide) != 0u;
+        if (sideNonZero)
+        {
+            sideInputs[static_cast<std::size_t>(inputWrite)] = control.stereoSide;
+            sideInputs[static_cast<std::size_t>(inputWrite+inputSize)] = control.stereoSide;
+            sideZeroInputs = 0;
+        }
+        else
+        {
+            if (sideZeroInputs < inputSize)
+            {
+                sideInputs[static_cast<std::size_t>(inputWrite)] = 0.0;
+                sideInputs[static_cast<std::size_t>(inputWrite+inputSize)] = 0.0;
+                ++sideZeroInputs;
+            }
+        }
+        const bool sideActive = sideZeroInputs < inputSize;
         controls[static_cast<std::size_t>(inputWrite)] = control;
         const int source = (inputWrite-halfDelay+inputSize)&im;
         // recentInput[-t] is the input t parent samples ago.
         const double* const recentInput = inputs.data()+inputWrite+inputSize;
+        const double* const recentSide = sideInputs.data()+inputWrite+inputSize;
         const auto& delayed = controls[static_cast<std::size_t>(source)];
         Context context {};
         // Zero history before the first input is not physical elapsed time.
@@ -110,23 +130,24 @@ struct ChorusRateIsland
         const bool ready = priming >= halfDelay;
         if (!ready) ++priming;
         std::array<double, VoiceVcaAntialias::maximumFactor> drives {};
-        if (ready)
-        {
-            drives[0] = inputs[static_cast<std::size_t>(source)];
+        std::array<double, VoiceVcaAntialias::maximumFactor> sideDrives {};
+        const auto reconstructRing = [&](const double* recent,
+                                         std::array<double, VoiceVcaAntialias::maximumFactor>& out) noexcept {
+            out[0] = recent[-halfDelay];
             if (kernel.factor == 4)
             {
                 double d1 = 0.0, d2 = 0.0, d3 = 0.0;
                 for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; ++tap)
                 {
-                    const double x = recentInput[-tap];
+                    const double x = recent[-tap];
                     const auto t = static_cast<std::size_t>(tap);
                     d1 += kernel.interpolation[1][t] * x;
                     d2 += kernel.interpolation[2][t] * x;
                     d3 += kernel.interpolation[3][t] * x;
                 }
-                drives[1] = d1;
-                drives[2] = d2;
-                drives[3] = d3;
+                out[1] = d1;
+                out[2] = d2;
+                out[3] = d3;
             }
             else
             {
@@ -136,15 +157,24 @@ struct ChorusRateIsland
                     for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; ++tap)
                         d += kernel.interpolation[static_cast<std::size_t>(phase)]
                                                  [static_cast<std::size_t>(tap)]
-                            * recentInput[-tap];
-                    drives[static_cast<std::size_t>(phase)] = d;
+                            * recent[-tap];
+                    out[static_cast<std::size_t>(phase)] = d;
                 }
             }
+        };
+        if (ready)
+        {
+            reconstructRing(recentInput, drives);
+            if (sideActive)
+                reconstructRing(recentSide, sideDrives);
         }
         for (int phase=0; phase<kernel.factor; ++phase)
         {
+            Controls phaseControl = delayed;
+            if (sideActive)
+                phaseControl.stereoSide = static_cast<float>(sideDrives[static_cast<std::size_t>(phase)]);
             const auto result = ready
-                ? process(static_cast<float>(drives[static_cast<std::size_t>(phase)]), delayed)
+                ? process(static_cast<float>(drives[static_cast<std::size_t>(phase)]), phaseControl)
                 : Result {};
             const auto slot = static_cast<std::size_t>((outputWrite+phase)&om);
             outputs[0][slot] = outputs[0][slot+outputSize] = result.left;

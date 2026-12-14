@@ -26,16 +26,17 @@ struct ProductHardwareRealismProfile
 
     [[nodiscard]] static bool tryConfigureBeforePrepare(YouKnowEngine& engine) noexcept
     {
-        // Selects the physically balanced lower positive source-resistance root
-        // (~4.98k, OQ-15) of the SUB-endpoint quadratic, avoiding UpperRoot's
-        // -15.5 dBc pulse f0/2 bleed and ~9 dB mixed-pad low-end sag.
+        // Selects the balanced lower positive source-resistance root (~4.98k,
+        // OQ-15) of the SUB-endpoint quadratic by owner direction on 2026-12-13,
+        // avoiding UpperRoot's -15.5 dBc pulse f0/2 bleed and mixed-pad sag.
         const auto mixer = CoupledSubMixer::evidenceCalibration(
             CoupledSubMixer::SourcePrior::LowerRoot);
         if (!ProductFidelityProfile::tryConfigureBeforePrepare(engine, &mixer))
             return false;
-        // Panasonic MN3009 p-channel MOSFET square-law and Roland p. 19 -8.3 V
-        // serviced-bias asymmetry: retains 0.78/2.0 Vrms THD and +/-2.924 V rails
-        // while generating organic H2-dominant even-order saturation.
+        // Declared component-model candidate (owner direction, 2026-12-13):
+        // MN3009 p-channel source-follower asymmetry at Roland's serviced
+        // -8.3 V TP2 bias (OQ-03/04), preserving 0.78/2.0 Vrms THD anchors
+        // and +/-2.924 V rails while producing H2-dominant even distortion.
         if (!engine.configureChorusBbdTransferProfile(
                 ChorusBbdTransferProfile::ServicedBiasAsymmetric))
             return false;

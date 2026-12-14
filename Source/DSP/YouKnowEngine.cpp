@@ -759,6 +759,20 @@ std::int32_t YouKnowEngine::dcoLfoPitchWordOffset(
                             : -static_cast<std::int32_t>(word);
 }
 
+std::int32_t YouKnowEngine::aftertouchDcoLfoPitchWordOffset(
+    std::uint16_t accumulator, bool positivePolarity) const noexcept
+{
+    if (activeParameters_.aftertouchLfoDepth == 0.0f || channelAftertouch_ == 0.0f)
+        return 0;
+    const std::uint32_t atDepth = static_cast<std::uint32_t>(
+        std::clamp(protocodus::dsp::math::Lround(
+            255.0f * clamp01(activeParameters_.aftertouchLfoDepth * channelAftertouch_)),
+            0l, 255l));
+    const std::int32_t atWord = static_cast<std::int32_t>(
+        (std::min<std::uint32_t>(accumulator, 0x1fffu) * atDepth) >> 11u);
+    return positivePolarity ? atWord : -atWord;
+}
+
 std::int32_t YouKnowEngine::vcfLfoCountsWord(
     std::uint16_t accumulator, bool positivePolarity,
     std::uint8_t delayByte, std::uint8_t storedDepth) noexcept
@@ -6251,6 +6265,7 @@ YouKnowEngine::YouKnowEngine() noexcept
     buildVoiceCards();
     refreshVoiceCardThermalScales();
     clearHeldNotes();
+    originalNoteVelocities_.fill(1.0f);
 }
 
 void YouKnowEngine::buildHalfbandKernel() noexcept
@@ -6758,7 +6773,10 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
     // coefficients move only with that mode or this internal rate.
     updateSharedHighPass(circuitParameters());
     if (highPassSwitchResistance_ > 0)
+    {
         highPassSwitch_.prepare(oversampledRate_, highPassSwitchResistance_);
+        sideHighPassSwitch_.prepare(oversampledRate_, highPassSwitchResistance_);
+    }
     // The two cut legs' undriven corners: each leg's own passband corner
     // scaled by highPassDepartRatio. 225.8 Hz -> 10.14 Hz leaving Two,
     // 720.5 Hz -> 32.34 Hz leaving Three. Both sit far below every supported
@@ -7024,12 +7042,15 @@ void YouKnowEngine::clearRateDependentOutputPath(
     if (!preserveFreeRunningState)
     {
         sideVoiceBusCoupling_.reset();
+        sideHighPassSwitch_.reset();
         sideHighPass_.reset();
         sideHighPassTwoLeg_.reset();
         sideHighPassThreeLeg_.reset();
         sideBoostBranch_.reset();
         sideCommonVcaInputCoupling_.reset();
         unisonSpreadPathActive_ = false;
+        glidedUnisonSpread_ = 0.0f;
+        glidedAftertouchVca_ = 0.0f;
     }
     sideCommonVcaOutputPole_.reset();
     if (!preserveFreeRunningState)
@@ -7384,6 +7405,9 @@ void YouKnowEngine::reset()
         originalWireNotes_.fill(-1);
         originalPerformanceHealthy_ = true;
     }
+    originalNoteVelocities_.fill(1.0f);
+    originalUnisonSyncPending_ = 0u;
+    originalUnisonSyncBurstMask_ = 0u;
 }
 
 
@@ -7539,10 +7563,11 @@ void YouKnowEngine::refreshHighPassBoostParts() noexcept
 {
     const float calibration = activeParameters_.enableHighPassBoostSpread
         ? activeParameters_.calibration : 0.0f;
-    highPassSwitch_.setBoostResistors(
-        Chorus::drawnResistance(boostFeedbackOhms, 18u, calibration),
-        Chorus::drawnResistance(boostGroundOhms, 19u, calibration),
-        Chorus::drawnResistance(boostReturnOhms, 24u, calibration));
+    const double r18 = Chorus::drawnResistance(boostFeedbackOhms, 18u, calibration);
+    const double r19 = Chorus::drawnResistance(boostGroundOhms, 19u, calibration);
+    const double r24 = Chorus::drawnResistance(boostReturnOhms, 24u, calibration);
+    highPassSwitch_.setBoostResistors(r18, r19, r24);
+    sideHighPassSwitch_.setBoostResistors(r18, r19, r24);
 }
 
 float YouKnowEngine::processMainNoiseSource(
@@ -8736,7 +8761,13 @@ void YouKnowEngine::noteOnFromLocalKeyboard(int midiNote, float velocity)
     if (velocity <= 0.f) { noteOffFromLocalKeyboard(midiNote); return; }
     if (originalPerformanceEnabled_)
     {
+        const float clampedVelocity = std::clamp(sanitised(velocity, 1.0f), 0.0f, 1.0f);
         const int pitch = originalWirePitch(midiNote, activeParameters_.keyTranspose);
+        int foldedPitch = pitch;
+        while (foldedPitch < 24) foldedPitch += 12;
+        while (foldedPitch > 108) foldedPitch -= 12;
+        originalNoteVelocities_[static_cast<std::size_t>(pitch & 127)] = clampedVelocity;
+        originalNoteVelocities_[static_cast<std::size_t>(foldedPitch & 127)] = clampedVelocity;
         // Retiring a native contact is local; retiring its out-of-range DIN
         // fallback must also release the retained wire pitch. A transpose edit
         // can otherwise replace the owner while its old note stays held. An
@@ -8796,6 +8827,7 @@ void YouKnowEngine::noteOn(int midiNote, float velocity)
     if (originalPerformanceEnabled_) {
         // A-5 has a MIDI bitmap: every complete On is received, and one Off
         // clears that bit even after repeated Ons. Keep the host view identical.
+        const float clampedVelocity = std::clamp(sanitised(velocity, 1.0f), 0.0f, 1.0f);
         const int pitch=originalWirePitch(midiNote,activeParameters_.keyTranspose);
         auto& wire=originalWireNotes_[static_cast<std::size_t>(midiNote)];
         if(wire>=0 && wire!=pitch) {
@@ -8804,11 +8836,18 @@ void YouKnowEngine::noteOn(int midiNote, float velocity)
                 allNotesOff(); originalPerformanceHealthy_=false; return;
             }
         }
-        wire=velocity>0.f?pitch:-1;
-        heldNoteCounts_[static_cast<std::size_t>(midiNote)]=velocity>0.f?1:0;
-        heldNoteVelocities_[static_cast<std::size_t>(midiNote)]=velocity;
+        wire=clampedVelocity>0.f?pitch:-1;
+        heldNoteCounts_[static_cast<std::size_t>(midiNote)]=clampedVelocity>0.f?1:0;
+        heldNoteVelocities_[static_cast<std::size_t>(midiNote)]=clampedVelocity;
+        if (clampedVelocity > 0.f) {
+            int foldedPitch = pitch;
+            while (foldedPitch < 24) foldedPitch += 12;
+            while (foldedPitch > 108) foldedPitch -= 12;
+            originalNoteVelocities_[static_cast<std::size_t>(pitch & 127)] = clampedVelocity;
+            originalNoteVelocities_[static_cast<std::size_t>(foldedPitch & 127)] = clampedVelocity;
+        }
         const std::array<std::uint8_t,3> message{0x90,static_cast<std::uint8_t>(pitch),
-            static_cast<std::uint8_t>(std::clamp(protocodus::dsp::math::Lround(sanitised(velocity,1.f)*127.f),0l,127l))};
+            static_cast<std::uint8_t>(std::clamp(protocodus::dsp::math::Lround(clampedVelocity*127.f),0l,127l))};
         if (!originalPerformance_.message(message,static_cast<std::uint64_t>(firmwareSerialAudioStates_))) { allNotesOff(); originalPerformanceHealthy_=false; }
         return;
     }
@@ -9270,16 +9309,18 @@ void YouKnowEngine::assignHeldNote(int midiNote, float velocity) noexcept
         // widens an established stack adopts its existing position.
         const int limit = voiceLimit();
         bool hadUnisonKeyDown = false;
+        bool hadUnisonSustained = false;
         if (activeParameters_.unisonSync)
         {
             for (int slot = 0; slot < limit; ++slot)
             {
                 const auto& existingVoice = voices_[static_cast<std::size_t>(slot)];
-                if (existingVoice.active && existingVoice.unisonMember
-                    && existingVoice.keyDown)
+                if (existingVoice.active && existingVoice.unisonMember)
                 {
-                    hadUnisonKeyDown = true;
-                    break;
+                    if (existingVoice.keyDown)
+                        hadUnisonKeyDown = true;
+                    if (existingVoice.sustained)
+                        hadUnisonSustained = true;
                 }
             }
         }
@@ -9316,16 +9357,15 @@ void YouKnowEngine::assignHeldNote(int midiNote, float velocity) noexcept
                 voice.currentMidi = stackMidi;
             voice.unisonMember = true;
         }
-        if (activeParameters_.unisonSync && !hadUnisonKeyDown)
+        if (activeParameters_.unisonSync && !hadUnisonKeyDown && !hadUnisonSustained)
         {
-            // Phase-align all newly triggered unison DCO ramps, sub dividers,
-            // and comparator histories cleanly without disturbing card trims.
+            // Phase-align all newly triggered unison DCOs through the bandlimited
+            // hardware mode-3 PIT reset path without clicking or disturbing card trims.
             for (int slot = 0; slot < limit; ++slot)
             {
                 auto& voice = voices_[static_cast<std::size_t>(slot)];
-                voice.dco.reset();
                 voice.dcoResetPending = true;
-                voice.pulseThresholdPrimed = false;
+                voice.dcoSyncSubPending = true;
             }
         }
         // A voice count lowered while a wider stack was sounding leaves slots
@@ -11021,8 +11061,8 @@ void YouKnowEngine::updatePulseComparator(
     }
     float pwmTargetVolts = static_cast<float>(pwmVolts_);
     if (parameters.velocityPwmDepth != 0.0f && parameters.pulseEnabled && voice.active)
-        pwmTargetVolts = std::max(0.35f,
-            pwmTargetVolts - parameters.velocityPwmDepth * voice.velocity * 5.0f);
+        pwmTargetVolts = std::min(pwmTargetVolts, std::max(0.35f,
+            pwmTargetVolts - parameters.velocityPwmDepth * voice.velocity * 5.0f));
     const float threshold = pwmTargetVolts + trim.volts;
     voice.pulseThresholdVolts = sanitised(threshold, 6.0f);
     voice.pulsePinnedHigh = voice.pulseThresholdVolts < 0.0f;
@@ -11633,12 +11673,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
         && voice.cardIndex >= 0 && voice.cardIndex < hardwareVoices;
     if (serialReplay)
         range = firmwareSerialWalkRange_ = firmwareSerialIntervalStartRange_;
-    const double atLfoPitchFactor = (serialReplay && activeParameters_.aftertouchLfoDepth != 0.0f
-                                     && channelAftertouch_ != 0.0f)
-        ? protocodus::dsp::math::Exp2(static_cast<double>(
-              lfoValue_ * activeParameters_.aftertouchLfoDepth * channelAftertouch_ * (1.0f / 12.0f)))
-        : 1.0;
-    double pitClockHz = actualRangeClockHz(range) * atLfoPitchFactor;
+    double pitClockHz = actualRangeClockHz(range);
     auto serialClock = firmwareSerialClockStart_;
     double serialClockOrigin = 0.0;
     const double thresholdStart = finiteValue(previousThresholdVolts)
@@ -11987,6 +12022,19 @@ void YouKnowEngine::advanceDcoPitAndRamp(
             updateActiveDcoPeriod(dco, range);
             if (event == Dco::PitEvent::initialLoad)
             {
+                if (voice.dcoSyncSubPending)
+                {
+                    voice.dcoSyncSubPending = false;
+                    if (dco.subState != 1.0f)
+                    {
+                        const float previousSubOutput = dco.subOutputState();
+                        dco.subState = 1.0f;
+                        dco.subStorageSecondsRemaining = 0.0;
+                        if (addCorrections && dco.sub.primed)
+                            addStep(dco.sub, dco.subOutputState() - previousSubOutput,
+                                    static_cast<float>(eventSamplesAgo(elapsed)));
+                    }
+                }
                 // Cold start has no recovered pre-program capacitor state. Hold
                 // the established low rail through one modelled reset interval,
                 // then launch the first rise. This is initialization policy, not
@@ -12034,7 +12082,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
                 applySerialVoiceRange(voice, range, next, oldFalling, serialClock.falling,
                                       eventSamplesAgo(elapsed), addCorrections);
                 range = next;
-                pitClockHz = actualRangeClockHz(range) * atLfoPitchFactor;
+                pitClockHz = actualRangeClockHz(range);
                 serialClockOrigin = elapsed;
             }
             // LSB is retained by the bus adapter; CE changes only on a complete pair.
@@ -13731,8 +13779,7 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
         const float produced0 = static_cast<float>(shaped0 * g0);
         const float produced1 = static_cast<float>(shaped1 * g1);
         const auto writeLocalOutput = [](VoiceVcaAntialias& aa, float produced) noexcept {
-            std::uint32_t producedBits {};
-            std::memcpy(&producedBits, &produced, sizeof(producedBits));
+            const auto producedBits = bitCast<std::uint32_t>(produced);
             if (producedBits == 0u)
             {
                 if (aa.zeroLocalOutputs < VoiceVcaAntialias::outputRingSize)
@@ -14413,6 +14460,9 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
         ? unisonOutputLevel : 1.0f;
     const double outputTrimTargetGain = protocodus::dsp::math::Pow(
         10.0, static_cast<double>(activeParameters_.outputTrimDb) / 20.0);
+    const float unisonSpreadTarget = parameters.keyMode == KeyMode::Unison
+        ? parameters.unisonSpread : 0.0f;
+    const float aftertouchVcaTarget = parameters.aftertouchVcaDepth * channelAftertouch_;
     if (!panelGlidePrimed_)
     {
         glidedVolume_ = parameters.volume;
@@ -14420,6 +14470,8 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
         unisonOutputGain_ = unisonOutputTarget_ = unisonOutputTarget;
         unisonOutputSamplesRemaining_ = 0;
         glidedOutputTrimGain_ = outputTrimTargetGain;
+        glidedUnisonSpread_ = unisonSpreadTarget;
+        glidedAftertouchVca_ = aftertouchVcaTarget;
         panelGlidePrimed_ = true;
     }
     else if (unisonOutputTarget != unisonOutputTarget_)
@@ -14501,6 +14553,21 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                                 * coefficients.outputGlide;
             if (std::abs(channelAftertouchTarget_ - channelAftertouch_) < 1.0e-6f)
                 channelAftertouch_ = channelAftertouchTarget_;
+        }
+        if (glidedUnisonSpread_ != unisonSpreadTarget)
+        {
+            glidedUnisonSpread_ += (unisonSpreadTarget - glidedUnisonSpread_)
+                                 * coefficients.outputGlide;
+            if (std::abs(unisonSpreadTarget - glidedUnisonSpread_) < 1.0e-7f)
+                glidedUnisonSpread_ = unisonSpreadTarget;
+        }
+        const float currentAftertouchVcaTarget = parameters.aftertouchVcaDepth * channelAftertouch_;
+        if (glidedAftertouchVca_ != currentAftertouchVcaTarget)
+        {
+            glidedAftertouchVca_ += (currentAftertouchVcaTarget - glidedAftertouchVca_)
+                                  * coefficients.outputGlide;
+            if (std::abs(currentAftertouchVcaTarget - glidedAftertouchVca_) < 1.0e-7f)
+                glidedAftertouchVca_ = currentAftertouchVcaTarget;
         }
         if (originalPerformanceEnabled_)
             updateOriginalUnisonCardGains(false);
@@ -14625,16 +14692,8 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     storedControlByte(parameters.dcoLfoDepth),
                     storedControlByte(modWheelTarget_),
                     controlAdcByte(parameters.benderLfoDepth));
-                if (parameters.aftertouchLfoDepth != 0.0f && channelAftertouch_ != 0.0f)
-                {
-                    const std::uint32_t atDepth = static_cast<std::uint32_t>(
-                        std::clamp(protocodus::dsp::math::Lround(
-                            255.0f * clamp01(parameters.aftertouchLfoDepth * channelAftertouch_)),
-                            0l, 255l));
-                    const std::int32_t atWord = static_cast<std::int32_t>(
-                        (std::min<std::uint32_t>(lfoAccumulator_, 0x1fffu) * atDepth) >> 11u);
-                    dcoLfoPitchWord_ += lfoPolarity_ >= 0.0f ? atWord : -atWord;
-                }
+                dcoLfoPitchWord_ += aftertouchDcoLfoPitchWordOffset(
+                    lfoAccumulator_, lfoPolarity_ >= 0.0f);
                 vcfLfoCountsWord_ = vcfLfoCountsWord(
                     lfoAccumulator_, lfoPolarity_ >= 0.0f, lfoDelayByte_,
                     storedControlByte(parameters.vcfLfoDepth));
@@ -14897,7 +14956,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
 
             float mono = 0.0f;
             float side = 0.0f;
-            const bool unisonSpreadActive = parameters.unisonSpread > 0.0f
+            const bool unisonSpreadActive = glidedUnisonSpread_ > 0.0f
                 && parameters.keyMode == KeyMode::Unison;
             const int unisonSpreadSlots = unisonSpreadActive
                 ? (originalPerformanceEnabled_ ? std::min(hardwareVoices, voiceLimit()) : voiceLimit())
@@ -15114,7 +15173,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                         const float norm = -1.0f
                             + 2.0f * static_cast<float>(voice.cardIndex)
                                 / static_cast<float>(unisonSpreadSlots - 1);
-                        side -= norm * parameters.unisonSpread * voiceOut;
+                        side -= norm * glidedUnisonSpread_ * voiceOut;
                     }
                     loudestEnvelope = std::max(
                         loudestEnvelope, voice.envelope.value * cardGain);
@@ -15346,21 +15405,26 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                 patchLevelCacheValid = true;
             }
             float levelled = vcaInput * patchLevelCacheValue;
-            if (parameters.aftertouchVcaDepth != 0.0f && channelAftertouch_ != 0.0f)
-                levelled *= (1.0f + parameters.aftertouchVcaDepth * channelAftertouch_);
+            if (glidedAftertouchVca_ != 0.0f)
+                levelled *= (1.0f + glidedAftertouchVca_);
             float sideLevelled = 0.0f;
             if (unisonSpreadActive || unisonSpreadPathActive_)
             {
                 unisonSpreadPathActive_ = true;
                 const float sideBusIn = voiceBusInput(side);
-                const float sideShaped = stepHighPassBus(
+                float sideShaped = stepHighPassBus(
                     sideVoiceBusCoupling_, sideHighPass_, sideHighPassTwoLeg_,
                     sideHighPassThreeLeg_, sideBoostBranch_, sideBusIn, parameters);
+                if (highPassSwitchResistance_ > 0)
+                    sideShaped = static_cast<float>(sideHighPassSwitch_.process(
+                        sideBusIn, static_cast<int>(parameters.highPass), [](double value) {
+                            return static_cast<double>(outputSummerClip(static_cast<float>(value)));
+                        }));
                 const float sideVcaInput = sideCommonVcaInputCoupling_.process(
                     sideShaped, commonVcaInputCouplingG_, 0.0f, 1.0f);
                 sideLevelled = sideVcaInput * patchLevelCacheValue;
-                if (parameters.aftertouchVcaDepth != 0.0f && channelAftertouch_ != 0.0f)
-                    sideLevelled *= (1.0f + parameters.aftertouchVcaDepth * channelAftertouch_);
+                if (glidedAftertouchVca_ != 0.0f)
+                    sideLevelled *= (1.0f + glidedAftertouchVca_);
                 if (parameters.enableCommonVcaOutputPole)
                     sideLevelled = sideCommonVcaOutputPole_.process(
                         sideLevelled, coefficients.commonVcaOutputPole);
@@ -15368,6 +15432,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     && std::abs(sideLevelled) < 1.0e-12f)
                 {
                     sideVoiceBusCoupling_.reset();
+                    sideHighPassSwitch_.reset();
                     sideHighPass_.reset();
                     sideHighPassTwoLeg_.reset();
                     sideHighPassThreeLeg_.reset();
@@ -16030,10 +16095,22 @@ float YouKnowEngine::firmwareSerialDacTarget(const ConverterWrite& write, unsign
     if (write.destination == ConverterDestination::Vcf)
     {
         float counts = static_cast<float>(code * 4);
-        if (activeParameters_.aftertouchVcfDepth != 0.0f && channelAftertouch_ != 0.0f)
-            counts = std::clamp(counts + activeParameters_.aftertouchVcfDepth
-                                    * channelAftertouch_ * (3.0f * vcfCountsPerOctave),
-                                0.0f, vcfCountsCeiling);
+        const bool hasVelocityVcf = activeParameters_.velocityVcfDepth != 0.0f
+            && write.voice >= 0 && write.voice < hardwareVoices;
+        const bool hasAftertouchVcf = activeParameters_.aftertouchVcfDepth != 0.0f
+            && channelAftertouch_ != 0.0f;
+        if (hasVelocityVcf)
+        {
+            const auto& voice = voices_[static_cast<std::size_t>(write.voice)];
+            if (voice.active)
+                counts += (voice.velocity - 0.5f) * 2.0f
+                        * (3.0f * vcfCountsPerOctave) * activeParameters_.velocityVcfDepth;
+        }
+        if (hasAftertouchVcf)
+            counts += activeParameters_.aftertouchVcfDepth
+                    * channelAftertouch_ * (3.0f * vcfCountsPerOctave);
+        if (hasVelocityVcf || hasAftertouchVcf)
+            counts = std::clamp(counts, 0.0f, vcfCountsCeiling);
         return counts + vcfConverterCarryCounts(counts)
             * ((activeParameters_.useServiced439522VcfCalibration && !activeParameters_.useOriginalCardVcfCalibration) ? 1.0f : activeParameters_.calibration);
     }
@@ -16105,7 +16182,20 @@ void YouKnowEngine::applyFirmwareSerialRamEvent(const FirmwareSerialTrace::Event
     using K = FirmwareSerialTrace::EventKind;
     if (event.kind == K::RamByte || event.kind == K::StackWrite)
     {
+        bool hadAnyVoiceActive = false;
+        for (int card = 0; card < hardwareVoices; ++card)
+        {
+            const auto& v = voices_[static_cast<std::size_t>(card)];
+            if (v.keyDown || v.sustained)
+            {
+                hadAnyVoiceActive = true;
+                break;
+            }
+        }
         ram[event.address & 255] = static_cast<std::uint8_t>(event.value);
+        bool anyRisingGate = false;
+        bool anyVoiceActiveNow = false;
+        std::array<bool, hardwareVoices> risingGates {};
         for (int card = 0; card < hardwareVoices; ++card)
         {
             auto& voice = voices_[static_cast<std::size_t>(card)];
@@ -16116,12 +16206,19 @@ void YouKnowEngine::applyFirmwareSerialRamEvent(const FirmwareSerialTrace::Event
             env.gate = (ram[0x10] & bit) != 0;
             env.running = (ram[0x11] & bit) != 0;
             env.phase = (ram[0x33] & bit) != 0;
+            const bool risingGate = env.gate && !voice.keyDown;
+            const bool pitchChanged = voice.lastVoiceMidi != ram[9 + card];
+            risingGates[static_cast<std::size_t>(card)] = risingGate;
+            if (risingGate)
+                anyRisingGate = true;
             if (originalPerformanceEnabled_ && activeParameters_.keyMode != KeyMode::Unison
-                && env.gate && !voice.keyDown)
+                && risingGate)
                 originalUnisonSuppressedCards_ &= ~bit;
             voice.keyDown = env.gate;
             voice.sustained = !env.gate && (ram[0x1e] & 1) && env.running;
             voice.releasing = !env.running && env.level != 0;
+            if (voice.keyDown || voice.sustained)
+                anyVoiceActiveNow = true;
             voice.targetMidi = static_cast<float>(ram[9 + card]);
             voice.rootMidi = -1; // Already decoded board pitch; no host transpose source.
             voice.lastVoiceMidi = ram[9 + card];
@@ -16130,9 +16227,38 @@ void YouKnowEngine::applyFirmwareSerialRamEvent(const FirmwareSerialTrace::Event
             {
                 voice.active = true;
                 voice.freewheeling = false;
-                voice.velocity = 1.0f;
+                if (!voice.hasVoicePitchHistory)
+                    voice.velocity = 1.0f;
+                if (risingGate || (env.gate && pitchChanged))
+                    voice.velocity = originalNoteVelocities_[ram[9 + card] & 127u];
                 voice.hasVoicePitchHistory = true;
             }
+        }
+        if (originalPerformanceEnabled_ && activeParameters_.keyMode == KeyMode::Unison
+            && activeParameters_.unisonSync)
+        {
+            if (!hadAnyVoiceActive && anyRisingGate)
+                originalUnisonSyncBurstMask_ = 0x3fu;
+            for (int card = 0; card < hardwareVoices; ++card)
+            {
+                const unsigned bit = 1u << card;
+                if (risingGates[static_cast<std::size_t>(card)]
+                    && (originalUnisonSyncBurstMask_ & bit) != 0u)
+                {
+                    originalUnisonSyncPending_ |= bit;
+                    originalUnisonSyncBurstMask_ &= ~bit;
+                }
+            }
+            if (!anyVoiceActiveNow)
+            {
+                originalUnisonSyncBurstMask_ = 0u;
+                originalUnisonSyncPending_ = 0u;
+            }
+        }
+        else
+        {
+            originalUnisonSyncBurstMask_ = 0u;
+            originalUnisonSyncPending_ = 0u;
         }
     }
     else if (event.kind == K::Envelope && event.card < hardwareVoices)
@@ -16264,8 +16390,30 @@ void YouKnowEngine::advanceFirmwareSerialInterval(double seconds) noexcept
                 else
                 {
                     firmwareSerialPitNeedsMsb_[card] = false;
-                    const unsigned count = firmwareSerialPitLsb_[card] | (value << 8);
-                    appendDco(card, SerialDcoEvent::Kind::Msb, count ? count : 65536u, position);
+                    unsigned count = firmwareSerialPitLsb_[card] | (value << 8);
+                    if (count == 0u)
+                        count = 65536u;
+                    const unsigned bit = 1u << card;
+                    if ((originalUnisonSyncPending_ & bit) != 0u)
+                    {
+                        originalUnisonSyncPending_ &= ~bit;
+                        appendDco(card, SerialDcoEvent::Kind::Control,
+                            ((static_cast<unsigned>(card) % 3u) << 6u) | 0x36u, position);
+                        voices_[static_cast<std::size_t>(card)].dcoSyncSubPending = true;
+                    }
+                    const auto& serialRam = firmwareControlState_.ram;
+                    const std::int32_t atWord = aftertouchDcoLfoPitchWordOffset(
+                        static_cast<std::uint16_t>(serialRam[0x4d] + 256u * serialRam[0x4e]),
+                        (serialRam[0x4a] & 2u) == 0u);
+                    if (atWord != 0)
+                    {
+                        const double ratio = protocodus::dsp::math::Exp2(
+                            static_cast<double>(atWord) / (256.0 * 12.0));
+                        count = static_cast<unsigned>(std::clamp(
+                            protocodus::dsp::math::Lround(static_cast<double>(count) / ratio),
+                            1L, 65536L));
+                    }
+                    appendDco(card, SerialDcoEvent::Kind::Msb, count, position);
                 }
             }
             else if (address == 0x3000)
@@ -16303,7 +16451,20 @@ void YouKnowEngine::advanceFirmwareSerialInterval(double seconds) noexcept
             { firmwareSerialStatus_ = FirmwareSerialTrace::Status::UnsupportedPath; continue; }
             if (write.destination == ConverterDestination::Pitch)
             {
-                appendDco(write.voice, SerialDcoEvent::Kind::PitchCv, event.value, position);
+                unsigned code = event.value;
+                const auto& serialRam = firmwareControlState_.ram;
+                const std::int32_t atWord = aftertouchDcoLfoPitchWordOffset(
+                    static_cast<std::uint16_t>(serialRam[0x4d] + 256u * serialRam[0x4e]),
+                    (serialRam[0x4a] & 2u) == 0u);
+                if (atWord != 0)
+                {
+                    const double ratio = protocodus::dsp::math::Exp2(
+                        static_cast<double>(atWord) / (256.0 * 12.0));
+                    code = static_cast<unsigned>(std::clamp(
+                        protocodus::dsp::math::Lround(static_cast<double>(code) * ratio),
+                        1L, 4095L));
+                }
+                appendDco(write.voice, SerialDcoEvent::Kind::PitchCv, code, position);
                 continue;
             }
             const float next = firmwareSerialDacTarget(write, event.value);

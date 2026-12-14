@@ -696,6 +696,34 @@ void engineState()
     }
     require(allocations == 0, "VCA retirement/retrigger allocated in the audio callback");
 }
+void zeroLocalOutputsShortCircuitParity()
+{
+    for (const double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        const auto kernel = VoiceVcaAntialias::prepare(rate);
+        VoiceVcaAntialias candidate, reference;
+        const auto shape = [](float x) noexcept { return std::tanh(x); };
+        for (int frame = 0; frame < 440; ++frame)
+        {
+            const bool resting = (frame >= 80 && frame < 340);
+            const float input = resting ? 0.0f : 0.6f * std::sin(0.11f * frame);
+            const float gain = resting ? 0.0f : 0.75f;
+            const float actual = candidate.process(input, gain, kernel, shape);
+            // Unskipped closed-ring reference: reset zeroLocalOutputs before each call
+            // so the FIR decimator always computes its full symmetric tap sum.
+            reference.zeroLocalOutputs = 0;
+            const float expected = reference.process(input, gain, kernel, shape);
+            require(youknow::bitCast<std::uint32_t>(actual)
+                        == youknow::bitCast<std::uint32_t>(expected),
+                    "zeroLocalOutputs short-circuit diverged from unskipped closed-ring FIR");
+            const int flushFrames = VoiceVcaAntialias::delaySamples
+                + (kernel.taps + kernel.factor - 1) / kernel.factor + 2;
+            if (frame >= 80 + flushFrames && frame < 340)
+                require(actual == 0.0f && candidate.zeroLocalOutputs >= kernel.taps,
+                        "zeroLocalOutputs failed to enter zero-output short-circuit");
+        }
+    }
+}
 double benchmark(bool corrected)
 {
     auto e = prepared(48000, corrected);
@@ -718,6 +746,7 @@ int main()
         changingTemperatureAndControl();
         undelayedPhysicalEnergy();
         engineState();
+        zeroLocalOutputsShortCircuitParity();
         const double raw = benchmark(false), corrected = benchmark(true);
         std::cout << "Six active voices,1s@48k CPU raw/corrected: " << raw << "/"
                   << corrected << " ms (" << corrected / raw << "x)\n";

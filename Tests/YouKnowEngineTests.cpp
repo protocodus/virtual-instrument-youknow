@@ -2737,6 +2737,87 @@ struct YouKnowTestAccess
         };
     }
 #endif
+    static void freezeZeroJohnson(YouKnowEngine& engine) noexcept
+    {
+        engine.driftControlCountdown_ = 1 << 28;
+        for (auto& card : engine.cards_)
+            card.johnsonTemperatureScale = 0.0f;
+    }
+
+    static void preventIslandRestForTest(YouKnowEngine& engine) noexcept
+    {
+        for (auto& voice : engine.voices_)
+            voice.islandSilentFrames = 0;
+    }
+
+    static bool isIslandResting(const YouKnowEngine& engine, int slot) noexcept
+    {
+        return engine.voices_[static_cast<std::size_t>(slot)].islandResting;
+    }
+
+    static void zeroCardJohnsonTemperatureScale(YouKnowEngine& engine) noexcept
+    {
+        for (auto& card : engine.cards_)
+            card.johnsonTemperatureScale = 0.0f;
+    }
+
+    static float glidedUnisonSpread(const YouKnowEngine& engine) noexcept
+    {
+        return engine.glidedUnisonSpread_;
+    }
+
+    static float glidedAftertouchVca(const YouKnowEngine& engine) noexcept
+    {
+        return engine.glidedAftertouchVca_;
+    }
+
+    static void silenceSlot(YouKnowEngine& engine, int slot) noexcept
+    {
+        engine.silenceVoice(engine.voices_[static_cast<std::size_t>(slot)]);
+        engine.updateActiveVoiceCount();
+    }
+
+    static std::uint16_t islandSilentFrames(
+        const YouKnowEngine& engine, int slot) noexcept
+    {
+        return engine.voices_[static_cast<std::size_t>(slot)]
+            .islandSilentFrames;
+    }
+
+    static bool isVoiceFilterQuiescent(
+        const YouKnowEngine& engine, int slot) noexcept
+    {
+        return engine.isVoiceFilterQuiescent(
+            engine.voices_[static_cast<std::size_t>(slot)],
+            YouKnowEngine::VoiceFilterFrame {});
+    }
+
+    static double peekFilterShotNext(
+        const YouKnowEngine& engine, int slot) noexcept
+    {
+        auto copy = engine.voices_[static_cast<std::size_t>(slot)]
+            .filterShotRandom;
+        return copy.next();
+    }
+
+    static double peekVcaShotNext(
+        const YouKnowEngine& engine, int slot) noexcept
+    {
+        auto copy = engine.voices_[static_cast<std::size_t>(slot)]
+            .vcaShotRandom;
+        return copy.next();
+    }
+
+    static float dcoSubState(const YouKnowEngine& engine, int slot) noexcept
+    {
+        return engine.voices_[static_cast<std::size_t>(slot)].dco.subState;
+    }
+
+    static std::uint32_t dcoDivider(const YouKnowEngine& engine,
+                                    int slot) noexcept
+    {
+        return engine.voices_[static_cast<std::size_t>(slot)].dco.divider;
+    }
 };
 } // namespace youknow
 
@@ -17394,11 +17475,11 @@ void testVintageDefaultPlayabilityExtensions()
             EngineParameters poly = params;
             poly.keyMode = KeyMode::Poly1;
             engine.setParameters(poly);
-            engine.noteOn(48, velocityA);
+            engine.noteOn(60, velocityA);
             engine.noteOn(55, velocityA);
             std::array<float, 256> dummyL {}, dummyR {};
             engine.process(dummyL.data(), dummyR.data(), 256);
-            engine.noteOff(48);
+            engine.noteOff(60);
             engine.noteOff(55);
             engine.process(dummyL.data(), dummyR.data(), 256);
             engine.setParameters(params);
@@ -17540,6 +17621,544 @@ void testVintageDefaultPlayabilityExtensions()
         const auto [mcL, mcR] = renderAudio(monoChorus, false, 0.8f);
         expect(maxChannelDiff(mcL, mcR) < 1.0e-5,
                "chorusMono did not fold wet chorus return to mono");
+    }
+}
+
+void testOriginalModePlayabilityExtensions()
+{
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 512;
+
+    const auto maxChannelDiff = [](const std::vector<float>& a,
+                                   const std::vector<float>& b) {
+        double peak = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            peak = std::max(peak, static_cast<double>(std::abs(a[i] - b[i])));
+        return peak;
+    };
+
+    const auto maxStereoDiff = [&](const std::vector<float>& aL, const std::vector<float>& aR,
+                                   const std::vector<float>& bL, const std::vector<float>& bR) {
+        return std::max(maxChannelDiff(aL, bL), maxChannelDiff(aR, bR));
+    };
+
+    const auto renderOriginal = [&](const EngineParameters& params,
+                                    bool sendAftertouch,
+                                    float velocityA,
+                                    bool polyNotesFirst = false) {
+        YouKnowEngine engine;
+        engine.setOriginalPerformanceMode(true);
+        engine.prepare(sampleRate, blockSize, 1);
+        engine.setParameters(params);
+        std::vector<float> left(blockSize * 6, 0.0f);
+        std::vector<float> right(blockSize * 6, 0.0f);
+        if (polyNotesFirst)
+        {
+            EngineParameters poly = params;
+            poly.keyMode = KeyMode::Poly1;
+            engine.setParameters(poly);
+            engine.noteOn(60, velocityA);
+            engine.noteOn(55, velocityA);
+            std::array<float, 512> dummyL {}, dummyR {};
+            for (int b = 0; b < 3; ++b)
+                engine.process(dummyL.data(), dummyR.data(), 512);
+            engine.noteOff(60);
+            engine.noteOff(55);
+            for (int b = 0; b < 3; ++b)
+                engine.process(dummyL.data(), dummyR.data(), 512);
+            engine.setParameters(params);
+            for (int b = 0; b < 2; ++b)
+                engine.process(dummyL.data(), dummyR.data(), 512);
+        }
+        if (sendAftertouch)
+            engine.setChannelAftertouch(1.0f);
+        engine.noteOn(60, velocityA);
+        for (int b = 0; b < 6; ++b)
+            engine.process(&left[static_cast<std::size_t>(b * blockSize)],
+                           &right[static_cast<std::size_t>(b * blockSize)], blockSize);
+        return std::pair { left, right };
+    };
+
+    // 1. Vintage defaults in Original timing remain bit-exact under Channel Pressure and velocity.
+    {
+        EngineParameters base;
+        const auto [defL, defR] = renderOriginal(base, false, 0.2f);
+        const auto [atZeroL, atZeroR] = renderOriginal(base, true, 0.9f);
+        expect(defL == atZeroL && defR == atZeroR,
+               "Original timing vintage default changed under Channel Pressure or velocity");
+    }
+
+    // 2. Independent Velocity VCF and Velocity PWM in Original timing.
+    {
+        EngineParameters p;
+        p.calibration = 0.0f;
+        p.cutoff = 0.25f;
+        p.velocityVcfDepth = 1.0f;
+        const auto [softL, softR] = renderOriginal(p, false, 0.15f);
+        const auto [hardL, hardR] = renderOriginal(p, false, 1.0f);
+        expect(maxStereoDiff(softL, softR, hardL, hardR) > 1.0e-3,
+               "Original timing velocityVcfDepth failed to separate soft vs hard notes");
+
+        p = EngineParameters {};
+        p.calibration = 0.0f;
+        p.sawEnabled = false;
+        p.pulseEnabled = true;
+        p.pwmDepth = 0.30f;
+        p.velocityPwmDepth = 1.0f;
+        const auto [pwmSoftL, pwmSoftR] = renderOriginal(p, false, 0.15f);
+        const auto [pwmHardL, pwmHardR] = renderOriginal(p, false, 1.0f);
+        expect(maxStereoDiff(pwmSoftL, pwmSoftR, pwmHardL, pwmHardR) > 1.0e-3,
+               "Original timing velocityPwmDepth failed to separate soft vs hard notes");
+    }
+
+    // 3. Unison Phase Sync in Original timing.
+    {
+        EngineParameters freeParams;
+        freeParams.calibration = 0.0f;
+        freeParams.keyMode = KeyMode::Unison;
+        freeParams.subLevel = 0.5f;
+        freeParams.unisonSync = false;
+        EngineParameters syncParams = freeParams;
+        syncParams.unisonSync = true;
+        const auto [freeL, freeR] = renderOriginal(freeParams, false, 0.8f, true);
+        const auto [syncL, syncR] = renderOriginal(syncParams, false, 0.8f, true);
+        expect(maxStereoDiff(freeL, freeR, syncL, syncR) > 1.0e-3,
+               "Original timing unisonSync did not alter unison attack phase alignment");
+    }
+
+    // 4. Aftertouch VCF / VCA / LFO, Unison Spread, and Chorus Mono in Original timing.
+    {
+        EngineParameters p;
+        p.calibration = 0.0f;
+        p.cutoff = 0.25f;
+        p.aftertouchVcfDepth = 1.0f;
+        const auto [noAtL, noAtR] = renderOriginal(p, false, 0.8f);
+        const auto [atL, atR] = renderOriginal(p, true, 0.8f);
+        expect(maxStereoDiff(noAtL, noAtR, atL, atR) > 1.0e-3,
+               "Original timing aftertouchVcfDepth did not modulate cutoff");
+
+        p = EngineParameters {};
+        p.calibration = 0.0f;
+        p.aftertouchVcaDepth = 1.0f;
+        const auto [vcaOffL, vcaOffR] = renderOriginal(p, false, 0.8f);
+        const auto [vcaOnL, vcaOnR] = renderOriginal(p, true, 0.8f);
+        expect(maxStereoDiff(vcaOffL, vcaOffR, vcaOnL, vcaOnR) > 1.0e-3,
+               "Original timing aftertouchVcaDepth did not scale VCA");
+
+        p = EngineParameters {};
+        p.calibration = 0.0f;
+        p.lfoRate = 0.85f;
+        p.aftertouchLfoDepth = 1.0f;
+        const auto [lfoOffL, lfoOffR] = renderOriginal(p, false, 0.8f);
+        const auto [lfoOnL, lfoOnR] = renderOriginal(p, true, 0.8f);
+        expect(maxStereoDiff(lfoOffL, lfoOffR, lfoOnL, lfoOnR) > 1.0e-3,
+               "Original timing aftertouchLfoDepth did not modulate vibrato");
+
+        EngineParameters spreadParams;
+        spreadParams.calibration = 0.0f;
+        spreadParams.keyMode = KeyMode::Unison;
+        spreadParams.unisonSpread = 1.0f;
+        const auto [sL, sR] = renderOriginal(spreadParams, false, 0.8f);
+        expect(maxChannelDiff(sL, sR) > 1.0e-3,
+               "Original timing unisonSpread did not pan unison stack into stereo");
+
+        EngineParameters chorusMonoParams;
+        chorusMonoParams.calibration = 0.0f;
+        chorusMonoParams.chorus = ChorusMode::One;
+        chorusMonoParams.chorusMono = true;
+        const auto [cmL, cmR] = renderOriginal(chorusMonoParams, false, 0.8f);
+        expect(maxChannelDiff(cmL, cmR) < 1.0e-5,
+               "Original timing chorusMono did not fold wet chorus return to mono");
+    }
+}
+
+void testVelocityPwmClampDoesNotRaiseLowThreshold()
+{
+    constexpr double sampleRate = 48000.0;
+    const auto renderAt = [&](float depth) {
+        YouKnowEngine engine;
+        engine.prepare(sampleRate, blockSize, 1);
+        EngineParameters p;
+        p.calibration = 0.0f;
+        p.sawEnabled = false;
+        p.pulseEnabled = true;
+        p.pwmSource = PwmSource::Manual;
+        p.pwmDepth = 0.85f;
+        p.velocityPwmDepth = depth;
+        engine.setParameters(p);
+        engine.noteOn(60, 0.01f);
+        return std::pair { render(engine, 2048), YouKnowTestAccess::pulseThresholdVolts(engine, 0) };
+    };
+    const auto [ref, refThreshold] = renderAt(0.0f);
+    const auto [active, activeThreshold] = renderAt(1.0f);
+    expect(refThreshold < 0.35f,
+           "test fixture expected panel PWM 0.85 to place threshold below 0.35 V");
+    expect(activeThreshold <= refThreshold + 1.0e-6f && ref.left == active.left,
+           "velocityPwm raised an already-low pulse comparator threshold");
+}
+
+void testAftertouchLfoDirectVsOriginalParityAndZeroAm()
+{
+    constexpr double sampleRate = 48000.0;
+    const auto measure = [&](bool original) {
+        YouKnowEngine engine;
+        engine.setOriginalPerformanceMode(original);
+        engine.prepare(sampleRate, blockSize, 1);
+        EngineParameters p;
+        p.calibration = 0.0f;
+        p.sawEnabled = true;
+        p.pulseEnabled = false;
+        p.cutoff = 1.0f;
+        p.resonance = 0.0f;
+        p.envDepth = 0.0f;
+        p.keyFollow = 0.0f;
+        p.attack = 0.0f;
+        p.sustain = 1.0f;
+        p.lfoRate = 0.25f;
+        p.lfoDelay = 0.0f;
+        p.aftertouchLfoDepth = 1.0f;
+        engine.setParameters(p);
+        engine.setChannelAftertouch(1.0f);
+        engine.noteOn(69, 1.0f); // A4 = 440 Hz
+        const auto rendered = render(engine, static_cast<int>(sampleRate * 2.0));
+
+        double minFreq = 1e9, maxFreq = 0.0;
+        double minRms = 1e9, maxRms = 0.0;
+        constexpr int freqWin = 1024;
+        constexpr int rmsWin = 4096;
+        for (int start = static_cast<int>(sampleRate * 0.2);
+             start + rmsWin <= static_cast<int>(rendered.left.size());
+             start += 256)
+        {
+            const double f = measuredFrequency(
+                std::vector<float>(rendered.left.begin() + start,
+                                   rendered.left.begin() + start + freqWin),
+                0, sampleRate);
+            if (f > 200.0 && f < 900.0)
+            {
+                minFreq = std::min(minFreq, f);
+                maxFreq = std::max(maxFreq, f);
+            }
+            double e = 0.0;
+            for (int k = 0; k < rmsWin; ++k)
+                e += static_cast<double>(rendered.left[static_cast<std::size_t>(start + k)])
+                   * rendered.left[static_cast<std::size_t>(start + k)];
+            const double r = std::sqrt(e / rmsWin);
+            minRms = std::min(minRms, r);
+            maxRms = std::max(maxRms, r);
+        }
+        const double semiUp = 12.0 * std::log2(maxFreq / 440.0);
+        const double semiDown = 12.0 * std::log2(440.0 / minFreq);
+        const double amDb = 20.0 * std::log10(maxRms / std::max(minRms, 1e-30));
+        return std::tuple { semiUp, semiDown, amDb };
+    };
+    const auto [dUp, dDown, dAm] = measure(false);
+    const auto [oUp, oDown, oAm] = measure(true);
+    expectNear(dUp, 3.98, 0.25, "Direct Aftertouch LFO positive excursion");
+    expectNear(dDown, 3.98, 0.25, "Direct Aftertouch LFO negative excursion");
+    expectNear(oUp, dUp, 0.20, "Original Aftertouch LFO positive excursion diverged from Direct");
+    expectNear(oDown, dDown, 0.20, "Original Aftertouch LFO negative excursion diverged from Direct");
+    expect(oAm < 0.25 && dAm < 0.25,
+           "Aftertouch LFO introduced unwanted AM (Direct=" + std::to_string(dAm)
+               + " dB, Original=" + std::to_string(oAm) + " dB)");
+}
+
+void testUnisonSpreadHardPanRejectionAndZipperSmoothing()
+{
+    constexpr double sampleRate = 48000.0;
+    // 1. Hard-pan L/R rejection on ProductHardwareRealismProfile (matching HPF switch + polyphase side FIR).
+    {
+        YouKnowEngine engine;
+        ProductHardwareRealismProfile::configureBeforePrepare(engine);
+        engine.prepare(sampleRate, blockSize, 1);
+        EngineParameters p;
+        ProductHardwareRealismProfile::applyTo(p);
+        p.calibration = 0.0f;
+        p.chorus = ChorusMode::Off;
+        p.chorusNoise = 0.0f;
+        p.noiseLevel = 0.0f;
+        p.keyMode = KeyMode::Unison;
+        p.polyphony = 2;
+        p.unisonSpread = 1.0f;
+        p.cutoff = 1.0f;
+        p.resonance = 0.0f;
+        p.vcaLevel = 1.0f;
+        p.volume = 1.0f;
+        p.sawEnabled = true;
+        p.subLevel = 1.0f;
+        p.highPass = HighPassMode::Boost;
+        engine.setParameters(p);
+        engine.noteOn(48, 1.0f);
+        // Let the initial converter/rescan pass settle, then silence card 1 so only
+        // card 0 (norm = -1, hard-panned Left) drives the bus.
+        static_cast<void>(render(engine, 2048));
+        YouKnowTestAccess::silenceSlot(engine, 1);
+        static_cast<void>(render(engine, static_cast<int>(sampleRate * 2.5)));
+        const auto rendered = render(engine, static_cast<int>(sampleRate * 0.25));
+        double sumL = 0.0, sumR = 0.0;
+        for (std::size_t i = 0; i < rendered.left.size(); ++i)
+        {
+            sumL += static_cast<double>(rendered.left[i]) * rendered.left[i];
+            sumR += static_cast<double>(rendered.right[i]) * rendered.right[i];
+        }
+        const double rejectionDb = 10.0 * std::log10(std::max(sumR / std::max(sumL, 1e-30), 1e-30));
+        expect(sumL > 0.0 && rejectionDb < -95.0,
+               "ProductHardwareRealismProfile hard-pan unisonSpread leaked into opposite channel ("
+                   + std::to_string(rejectionDb) + " dB)");
+    }
+
+    // 2. Zipper smoothing on unisonSpread and aftertouchVcaDepth.
+    {
+        YouKnowEngine engine;
+        engine.prepare(sampleRate, 64, 1);
+        EngineParameters p;
+        p.calibration = 0.0f;
+        p.keyMode = KeyMode::Unison;
+        p.polyphony = 2;
+        p.unisonSpread = 0.0f;
+        p.aftertouchVcaDepth = 0.0f;
+        p.cutoff = 1.0f;
+        p.attack = 0.0f;
+        p.sustain = 1.0f;
+        engine.setParameters(p);
+        engine.setChannelAftertouch(1.0f);
+        engine.noteOn(60, 1.0f);
+        static_cast<void>(renderExact(engine, 4096));
+
+        // Capture steady mono sample just before stepping unisonSpread -> 1.0 and aftertouchVcaDepth -> 1.0.
+        std::array<float, 64> beforeL {}, beforeR {}, afterL {}, afterR {};
+        engine.process(beforeL.data(), beforeR.data(), 64);
+        p.unisonSpread = 1.0f;
+        p.aftertouchVcaDepth = 1.0f;
+        engine.setParameters(p);
+        engine.process(afterL.data(), afterR.data(), 64);
+        // First sample must not jump instantaneously to 100% side or 2x VCA gain.
+        const double firstDiff = std::abs(afterL[0] - afterR[0]);
+        const double laterDiff = std::abs(afterL[63] - afterR[63]);
+        expect(firstDiff < 0.25 * laterDiff + 1.0e-5,
+               "unisonSpread jumped without 5 ms glide");
+
+        // Return both to 0: 5 ms glide snaps cleanly to 0.0f within 200 ms,
+        // and after side-bus coupling settles L == R bit-for-bit.
+        p.unisonSpread = 0.0f;
+        p.aftertouchVcaDepth = 0.0f;
+        engine.setParameters(p);
+        static_cast<void>(renderExact(engine, static_cast<int>(sampleRate * 0.2)));
+        expect(YouKnowTestAccess::glidedUnisonSpread(engine) == 0.0f
+                   && YouKnowTestAccess::glidedAftertouchVca(engine) == 0.0f,
+               "unisonSpread/aftertouchVca 5 ms glide failed to snap cleanly to 0.0f");
+        static_cast<void>(renderExact(engine, static_cast<int>(sampleRate * 3.0)));
+        engine.process(afterL.data(), afterR.data(), 64);
+        expect(afterL == afterR,
+               "unisonSpread failed to return L == R after side-bus coupling settled");
+    }
+}
+
+void testUnisonSyncBandlimitedNoClick()
+{
+    constexpr double sampleRate = 48000.0;
+    YouKnowEngine engine;
+    engine.prepare(sampleRate, 64, 1);
+    EngineParameters p;
+    p.calibration = 0.0f;
+    p.keyMode = KeyMode::Unison;
+    p.polyphony = 4;
+    p.unisonSync = true;
+    p.sawEnabled = true;
+    p.subLevel = 0.5f;
+    p.cutoff = 1.0f;
+    p.attack = 0.0f;
+    p.sustain = 1.0f;
+    p.release = 0.6f;
+    engine.setParameters(p);
+
+    // Hold note 60 with sustain pedal, release key while sustained stays true.
+    engine.setSustainPedal(true);
+    engine.noteOn(60, 1.0f);
+    static_cast<void>(renderExact(engine, 2048));
+    engine.noteOff(60);
+    static_cast<void>(renderExact(engine, 1024));
+    const auto prevDivider = YouKnowTestAccess::dcoDivider(engine, 0);
+    // Playing a second unison note while sustained must not force a raw DCO reset click.
+    engine.noteOn(64, 1.0f);
+    const auto duringSustained = renderExact(engine, 1024);
+    expect(!YouKnowTestAccess::dcoResetPending(engine, 0) || YouKnowTestAccess::dcoDivider(engine, 0) != prevDivider,
+           "sustained unison PIT stalled");
+    double maxStep = 0.0;
+    for (std::size_t i = 1; i < duringSustained.left.size(); ++i)
+        maxStep = std::max(maxStep, std::abs(static_cast<double>(duringSustained.left[i]) - duringSustained.left[i - 1]));
+    expect(maxStep < 0.35,
+           "unisonSync created an unbandlimited click during sustained legato retrigger");
+
+    // Now release sustain and let envelopes release while idle; fresh unisonSync aligns subState cleanly.
+    engine.setSustainPedal(false);
+    engine.noteOff(64);
+    static_cast<void>(renderExact(engine, 2048));
+    engine.noteOn(48, 1.0f);
+    // Check sub-divider state at 128 samples (~2.67 ms): after all 4 converter-staggered
+    // initial PIT loads have executed and well before C3's ~3.82 ms sub flip.
+    const auto freshInit = renderExact(engine, 128);
+    const float sub0 = YouKnowTestAccess::dcoSubState(engine, 0);
+    for (int s = 1; s < 4; ++s)
+        expect(YouKnowTestAccess::dcoSubState(engine, s) == sub0,
+               "unisonSync failed to align sub-oscillator divider state across slots");
+    const auto freshAttack = renderExact(engine, 2048);
+    double freshMaxStep = 0.0;
+    for (std::size_t i = 1; i < freshInit.left.size(); ++i)
+        freshMaxStep = std::max(freshMaxStep, std::abs(static_cast<double>(freshInit.left[i]) - freshInit.left[i - 1]));
+    for (std::size_t i = 1; i < freshAttack.left.size(); ++i)
+        freshMaxStep = std::max(freshMaxStep, std::abs(static_cast<double>(freshAttack.left[i]) - freshAttack.left[i - 1]));
+    expect(freshMaxStep < 0.35,
+           "unisonSync fresh onset after release created an unbandlimited click");
+}
+
+void testMaxQuiescentRestingAndGainZeroRngParity()
+{
+    constexpr double sampleRate = 48000.0;
+    // (a) CircuitRate::Max quiescent voice resting vs un-rested reference, plus retrigger wake.
+    {
+        auto makeEngine = []() {
+            auto e = std::make_unique<YouKnowEngine>();
+            e->prepare(sampleRate, 256, 1);
+            EngineParameters p;
+            ProductFidelityProfile::applyTo(p);
+            p.calibration = 0.0f;
+            p.enableVoiceFilterRateIsland = true;
+            p.enableVoiceVcaAntialias = true;
+            p.enableVoiceVcaControlReconstruction = false;
+            p.enableConverterHoldDroop = false;
+            p.enableSawUnipolarNodeCoupling = false;
+            p.vcfTanhMode = VcfTanhMode::PolyZoned;
+            p.vcfFastEarlyMode = VcfFastEarlyMode::Cubic;
+            p.vcfSolverMode = VcfSolverMode::Rk4Single;
+            p.chorus = ChorusMode::Off;
+            p.chorusNoise = 0.0f;
+            p.noiseLevel = 0.0f;
+            p.sawEnabled = false;
+            p.pulseEnabled = false;
+            p.subLevel = 0.0f;
+            p.attack = 0.0f;
+            p.decay = 0.05f;
+            p.sustain = 0.0f;
+            p.release = 0.05f;
+            e->setParameters(p);
+            YouKnowTestAccess::freezeZeroJohnson(*e);
+            return e;
+        };
+        auto resting = makeEngine();
+        auto unRested = makeEngine();
+        auto renderPair = [&](int totalSamples) {
+            std::vector<float> restL(static_cast<std::size_t>(totalSamples));
+            std::vector<float> restR(static_cast<std::size_t>(totalSamples));
+            std::vector<float> refL(static_cast<std::size_t>(totalSamples));
+            std::vector<float> refR(static_cast<std::size_t>(totalSamples));
+            for (int off = 0; off < totalSamples; off += 64)
+            {
+                const int n = std::min(64, totalSamples - off);
+                YouKnowTestAccess::freezeZeroJohnson(*resting);
+                YouKnowTestAccess::freezeZeroJohnson(*unRested);
+                YouKnowTestAccess::preventIslandRestForTest(*unRested);
+                resting->process(&restL[static_cast<std::size_t>(off)],
+                                 &restR[static_cast<std::size_t>(off)], n);
+                unRested->process(&refL[static_cast<std::size_t>(off)],
+                                  &refR[static_cast<std::size_t>(off)], n);
+            }
+            return std::pair { restL, refL };
+        };
+        // Render 4096 silent frames so CircuitRate::Max enters quiescent rest.
+        const auto [idleRestL, idleRefL] = renderPair(4096);
+        expect(YouKnowTestAccess::isVoiceFilterQuiescent(*resting, 0)
+                   && YouKnowTestAccess::isIslandResting(*resting, 0),
+               "CircuitRate::Max voice failed to enter quiescent rest after silence");
+        expect(!YouKnowTestAccess::isIslandResting(*unRested, 0),
+               "reference engine unexpectedly rested");
+        double maxIdleDiff = 0.0;
+        for (std::size_t i = idleRestL.size() / 2; i < idleRestL.size(); ++i)
+            maxIdleDiff = std::max(maxIdleDiff, std::abs(static_cast<double>(idleRestL[i]) - idleRefL[i]));
+        expect(maxIdleDiff < 1.0e-4,
+               "Max quiescent resting residual exceeded bound during silence");
+
+        // Retrigger wake must resume cleanly and match un-rested output closely.
+        EngineParameters wakeParams;
+        ProductFidelityProfile::applyTo(wakeParams);
+        wakeParams.calibration = 0.0f;
+        wakeParams.enableVoiceFilterRateIsland = true;
+        wakeParams.enableVoiceVcaAntialias = true;
+        wakeParams.enableVoiceVcaControlReconstruction = false;
+        wakeParams.enableConverterHoldDroop = false;
+        wakeParams.enableSawUnipolarNodeCoupling = false;
+        wakeParams.vcfTanhMode = VcfTanhMode::PolyZoned;
+        wakeParams.vcfFastEarlyMode = VcfFastEarlyMode::Cubic;
+        wakeParams.vcfSolverMode = VcfSolverMode::Rk4Single;
+        wakeParams.chorus = ChorusMode::Off;
+        wakeParams.chorusNoise = 0.0f;
+        wakeParams.noiseLevel = 0.0f;
+        wakeParams.sawEnabled = true;
+        wakeParams.pulseEnabled = false;
+        wakeParams.subLevel = 0.0f;
+        wakeParams.attack = 0.0f;
+        wakeParams.sustain = 1.0f;
+        resting->setParameters(wakeParams);
+        unRested->setParameters(wakeParams);
+        resting->noteOn(64, 1.0f);
+        unRested->noteOn(64, 1.0f);
+        const auto [wakeRestL, wakeRefL] = renderPair(4096);
+        expect(!YouKnowTestAccess::isVoiceFilterQuiescent(*resting, 0)
+                   && !YouKnowTestAccess::isIslandResting(*resting, 0),
+               "quiescent Max voice failed to wake on retrigger");
+        double wakePeak = 0.0, wakeDiff = 0.0;
+        for (std::size_t i = 0; i < wakeRestL.size(); ++i)
+        {
+            wakePeak = std::max(wakePeak, std::abs(static_cast<double>(wakeRefL[i])));
+            wakeDiff = std::max(wakeDiff, std::abs(static_cast<double>(wakeRestL[i]) - wakeRefL[i]));
+        }
+        expect(wakePeak > 0.01 && wakeDiff < 0.02,
+               "Max voice retrigger wake diverged from un-rested reference");
+    }
+
+    // (e) Gain-0 RNG Skip chronology parity.
+    {
+        auto makeShotEngine = [&] {
+            auto engine = std::make_unique<YouKnowEngine>();
+            ProductHardwareRealismProfile::configureBeforePrepare(*engine);
+            engine->prepare(sampleRate, 64, 1);
+            EngineParameters p;
+            ProductHardwareRealismProfile::applyTo(p);
+            p.calibration = 0.0f;
+            p.vcaLevel = 0.0f;
+            p.enableOtaShotNoise = true;
+            p.enableVoiceFilterRateIsland = true;
+            engine->setParameters(p);
+            return engine;
+        };
+        auto gainZeroEngine = makeShotEngine();
+        auto activeDrawEngine = makeShotEngine();
+        // Hold note on activeDrawEngine so voice.vcaGain > 0 takes .next(),
+        // while gainZeroEngine stays idle (gain == 0 takes .skip(1)).
+        activeDrawEngine->noteOn(60, 1.0f);
+        static_cast<void>(renderExact(*gainZeroEngine, 256));
+        static_cast<void>(renderExact(*activeDrawEngine, 256));
+        expect(YouKnowTestAccess::peekVcaShotNext(*gainZeroEngine, 0)
+                   == YouKnowTestAccess::peekVcaShotNext(*activeDrawEngine, 0),
+               "gain-0 vcaShotRandom.skip(1) diverged from active single-draw chronology");
+
+        // Also verify VoiceVcaAntialias local priming + block skip count matches OtaShotNoise::Random::skip().
+        auto skipRefEngine = makeShotEngine();
+        static_cast<void>(renderExact(*skipRefEngine, 64));
+        OtaShotNoise::Random refFilter, refVca;
+        auto hash32 = [](std::uint32_t x) {
+            x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x;
+        };
+        refFilter.seed(hash32(0x53484f54u));
+        refVca.seed(hash32(0x56434153u));
+        // 64 host frames at factor 4 minus 24-frame FIR priming lead-in = 163 local intervals (4 filter draws each).
+        const int factor = skipRefEngine->getVoiceCircuitFactor();
+        const std::uint64_t localIntervals = static_cast<std::uint64_t>(64 - VoiceVcaAntialias::delaySamples / 2) * factor + (factor - 1);
+        refFilter.skip(4u * localIntervals);
+        refVca.skip(localIntervals);
+        expect(YouKnowTestAccess::peekFilterShotNext(*skipRefEngine, 0) == refFilter.next()
+                   && YouKnowTestAccess::peekVcaShotNext(*skipRefEngine, 0) == refVca.next(),
+               "gain-0 RNG skip() diverged from single-draw chronology");
     }
 }
 } // namespace
@@ -17935,6 +18554,12 @@ int main()
     testInactiveLivePairsPreserveCardState();
     testQualityChangeRefreshesTheFilterCoefficient();
     testVintageDefaultPlayabilityExtensions();
+    testOriginalModePlayabilityExtensions();
+    testVelocityPwmClampDoesNotRaiseLowThreshold();
+    testAftertouchLfoDirectVsOriginalParityAndZeroAm();
+    testUnisonSpreadHardPanRejectionAndZipperSmoothing();
+    testUnisonSyncBandlimitedNoClick();
+    testMaxQuiescentRestingAndGainZeroRngParity();
 
     if (failures != 0)
     {

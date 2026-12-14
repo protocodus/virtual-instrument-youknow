@@ -5,7 +5,6 @@
 
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <type_traits>
 #include "YouKnowCompatibility.h"
 
@@ -238,8 +237,7 @@ struct VoiceVcaAntialias
                 produced = static_cast<float>(shaped * g + outputNoise);
             } else
                 produced = static_cast<float>(shaped * g);
-            std::uint32_t producedBits {};
-            std::memcpy(&producedBits, &produced, sizeof(producedBits));
+            const auto producedBits = bitCast<std::uint32_t>(produced);
             if (producedBits == 0u)
             {
                 if (zeroLocalOutputs < outputRingSize)

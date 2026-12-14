@@ -64,11 +64,29 @@ public:
         JuceDevice::Prepare (sampleRate, maxBlockFrames);
         timerFrames = std::max (1, static_cast<int> (std::lround (0.02 * sampleRate)));
         framesSinceTimer = 0;
+        sentChannelPressure = false;
     }
 
     void Process (float* left, float* right, int frames, const matrix::Event* events, int eventCount) override
     {
-        JuceDevice::Process (left, right, frames, events, eventCount);
+        if (! sentChannelPressure
+            && (GetParameter (aftertouchVcf) > 0.0f
+                || GetParameter (aftertouchVca) > 0.0f
+                || GetParameter (aftertouchLfo) > 0.0f))
+        {
+            sentChannelPressure = true;
+            std::vector<matrix::Event> withPressure;
+            withPressure.reserve (static_cast<std::size_t> (eventCount) + 1);
+            withPressure.push_back ({ 0, { 0xD0, 127, 0 }, 2 });
+            if (events != nullptr && eventCount > 0)
+                withPressure.insert (withPressure.end(), events, events + eventCount);
+            JuceDevice::Process (left, right, frames, withPressure.data(),
+                                 static_cast<int> (withPressure.size()));
+        }
+        else
+        {
+            JuceDevice::Process (left, right, frames, events, eventCount);
+        }
         framesSinceTimer += frames;
         if (framesSinceTimer < timerFrames)
             return;
@@ -110,6 +128,9 @@ private:
         chorusOne = find ("Chorus I");
         chorusTwo = find ("Chorus II");
         legacyChorus = find ("Chorus (legacy)");
+        aftertouchVcf = find ("Aftertouch VCF");
+        aftertouchVca = find ("Aftertouch VCA");
+        aftertouchLfo = find ("Aftertouch LFO");
     }
 
 public:
@@ -324,20 +345,18 @@ public:
         // The headphone load acts on the PHONES amplifier only.
         if (is ("Headphone Load"))
             return rule (Reach::Held, "", { { at ("Output Route"), 1.0f } });
-        // LongPhrase emits notes, controllers and sustain, not Channel Pressure (0xD0).
+        // Channel Pressure (0xD0) is injected by YouKnowDevice when an aftertouch depth is active.
         if (is ("Aftertouch VCF") || is ("Aftertouch VCA") || is ("Aftertouch LFO"))
-            return rule (Reach::Exempt, "LongPhrase sends no MIDI Channel Pressure (0xD0); "
-                                        "YouKnow.Engine, YouKnow.PluginProcessor");
-        // Velocity acts per voice in Direct timing (velocity = 100/127 on LongPhrase).
+            return rule (Reach::Held);
+        // Velocity VCF/PWM and Unison Phase Sync act in the default Original timing as well as Direct.
         if (is ("Velocity VCF"))
-            return rule (Reach::Held, "", { { at ("Performance Timing"), direct } });
+            return rule (Reach::Held);
         if (is ("Velocity PWM"))
-            return rule (Reach::Held, "", { { at ("Performance Timing"), direct },
-                                            { at ("Pulse"), 1.0f } });
-        // Unison Phase Sync aligns fresh unison DCO attacks in Direct timing even while prior envelopes release.
+            return rule (Reach::Held, "", { { at ("Pulse"), 1.0f } });
+        // Unison Phase Sync aligns fresh unison DCO attacks even while prior envelopes release.
         if (is ("Unison Phase"))
             return rule (Reach::NewNotes, "aligns freshly triggered unison DCO phases",
-                         { { at ("Poly 2"), 1.0f }, { at ("Performance Timing"), direct },
+                         { { at ("Poly 2"), 1.0f },
                            { at ("Release"), 0.65f }, { at ("Sub"), 0.5f } },
                          "free-running unison DCO phases keep the alignment from the Sync pass");
         if (is ("Unison Spread"))
@@ -377,9 +396,11 @@ private:
 
     std::size_t outputTrim = 0, volume = 0, vcaLevel = 0, vcaMode = 0, sustain = 0, release = 0, poly1 = 0, poly2 = 0;
     std::size_t saw = 0, pulse = 0, sub = 0, noise = 0, resonance = 0, chorusOne = 0, chorusTwo = 0, legacyChorus = 0;
+    std::size_t aftertouchVcf = 0, aftertouchVca = 0, aftertouchLfo = 0;
     YouKnowAudioProcessor* youKnow = nullptr;
     std::vector<std::string> names; // Parameters(), then EditorOnlyParameters()
     int timerFrames = 1, framesSinceTimer = 0;
+    bool sentChannelPressure = false;
 };
 } // namespace
 

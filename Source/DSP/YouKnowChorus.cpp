@@ -101,17 +101,20 @@ constexpr float bbdSaturationExponent = 12.9395323f;
 // https://www.synfo.nl/servicemanuals/Roland/ROLAND_JUNO-106_SERVICE_NOTES_1st.pdf#page=19
 constexpr float bbdServicedBiasCurvature = 1.8116256f;
 
-// Asymmetric MN3009 p-channel enhancement MOSFET + Roland p. 19 serviced bias:
+// Declared component-model candidate (owner direction, 2026-12-13; OQ-03/04
+// harmonic phase/asymmetry remains open):
 // Servicing TP2 to symmetrical clipping biases the MN3009 near -8.3 V,
 // shifted +0.8 V from the -9.1 V minimum-THD bias (delta_V / V_rail ~= 0.274),
 // and the p-channel source follower (VDD = -15 V, Vth ~= -2 V, RL = 47 kOhm
 // to 0 V, small-signal gain ~0.85) has square-law overdrive asymmetry
 // kappa_2 = V_unit / (4 * (sqrt(s) - 1) * V_0) ~= 0.0207 per unit.
-// In f(x) = x / (1 + c1*(x/L) + c2*(x/L)^2 + |x/L|^p)^(1/p),
-// c1/(p*L) = kappa_2 supplies the quadratic asymmetry, c2 ensures global
-// strict monotonicity (4*c2*(1-2/p) > c1^2*(1-1/p)^2) with balanced small-signal
-// cubic curvature, and p governs near-rail bucket saturation at +/-2.924 V
-// so 0.78 Vrms (~0.432% THD) and 2.0 Vrms (~2.21% THD) match Panasonic p. 38-40.
+// In f(x) = x / (1 + c1*(x/L) + c2*(x/L)^2 + |x/L|^p)^(1/p):
+// - c1 = 0.240 sets c1/(p*L) ~= kappa_2 for the quadratic asymmetry;
+// - c2 = 0.300 is a declared positive-definite quadratic damping term inside
+//   the strict-monotonicity bound (4*c2*(1 - 2/p) > c1^2*(1 - 1/p)^2, i.e.
+//   c2 > 0.015), chosen rather than fitting an original capture;
+// - p = 10.3 sets the near-rail bucket knee at +/-2.924 V so 0.78 Vrms
+//   (~0.432% THD) and 2.0 Vrms (~2.21% THD) satisfy Panasonic p. 38-40.
 constexpr float bbdAsymmetricBiasLinear = 0.240f;
 constexpr float bbdAsymmetricBiasQuadratic = 0.300f;
 constexpr float bbdAsymmetricExponent = 10.3f;

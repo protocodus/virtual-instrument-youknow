@@ -9652,12 +9652,19 @@ void testPlayabilityExtensionsAndChannelPressureInPlugin()
         return peak;
     };
 
-    // 1. Default 0% / Free / Off remains bit-exact even under MIDI Channel Pressure.
+    // 1. Default 0% / Free / Off remains bit-exact even under MIDI Channel Pressure in both Original and Direct.
+    for (const float timing : { 1.0f, 0.0f })
     {
         const auto [plainL, plainR] = renderBlocks (
-            [] (YouKnowAudioProcessor& p) { p.setCurrentProgram (1); }, false, false, 0.7f);
+            [timing] (YouKnowAudioProcessor& p) {
+                setParameterValue (p, parameters::originalPerformance, timing);
+                p.setCurrentProgram (1);
+            }, false, false, 0.7f);
         const auto [pressureL, pressureR] = renderBlocks (
-            [] (YouKnowAudioProcessor& p) { p.setCurrentProgram (1); }, true, false, 0.7f);
+            [timing] (YouKnowAudioProcessor& p) {
+                setParameterValue (p, parameters::originalPerformance, timing);
+                p.setCurrentProgram (1);
+            }, true, false, 0.7f);
         expect (plainL == pressureL && plainR == pressureR,
                 "default plugin output changed when Channel Pressure arrived with 0% depths");
     }
@@ -9681,51 +9688,101 @@ void testPlayabilityExtensionsAndChannelPressureInPlugin()
                 std::string ("CC 121 Reset All Controllers did not clear ") + id);
     }
 
-    // 3. Velocity VCF/PWM, Unison Spread/Sync, and Chorus Mono reach host audio.
+    // 3. Velocity VCF/PWM, Unison Spread/Sync, and Chorus Mono reach host audio in BOTH Original (default) and Direct timing.
+    for (const float timing : { 1.0f, 0.0f })
     {
-        const auto [softVcfL, softVcfR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
-            setParameterValue (p, parameters::originalPerformance, 0.0f);
+        const std::string modeLabel = timing > 0.5f ? "Original" : "Direct";
+        const auto [softVcfL, softVcfR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, timing);
             setParameterValue (p, parameters::cutoff, 0.25f);
             setParameterValue (p, parameters::velocityVcf, 1.0f);
         }, false, false, 0.15f);
-        const auto [hardVcfL, hardVcfR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
-            setParameterValue (p, parameters::originalPerformance, 0.0f);
+        const auto [hardVcfL, hardVcfR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, timing);
             setParameterValue (p, parameters::cutoff, 0.25f);
             setParameterValue (p, parameters::velocityVcf, 1.0f);
         }, false, false, 1.0f);
         expect (std::max (maxDiff (softVcfL, hardVcfL), maxDiff (softVcfR, hardVcfR)) > 1.0e-3,
-                "Velocity VCF did not reach plugin output");
+                "Velocity VCF did not reach plugin output in " + modeLabel);
 
-        const auto [softPwmL, softPwmR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
-            setParameterValue (p, parameters::originalPerformance, 0.0f);
+        const auto [softPwmL, softPwmR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, timing);
             setParameterValue (p, parameters::saw, 0.0f);
             setParameterValue (p, parameters::pulse, 1.0f);
             setParameterValue (p, parameters::velocityPwm, 1.0f);
         }, false, false, 0.15f);
-        const auto [hardPwmL, hardPwmR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
-            setParameterValue (p, parameters::originalPerformance, 0.0f);
+        const auto [hardPwmL, hardPwmR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, timing);
             setParameterValue (p, parameters::saw, 0.0f);
             setParameterValue (p, parameters::pulse, 1.0f);
             setParameterValue (p, parameters::velocityPwm, 1.0f);
         }, false, false, 1.0f);
         expect (std::max (maxDiff (softPwmL, hardPwmL), maxDiff (softPwmR, hardPwmR)) > 1.0e-3,
-                "Velocity PWM did not reach plugin output");
+                "Velocity PWM did not reach plugin output in " + modeLabel);
 
-        const auto [spreadL, spreadR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
+        // Unison Sync after releasing polyphonic note 60 + 55.
+        const auto renderSync = [&] (float syncVal) {
+            YouKnowAudioProcessor processor;
+            processor.prepareToPlay (sampleRate, blockSize);
+            setParameterValue (processor, parameters::originalPerformance, timing);
+            setParameterValue (processor, parameters::calibration, 0.0f);
+            setParameterValue (processor, parameters::sub, 0.5f);
+            processor.setKeyModeFromUi (KeyMode::Poly1);
+            juce::AudioBuffer<float> buf (2, blockSize);
+            for (int b = 0; b < 3; ++b)
+            {
+                juce::MidiBuffer midi;
+                if (b == 0) { midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0); midi.addEvent (juce::MidiMessage::noteOn (1, 55, 0.8f), 8); }
+                buf.clear(); processor.processBlock (buf, midi);
+            }
+            for (int b = 0; b < 3; ++b)
+            {
+                juce::MidiBuffer midi;
+                if (b == 0) { midi.addEvent (juce::MidiMessage::noteOff (1, 60), 0); midi.addEvent (juce::MidiMessage::noteOff (1, 55), 8); }
+                buf.clear(); processor.processBlock (buf, midi);
+            }
+            processor.setKeyModeFromUi (KeyMode::Unison);
+            setParameterValue (processor, parameters::unisonSync, syncVal);
+            for (int b = 0; b < 2; ++b)
+            {
+                juce::MidiBuffer empty;
+                buf.clear();
+                processor.processBlock (buf, empty);
+            }
+            std::vector<float> outL (blockSize * 4), outR (blockSize * 4);
+            for (int b = 0; b < 4; ++b)
+            {
+                juce::MidiBuffer midi;
+                if (b == 0) midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+                buf.clear(); processor.processBlock (buf, midi);
+                std::copy_n (buf.getReadPointer (0), blockSize, outL.data() + static_cast<std::size_t> (b * blockSize));
+                std::copy_n (buf.getReadPointer (1), blockSize, outR.data() + static_cast<std::size_t> (b * blockSize));
+            }
+            processor.releaseResources();
+            return std::pair { outL, outR };
+        };
+        const auto [freeSyncL, freeSyncR] = renderSync (0.0f);
+        const auto [onSyncL, onSyncR] = renderSync (1.0f);
+        expect (std::max (maxDiff (freeSyncL, onSyncL), maxDiff (freeSyncR, onSyncR)) > 1.0e-3,
+                "Unison Phase Sync did not alter unison attack in " + modeLabel);
+
+        const auto [spreadL, spreadR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, timing);
             setParameterValue (p, parameters::calibration, 0.0f);
             p.setKeyModeFromUi (KeyMode::Unison);
             setParameterValue (p, parameters::unisonSpread, 1.0f);
         }, false, false, 0.8f);
         expect (maxDiff (spreadL, spreadR) > 1.0e-3,
-                "Unison Spread did not produce stereo width in plugin output");
+                "Unison Spread did not produce stereo width in " + modeLabel);
 
-        const auto [chorusMonoL, chorusMonoR] = renderBlocks ([] (YouKnowAudioProcessor& p) {
+        const auto [chorusMonoL, chorusMonoR] = renderBlocks ([timing] (YouKnowAudioProcessor& p) {
+            setParameterValue (p, parameters::originalPerformance, timing);
             setParameterValue (p, parameters::calibration, 0.0f);
             p.setChorusModeFromUi (ChorusMode::One);
             setParameterValue (p, parameters::chorusMono, 1.0f);
         }, false, false, 0.8f);
         expect (maxDiff (chorusMonoL, chorusMonoR) < 1.0e-4,
-                "Chorus Mono did not fold chorus wet return to mono in plugin output");
+                "Chorus Mono did not fold chorus wet return to mono in " + modeLabel);
     }
 }
 } // namespace

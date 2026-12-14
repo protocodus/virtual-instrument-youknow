@@ -2527,13 +2527,13 @@ private:
     // constant silently unpinnable; the audit now reads it.
     //
     // Re-voiced 5.0 -> 7.57 on 2026-09-04, on the owner's decision, against
-    // two independent third-party models. Frequency-matched at 261.63 Hz, so
+    // independent sibling/reference models. Frequency-matched at 261.63 Hz, so
     // any response difference cancels exactly, sub against saw reads +8.49 dB
-    // on Ultramaster KR-106 and +6.87 on Arturia's Jun-6 V against this
-    // model's former +4.89; on the same measurement pulse against saw has
-    // this model and Arturia within 0.3 dB, so it is the sub leg alone that
-    // sat low. 7.57 follows KR-106, the one of the two that models the 106
-    // rather than the JUNO-6.
+    // on Ultramaster KR-106 and +6.87 dB on an independent sibling-era
+    // measurement against this model's former +4.89; on the same measurement
+    // pulse against saw reads within 0.3 dB across references, so it is the
+    // sub leg alone that sat low. 7.57 follows KR-106, the one of the two that
+    // models the 106 rather than the JUNO-6.
     //
     // It remains VOICED and is not promoted by this. Two models cannot close
     // an open question, they disagree by 1.6 dB about the size of the
@@ -3635,6 +3635,7 @@ private:
         // synchronously at the host MIDI event. Mode programming then forces
         // the explicitly stored 82C53 OUT high; only low-to-high discharges C54.
         bool dcoResetPending { true };
+        bool dcoSyncSubPending { false };
         // The retired card is advancing only its free-running state (DCO
         // PIT/ramp, sub-divider level, render scale, card noise) through the
         // cheap freewheel path rather than the full render whose output the
@@ -3831,6 +3832,8 @@ private:
                            bool addCorrections) noexcept;
     void beginDcoCharge(Voice& voice, double samplesAgo,
                         bool addCorrections) noexcept;
+    [[nodiscard]] std::int32_t aftertouchDcoLfoPitchWordOffset(
+        std::uint16_t accumulator, bool positivePolarity) const noexcept;
     void writeDcoMode3Control(Voice& voice, double clocksToNextInputEdge,
                               double samplesAgo,
                               bool addCorrections) noexcept;
@@ -4566,6 +4569,7 @@ private:
     // Differential stereo bus state for optional Unison Stereo Spread; remains
     // completely idle whenever unisonSpread == 0 or keyMode != Unison.
     HighPass sideVoiceBusCoupling_ {};
+    HighPassSwitchCircuit sideHighPassSwitch_ {};
     HighPass sideHighPass_ {};
     HighPass sideHighPassTwoLeg_ {};
     HighPass sideHighPassThreeLeg_ {};
@@ -4573,6 +4577,8 @@ private:
     HighPass sideCommonVcaInputCoupling_ {};
     OutputJackLowPass sideCommonVcaOutputPole_ {};
     bool unisonSpreadPathActive_ { false };
+    float glidedUnisonSpread_ { 0.0f };
+    float glidedAftertouchVca_ { 0.0f };
 
     // C12/R36 immediately before the shared uPC1252H2 VCA.
     HighPass commonVcaInputCoupling_ {};
@@ -4731,6 +4737,9 @@ private:
     std::size_t firmwareSerialStreamHead_=0, firmwareSerialStreamCount_=0;
     OriginalPerformance originalPerformance_ {};
     std::array<int,128> originalWireNotes_ {};
+    std::array<float,128> originalNoteVelocities_ {};
+    unsigned originalUnisonSyncPending_ { 0 };
+    unsigned originalUnisonSyncBurstMask_ { 0 };
     bool originalPerformanceEnabled_ = false, originalPerformanceRendering_ = false;
     bool originalPerformanceHealthy_ = true;
     ConverterTimingProfile originalPerformancePreviousProfile_ = ConverterTimingProfile::NormalizedServiceChart;

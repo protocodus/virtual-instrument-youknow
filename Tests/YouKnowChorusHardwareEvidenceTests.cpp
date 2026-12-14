@@ -114,6 +114,35 @@ struct YouKnowTestAccess
     { return chorus.lineA_.nonlinearOutput.previousCurrent; }
     static auto relativeLineGains(const Chorus& chorus)
     { return std::array { chorus.lineGainA_, chorus.lineGainB_ }; }
+    static void stepScalarPair(Chorus& chorus, float input,
+                               float& left, float& right)
+    {
+        const auto settings = Chorus::settingsFor(ChorusMode::One, ChorusTimingProfile::HardwareEvidence);
+        const double intervalStartPhase = chorus.lfoPhase_;
+        chorus.lfoPhase_ = intervalStartPhase + static_cast<double>(settings.rateHz) / static_cast<double>(chorus.sampleRate_);
+        if (chorus.lfoPhase_ >= 1.0)
+            chorus.lfoPhase_ -= std::floor(chorus.lfoPhase_);
+        const auto trajectoryA = Chorus::ClockTrajectory::make(
+            intervalStartPhase, settings.rateHz, settings.centreDelaySeconds,
+            settings.sweepSeconds, chorus.sampleRate_, 1.0);
+        const auto trajectoryB = Chorus::ClockTrajectory::make(
+            intervalStartPhase, settings.rateHz, settings.centreDelaySeconds,
+            settings.sweepSeconds, chorus.sampleRate_, -1.0);
+        const double clockA = trajectoryA.intervalCycles * chorus.sampleRate_;
+        const double clockB = trajectoryB.intervalCycles * chorus.sampleRate_;
+        const bool capturePending = chorus.support_.denseInput.available
+            && ((clockA > 0.0 && chorus.lineA_.clockPhase + clockA / chorus.sampleRate_ >= 1.0)
+                || (clockB > 0.0 && chorus.lineB_.clockPhase + clockB / chorus.sampleRate_ >= 1.0));
+        const float limitedInput = chorus.advanceInputSupport(input, capturePending);
+        const auto* capture = chorus.inputSupport_.captureInterval.enabled
+            ? &chorus.inputSupport_.captureInterval : nullptr;
+        const float wetA = chorus.lineA_.process(limitedInput, clockA, chorus.sampleRate_,
+            chorus.support_.exactOutputConnected, 0.0f, true, capture, &trajectoryA);
+        const float wetB = chorus.lineB_.process(limitedInput, clockB, chorus.sampleRate_,
+            chorus.support_.exactOutputConnected, 0.0f, true, capture, &trajectoryB);
+        left = Chorus::dryMixGain * (input + wetA * settings.wetGain);
+        right = Chorus::dryMixGain * (input + wetB * settings.wetGain);
+    }
 };
 }
 
@@ -438,8 +467,9 @@ void asymmetricHarmonicsAndModeOne()
     require(spectrum(0.001, servicedAsymmetric).fundamentalGain > 0.999999,
             "asymmetric transfer changed small-signal unity slope");
 
-    // Verify 1 kHz / -12 dBFS Mode I chorus path produces warm H2-dominant
-    // saturation (target H2 in [-53, -46] dBc, H2 >= H3 + 10 dB).
+    // Regression lock for the declared ServicedBiasAsymmetric curve at 48 kHz:
+    // verify 1 kHz / -12 dBFS Mode I chorus path produces H2-dominant
+    // distortion (H2 in [-53, -46] dBc, H2 >= H3 + 10 dB).
     constexpr double rate = 48000.0;
     auto chorus = std::make_unique<Chorus>();
     require(chorus->configureSupportProfile(ChorusSupportProfile::Nominal2SA1015Nonlinear),
@@ -557,6 +587,45 @@ void asymmetricCaptureAndLifecycle()
             && Probe::lineProfile(*candidate, true) == servicedAsymmetric,
             "rate change/reset discarded asymmetric line operating prior");
 }
+
+void double2ChorusPairMatchesScalar()
+{
+    // Compare full paired Chorus::process (Double2 vectorized follower/exact
+    // transitions) against independent scalar Line::process calls on both lines at 192 kHz.
+    constexpr double rate = 192000.0;
+    auto paired = std::make_unique<Chorus>();
+    auto scalar = std::make_unique<Chorus>();
+    for (auto* c : { paired.get(), scalar.get() })
+    {
+        require(c->configureSupportProfile(ChorusSupportProfile::Nominal2SA1015Nonlinear),
+                "failed to configure nonlinear chorus support");
+        require(c->configureBbdTransferProfile(servicedAsymmetric),
+                "failed to configure asymmetric BBD transfer");
+        require(c->configureBbdInsertionGainProfile(siblingInsertion),
+                "failed to configure sibling insertion gain");
+        c->prepareSupportRates(rate);
+        c->prepare(rate);
+    }
+    double maxDiff = 0.0, refEnergy = 0.0;
+    for (int n = 0; n < 4096; ++n)
+    {
+        const float in = static_cast<float>(0.35 * std::sin(2.0 * std::numbers::pi * 997.0 * n / rate));
+        float pL {}, pR {};
+        paired->process(in, ChorusMode::One, 0.0f, pL, pR, 0.0f,
+                        false, false, false, ChorusTimingProfile::HardwareEvidence,
+                        false, false, false, 0.0f, 1.0f, false, false,
+                        false, false, false, false, false, false, false, false, false);
+        float sL {}, sR {};
+        Probe::stepScalarPair(*scalar, in, sL, sR);
+        maxDiff = std::max(maxDiff, std::max(std::abs(static_cast<double>(pL) - sL),
+                                             std::abs(static_cast<double>(pR) - sR)));
+        refEnergy += sL * sL + sR * sR;
+        require(std::isfinite(pL) && std::isfinite(pR), "paired Double2 chorus became non-finite");
+    }
+    const double relDb = 10.0 * std::log10(std::max(maxDiff * maxDiff / std::max(refEnergy / 8192.0, 1e-30), 1e-30));
+    require(maxDiff <= 2.4e-7 && relDb < -125.0,
+            "Double2 paired chorus diverged from scalar Line::process reference");
+}
 }
 
 int main()
@@ -573,6 +642,7 @@ int main()
         asymmetricHarmonicsAndModeOne();
         asymmetricMonotonicityAndHeadroom();
         asymmetricCaptureAndLifecycle();
+        double2ChorusPairMatchesScalar();
         std::cout << "Chorus hardware-evidence candidates passed\n";
         return 0;
     }
