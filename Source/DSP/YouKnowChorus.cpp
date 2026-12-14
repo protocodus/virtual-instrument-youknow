@@ -1229,28 +1229,101 @@ using FollowerPairMatrix = std::array<FollowerPair, 2>;
 // Subtract the tangent without cancellation near the bias point. q is a
 // collector-current correction in amperes / nodeVoltsPerUnit; the existing
 // gm/rpi network already carries the constant and first-order currents.
+#if defined(YOUKNOW_HAS_DOUBLE2_SIMD) && !defined(YOUKNOW_WORK_AUDIT)
+[[gnu::always_inline]] inline bool followerResidualCurrentPortPair(
+    Double2 y, double scaleScalar,
+    Double2& currentOut, Double2& derivativeOut) noexcept
+{
+    if (!protocodus::dsp::math::AnyMagBitsExceed(y, 0x3fd0000000000000ull))
+    {
+        const Double2 y2 = y * y;
+        const Double2 c01 = Double2::Splat(0.5) + y * Double2::Splat(1.0 / 6.0);
+        const Double2 c23 = Double2::Splat(1.0 / 24.0) + y * Double2::Splat(1.0 / 120.0);
+        const Double2 c45 = Double2::Splat(1.0 / 720.0) + y * Double2::Splat(1.0 / 5040.0);
+        const Double2 c67 = Double2::Splat(1.0 / 40320.0) + y * Double2::Splat(1.0 / 362880.0);
+        const Double2 c89 = Double2::Splat(1.0 / 3628800.0) + y * Double2::Splat(1.0 / 39916800.0);
+        const Double2 c10 = Double2::Splat(1.0 / 479001600.0);
+        const Double2 y4 = y2 * y2;
+        const Double2 y8 = y4 * y4;
+        const Double2 low = double2MulAdd(c01, y2, c23);
+        const Double2 mid = double2MulAdd(c45, y2, c67);
+        const Double2 high = double2MulAdd(c89, y2, c10);
+        const Double2 remainder = y2 * double2MulAdd(double2MulAdd(low, y4, mid), y8, high);
+        const Double2 scale = Double2::Splat(scaleScalar);
+        currentOut = scale * remainder;
+        derivativeOut = scale * (y + remainder);
+        return true;
+    }
+    if (!protocodus::dsp::math::AnyMagBitsExceed(y, 0x4054000000000000ull))
+    {
+        const Double2 expm1 = protocodus::dsp::math::Expm1(y);
+        const Double2 scale = Double2::Splat(scaleScalar);
+        const Double2 cur = scale * (expm1 - y);
+        const Double2 der = scale * expm1;
+        if (finiteValue(double2Low(cur)) && finiteValue(double2Low(der))
+            && finiteValue(double2High(cur)) && finiteValue(double2High(der)))
+        {
+            currentOut = cur;
+            derivativeOut = der;
+            return true;
+        }
+        return false;
+    }
+    double y0 = double2Low(y);
+    double y1 = double2High(y);
+    if (!finiteValue(y0) || y0 > 80.0 || !finiteValue(y1) || y1 > 80.0)
+        return false;
+    const Double2 expm1 = protocodus::dsp::math::Expm1(y);
+    const Double2 scale = Double2::Splat(scaleScalar);
+    const Double2 cur = scale * (expm1 - y);
+    const Double2 der = scale * expm1;
+    if (!finiteValue(double2Low(cur)) || !finiteValue(double2Low(der))
+        || !finiteValue(double2High(cur)) || !finiteValue(double2High(der)))
+        return false;
+    currentOut = cur;
+    derivativeOut = der;
+    return true;
+}
+#endif
+
 bool followerResidualCurrent(
     const FollowerPair& thermalJunction, const FollowerPair& collectorScale,
     FollowerPair& current, FollowerPair& derivative) noexcept
 {
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD) && !defined(YOUKNOW_WORK_AUDIT)
-    const double y0 = thermalJunction[0];
-    const double y1 = thermalJunction[1];
-    if (finiteValue(y0) && finiteValue(y1)
-        && inlineAbs(y0) <= 0.25 && inlineAbs(y1) <= 0.25)
+    const Double2 y = double2Pack(thermalJunction[0], thermalJunction[1]);
+    if (!protocodus::dsp::math::AnyMagBitsExceed(y, 0x3fd0000000000000ull))
     {
-        const Double2::Lanes y = double2Pack(y0, y1).v;
-        const Double2::Lanes squared = y * y;
-        const Double2::Lanes remainder = squared * ((double2Splat(0.5).v + y * double2Splat(1.0 / 6.0).v)
-            + squared * ((double2Splat(1.0 / 24.0).v + y * double2Splat(1.0 / 120.0).v)
-            + squared * ((double2Splat(1.0 / 720.0).v + y * double2Splat(1.0 / 5040.0).v)
-            + squared * ((double2Splat(1.0 / 40320.0).v + y * double2Splat(1.0 / 362880.0).v)
-            + squared * ((double2Splat(1.0 / 3628800.0).v + y * double2Splat(1.0 / 39916800.0).v)
-            + squared * double2Splat(1.0 / 479001600.0).v)))));
-        const Double2::Lanes exponentialMinusOne = y + remainder;
-        const Double2::Lanes scale = double2Load(collectorScale.data()).v;
-        const Double2 cur { scale * remainder };
-        const Double2 der { scale * exponentialMinusOne };
+        const Double2 y2 = y * y;
+        const Double2 c01 = Double2::Splat(0.5) + y * Double2::Splat(1.0 / 6.0);
+        const Double2 c23 = Double2::Splat(1.0 / 24.0) + y * Double2::Splat(1.0 / 120.0);
+        const Double2 c45 = Double2::Splat(1.0 / 720.0) + y * Double2::Splat(1.0 / 5040.0);
+        const Double2 c67 = Double2::Splat(1.0 / 40320.0) + y * Double2::Splat(1.0 / 362880.0);
+        const Double2 c89 = Double2::Splat(1.0 / 3628800.0) + y * Double2::Splat(1.0 / 39916800.0);
+        const Double2 c10 = Double2::Splat(1.0 / 479001600.0);
+        const Double2 y4 = y2 * y2;
+        const Double2 y8 = y4 * y4;
+        const Double2 low = double2MulAdd(c01, y2, c23);
+        const Double2 mid = double2MulAdd(c45, y2, c67);
+        const Double2 high = double2MulAdd(c89, y2, c10);
+        const Double2 remainder = y2 * double2MulAdd(double2MulAdd(low, y4, mid), y8, high);
+        const Double2 scale = double2Load(collectorScale.data());
+        const Double2 cur = scale * remainder;
+        const Double2 der = scale * (y + remainder);
+        if (finiteValue(double2Low(cur)) && finiteValue(double2Low(der))
+            && finiteValue(double2High(cur)) && finiteValue(double2High(der)))
+        {
+            double2Store(current.data(), cur);
+            double2Store(derivative.data(), der);
+            return true;
+        }
+    }
+    else if (!protocodus::dsp::math::AnyMagBitsExceed(y, 0x4054000000000000ull))
+    {
+        const Double2 expm1 = protocodus::dsp::math::Expm1(y);
+        const Double2 scale = double2Load(collectorScale.data());
+        const Double2 cur = scale * (expm1 - y);
+        const Double2 der = scale * expm1;
         if (finiteValue(double2Low(cur)) && finiteValue(double2Low(der))
             && finiteValue(double2High(cur)) && finiteValue(double2High(der)))
         {
@@ -1598,6 +1671,147 @@ bool solveFollowerJunctionsPrepared(
                                                inlineAbs(junction[1])));
 }
 
+std::array<bool, 2> solveFollowerJunctionsPairPrepared(
+    const FollowerPair& collectorScale,
+    const FollowerPairMatrix& coupling,
+    const std::array<Double2, 2>& baseP,
+    FollowerPair& juncA,
+    FollowerPair& curA,
+    std::uint32_t& maxIterA,
+    FollowerPair& juncB,
+    FollowerPair& curB,
+    std::uint32_t& maxIterB) noexcept
+{
+    constexpr unsigned iterationLimit = 20;
+    constexpr double tolerance = 2.0e-12;
+    const Double2 c00 = Double2::Splat(coupling[0][0]);
+    const Double2 c01 = Double2::Splat(coupling[0][1]);
+    const Double2 c10 = Double2::Splat(coupling[1][0]);
+    const Double2 c11 = Double2::Splat(coupling[1][1]);
+    const Double2 one = Double2::Splat(1.0);
+
+    Double2 y0 = double2Pack(juncA[0], juncB[0]);
+    Double2 y1 = double2Pack(juncA[1], juncB[1]);
+    Double2 q0 {}, q1 {}, d0 {}, d1 {}, e0 {}, e1 {};
+    if (!followerResidualCurrentPortPair(y0, collectorScale[0], q0, d0)
+        || !followerResidualCurrentPortPair(y1, collectorScale[1], q1, d1))
+    {
+        const FollowerPair baseA {{ double2Low(baseP[0]), double2Low(baseP[1]) }};
+        const FollowerPair baseB {{ double2High(baseP[0]), double2High(baseP[1]) }};
+        return {
+            solveFollowerJunctionsPrepared(collectorScale, coupling, baseA, juncA, curA, maxIterA),
+            solveFollowerJunctionsPrepared(collectorScale, coupling, baseB, juncB, curB, maxIterB)
+        };
+    }
+    e0 = y0 - baseP[0] - c00 * q0 - c01 * q1;
+    e1 = y1 - baseP[1] - c10 * q0 - c11 * q1;
+    double normA = std::max(inlineAbs(double2Low(e0)), inlineAbs(double2Low(e1)));
+    double normB = std::max(inlineAbs(double2High(e0)), inlineAbs(double2High(e1)));
+    bool convA = false;
+    bool convB = false;
+
+    const auto commitDone = [&]() noexcept {
+        if (convA)
+        {
+            juncA = {{ double2Low(y0), double2Low(y1) }};
+            curA = {{ double2Low(q0), double2Low(q1) }};
+        }
+        if (convB)
+        {
+            juncB = {{ double2High(y0), double2High(y1) }};
+            curB = {{ double2High(q0), double2High(q1) }};
+        }
+    };
+    const auto finishRemaining = [&]() noexcept -> std::array<bool, 2> {
+        commitDone();
+        bool okA = convA;
+        bool okB = convB;
+        if (!okA)
+        {
+            const FollowerPair baseA {{ double2Low(baseP[0]), double2Low(baseP[1]) }};
+            juncA = {{ double2Low(y0), double2Low(y1) }};
+            okA = solveFollowerJunctionsPrepared(collectorScale, coupling, baseA, juncA, curA, maxIterA);
+        }
+        if (!okB)
+        {
+            const FollowerPair baseB {{ double2High(baseP[0]), double2High(baseP[1]) }};
+            juncB = {{ double2High(y0), double2High(y1) }};
+            okB = solveFollowerJunctionsPrepared(collectorScale, coupling, baseB, juncB, curB, maxIterB);
+        }
+        return { okA, okB };
+    };
+
+    for (unsigned iteration = 0; iteration < iterationLimit; ++iteration)
+    {
+        if (!convA)
+        {
+            maxIterA = std::max(maxIterA, iteration + 1);
+            if (normA <= tolerance * (1.0 + std::max(inlineAbs(double2Low(y0)), inlineAbs(double2Low(y1)))))
+                convA = true;
+        }
+        if (!convB)
+        {
+            maxIterB = std::max(maxIterB, iteration + 1);
+            if (normB <= tolerance * (1.0 + std::max(inlineAbs(double2High(y0)), inlineAbs(double2High(y1)))))
+                convB = true;
+        }
+        if (convA && convB)
+        {
+            commitDone();
+            return { true, true };
+        }
+
+        const Double2 a = one - c00 * d0;
+        const Double2 b = -(c01 * d1);
+        const Double2 c = -(c10 * d0);
+        const Double2 d = one - c11 * d1;
+        const Double2 det = a * d - b * c;
+        const double detA = double2Low(det);
+        const double detB = double2High(det);
+        if ((!convA && (!finiteValue(normA) || !finiteValue(detA) || inlineAbs(detA) < 1.0e-18))
+            || (!convB && (!finiteValue(normB) || !finiteValue(detB) || inlineAbs(detB) < 1.0e-18)))
+            return finishRemaining();
+
+        const Double2 step0 = (d * e0 - b * e1) / det;
+        const Double2 step1 = (a * e1 - c * e0) / det;
+        const double maxStepA = convA ? 0.0 : std::max(inlineAbs(double2Low(step0)), inlineAbs(double2Low(step1)));
+        const double maxStepB = convB ? 0.0 : std::max(inlineAbs(double2High(step0)), inlineAbs(double2High(step1)));
+        const double dampA = maxStepA > 8.0 ? 8.0 / maxStepA : 1.0;
+        const double dampB = maxStepB > 8.0 ? 8.0 / maxStepB : 1.0;
+        const Double2 damp = double2Pack(convA ? 0.0 : dampA, convB ? 0.0 : dampB);
+        const Double2 trialY0 = y0 - damp * step0;
+        const Double2 trialY1 = y1 - damp * step1;
+        Double2 tq0 {}, tq1 {}, td0 {}, td1 {};
+        if (!followerResidualCurrentPortPair(trialY0, collectorScale[0], tq0, td0)
+            || !followerResidualCurrentPortPair(trialY1, collectorScale[1], tq1, td1))
+            return finishRemaining();
+
+        const Double2 te0 = trialY0 - baseP[0] - c00 * tq0 - c01 * tq1;
+        const Double2 te1 = trialY1 - baseP[1] - c10 * tq0 - c11 * tq1;
+        const double tNormA = std::max(inlineAbs(double2Low(te0)), inlineAbs(double2Low(te1)));
+        const double tNormB = std::max(inlineAbs(double2High(te0)), inlineAbs(double2High(te1)));
+        if ((!convA && !(tNormA < normA)) || (!convB && !(tNormB < normB)))
+            return finishRemaining();
+
+        y0 = trialY0; y1 = trialY1;
+        q0 = tq0; q1 = tq1;
+        d0 = td0; d1 = td1;
+        e0 = te0; e1 = te1;
+        if (!convA) normA = tNormA;
+        if (!convB) normB = tNormB;
+    }
+    if (!convA)
+        convA = normA <= tolerance * (1.0 + std::max(inlineAbs(double2Low(y0)), inlineAbs(double2Low(y1))));
+    if (!convB)
+        convB = normB <= tolerance * (1.0 + std::max(inlineAbs(double2High(y0)), inlineAbs(double2High(y1))));
+    if (convA && convB)
+    {
+        commitDone();
+        return { true, true };
+    }
+    return finishRemaining();
+}
+
 std::array<bool, 2> advanceExactSupportPair(
     std::array<Double2, 6>& stateP,
     const Chorus::SupportChain::ExactTransition& transition,
@@ -1827,26 +2041,46 @@ void processOutputSupportPair(
 
         FollowerPair newCurA {};
         FollowerPair newCurB {};
-        if (aliveA)
+        if (aliveA && aliveB && (cubicA == cubicB))
         {
-            const FollowerPair baseA {{ double2Low(bp[0]), double2Low(bp[1]) }};
-            if (!solveFollowerJunctionsPrepared(
-                    collectorScale, cubicA ? cubicCoupling : linearCoupling,
-                    baseA, juncA, newCurA, histA.maximumIterations))
+            const auto solved = solveFollowerJunctionsPairPrepared(
+                collectorScale, cubicA ? cubicCoupling : linearCoupling,
+                bp, juncA, newCurA, histA.maximumIterations,
+                juncB, newCurB, histB.maximumIterations);
+            if (!solved[0])
             {
                 failLane(histA);
                 aliveA = false;
             }
-        }
-        if (aliveB)
-        {
-            const FollowerPair baseB {{ double2High(bp[0]), double2High(bp[1]) }};
-            if (!solveFollowerJunctionsPrepared(
-                    collectorScale, cubicB ? cubicCoupling : linearCoupling,
-                    baseB, juncB, newCurB, histB.maximumIterations))
+            if (!solved[1])
             {
                 failLane(histB);
                 aliveB = false;
+            }
+        }
+        else
+        {
+            if (aliveA)
+            {
+                const FollowerPair baseA {{ double2Low(bp[0]), double2Low(bp[1]) }};
+                if (!solveFollowerJunctionsPrepared(
+                        collectorScale, cubicA ? cubicCoupling : linearCoupling,
+                        baseA, juncA, newCurA, histA.maximumIterations))
+                {
+                    failLane(histA);
+                    aliveA = false;
+                }
+            }
+            if (aliveB)
+            {
+                const FollowerPair baseB {{ double2High(bp[0]), double2High(bp[1]) }};
+                if (!solveFollowerJunctionsPrepared(
+                        collectorScale, cubicB ? cubicCoupling : linearCoupling,
+                        baseB, juncB, newCurB, histB.maximumIterations))
+                {
+                    failLane(histB);
+                    aliveB = false;
+                }
             }
         }
 
@@ -3653,6 +3887,24 @@ void Chorus::advanceMuteDrive(bool commandMute) noexcept
 {
     if (clockMuteEnabled_)
     {
+        const auto same = [](double a, double b) noexcept {
+            return a == b && signBit(a) == signBit(b);
+        };
+        auto& fixed = clockMuteFixedPoint_;
+        if (fixed.valid && fixed.commandMute == commandMute && fixed.finiteTr5 == finiteTr5DriveEnabled_
+            && fixed.finiteMute == finiteMuteDriveEnabled_ && same(fixed.node, muteDriveNodeVolts_)
+            && same(fixed.hold, muteDriveHoldVolts_) && same(fixed.clock, clockMuteVolts_))
+        {
+            if (fixed.finiteMute)
+            {
+                muteGateDriveVolts_ = fixed.gateDrive;
+                muteGateVolts_ = fixed.gate;
+                wetInputConductanceRatio_ = fixed.conductanceRatio;
+            }
+            muteDriveMuted_ = fixed.muted;
+            clocksStopped_ = fixed.stopped;
+            return;
+        }
         advanceClockMuteDrive(commandMute);
         return;
     }

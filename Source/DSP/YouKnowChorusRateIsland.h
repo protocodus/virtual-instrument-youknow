@@ -136,29 +136,47 @@ struct ChorusRateIsland
             out[0] = recent[-halfDelay];
             if (kernel.factor == 4)
             {
-                double d1 = 0.0, d2 = 0.0, d3 = 0.0;
-                for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; ++tap)
+                Double2 d12Even = Double2::Splat(0.0);
+                Double2 d12Odd = Double2::Splat(0.0);
+                double d3Even = 0.0;
+                double d3Odd = 0.0;
+                for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; tap += 2)
                 {
-                    const double x = recent[-tap];
-                    const auto t = static_cast<std::size_t>(tap);
-                    d1 += kernel.interpolation[1][t] * x;
-                    d2 += kernel.interpolation[2][t] * x;
-                    d3 += kernel.interpolation[3][t] * x;
+                    const auto t0 = static_cast<std::size_t>(tap);
+                    const auto t1 = static_cast<std::size_t>(tap + 1);
+                    const Double2 x0 = Double2::Splat(recent[-tap]);
+                    const Double2 x1 = Double2::Splat(recent[-(tap + 1)]);
+                    d12Even = double2MulAdd(
+                        d12Even,
+                        double2Pack(kernel.interpolation[1][t0], kernel.interpolation[2][t0]),
+                        x0);
+                    d12Odd = double2MulAdd(
+                        d12Odd,
+                        double2Pack(kernel.interpolation[1][t1], kernel.interpolation[2][t1]),
+                        x1);
+                    d3Even += kernel.interpolation[3][t0] * recent[-tap];
+                    d3Odd += kernel.interpolation[3][t1] * recent[-(tap + 1)];
                 }
-                out[1] = d1;
-                out[2] = d2;
-                out[3] = d3;
+                const Double2 d12 = d12Even + d12Odd;
+                out[1] = double2Low(d12);
+                out[2] = double2High(d12);
+                out[3] = d3Even + d3Odd;
             }
             else
             {
                 for (int phase = 1; phase < kernel.factor; ++phase)
                 {
-                    double d = 0.0;
-                    for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; ++tap)
-                        d += kernel.interpolation[static_cast<std::size_t>(phase)]
-                                                 [static_cast<std::size_t>(tap)]
-                            * recent[-tap];
-                    out[static_cast<std::size_t>(phase)] = d;
+                    const auto& interp = kernel.interpolation[static_cast<std::size_t>(phase)];
+                    Double2 acc = Double2::Splat(0.0);
+                    for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; tap += 2)
+                    {
+                        const Double2 c = double2Pack(
+                            interp[static_cast<std::size_t>(tap)],
+                            interp[static_cast<std::size_t>(tap + 1)]);
+                        const Double2 x = double2Pack(recent[-tap], recent[-(tap + 1)]);
+                        acc = double2MulAdd(acc, c, x);
+                    }
+                    out[static_cast<std::size_t>(phase)] = double2Low(acc) + double2High(acc);
                 }
             }
         };
@@ -168,13 +186,17 @@ struct ChorusRateIsland
             if (sideActive)
                 reconstructRing(recentSide, sideDrives);
         }
+        Controls sideControl {};
+        if (sideActive)
+            sideControl = delayed;
         for (int phase=0; phase<kernel.factor; ++phase)
         {
-            Controls phaseControl = delayed;
-            if (sideActive)
-                phaseControl.stereoSide = static_cast<float>(sideDrives[static_cast<std::size_t>(phase)]);
+            const Controls& activeControl = sideActive
+                ? (sideControl.stereoSide = static_cast<float>(sideDrives[static_cast<std::size_t>(phase)]),
+                   sideControl)
+                : delayed;
             const auto result = ready
-                ? process(static_cast<float>(drives[static_cast<std::size_t>(phase)]), phaseControl)
+                ? process(static_cast<float>(drives[static_cast<std::size_t>(phase)]), activeControl)
                 : Result {};
             const auto slot = static_cast<std::size_t>((outputWrite+phase)&om);
             outputs[0][slot] = outputs[0][slot+outputSize] = result.left;
