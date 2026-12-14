@@ -61,10 +61,22 @@ struct OtaShotNoise {
         [[nodiscard]] double next() noexcept { return rng.Gaussian(); }
         void skip(std::uint64_t count) noexcept { rng.Skip(count); }
     };
-    [[nodiscard]] static Matrix multiply(const Matrix&a,const Matrix&b) noexcept {
+    [[nodiscard]] static YOUKNOW_OTA_ALWAYS_INLINE Matrix multiply(const Matrix&a,const Matrix&b) noexcept {
         Matrix c{};
-        for(std::size_t i=0;i<4;++i)for(std::size_t j=0;j<4;++j)
-            for(std::size_t k=0;k<4;++k)c[i][j]+=a[i][k]*b[k][j];
+        for(std::size_t i=0;i<4;++i) {
+            const Double2 a0=double2Splat(a[i][0]);
+            const Double2 a1=double2Splat(a[i][1]);
+            const Double2 a2=double2Splat(a[i][2]);
+            const Double2 a3=double2Splat(a[i][3]);
+            Double2 r0=double2MulAdd(a0*double2Load(b[0].data()),a1,double2Load(b[1].data()));
+            Double2 r1=double2MulAdd(a0*double2Load(b[0].data()+2),a1,double2Load(b[1].data()+2));
+            r0=double2MulAdd(r0,a2,double2Load(b[2].data()));
+            r1=double2MulAdd(r1,a2,double2Load(b[2].data()+2));
+            r0=double2MulAdd(r0,a3,double2Load(b[3].data()));
+            r1=double2MulAdd(r1,a3,double2Load(b[3].data()+2));
+            double2Store(c[i].data(),r0);
+            double2Store(c[i].data()+2,r1);
+        }
         return c;
     }
     [[nodiscard]] static Matrix transpose(const Matrix&a) noexcept {

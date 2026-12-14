@@ -13267,13 +13267,59 @@ float YouKnowEngine::applyVoiceFilterShotNoise(
     // Reuse the already qualified pair kernel on the shipped numerical
     // path (absolute tanh error <=4.31e-7); Exact uses FastMath::Tanh (2 ulp
     // of libm). Noise density introduces no differently voiced saturation.
-    const auto pair=[fast=(local ? context->tanhMode : activeParameters_.vcfTanhMode)!=VcfTanhMode::Exact](double x) {
+    const bool fast=(local ? context->tanhMode : activeParameters_.vcfTanhMode)!=VcfTanhMode::Exact;
+    const auto pair=[fast](double x) {
         return fast?polyZonedTanhImpl(x):protocodus::dsp::math::Tanh(x);
     };
+    const double invH = 1.0 / h;
     const double resY=pair((midpoint[3]
         -filter.inputCompensationCoefficient*frame.shotNoiseInput
         +filter.resonanceOffsetVolts)/loopH);
-    double previous=frame.shotNoiseInput-frame.shotNoiseFeedback*loopH*resY;
+    const std::array<double,4> previousVolts {
+        frame.shotNoiseInput-frame.shotNoiseFeedback*loopH*resY,
+        midpoint[0], midpoint[1], midpoint[2]
+    };
+    std::array<double,4> stageArgs {};
+    std::array<double,4> earlyArgs {};
+    for (std::size_t i=0;i<4;++i)
+    {
+        stageArgs[i]=(previousVolts[i]-midpoint[i]+filter.offsetVoltage[i])*invH;
+        earlyArgs[i]=midpoint[i]*invH;
+    }
+    std::array<double,4> stageY {};
+    std::array<double,4> earlyYs {};
+    if (fast)
+    {
+        const Double2 y01 = protocodus::dsp::math::TanhFast(double2Load(stageArgs.data()));
+        const Double2 y23 = protocodus::dsp::math::TanhFast(double2Load(stageArgs.data() + 2));
+        double2Store(stageY.data(), y01);
+        double2Store(stageY.data() + 2, y23);
+        if (cubicEarly)
+        {
+            const auto cubicEarly2 = [](Double2 v) noexcept {
+                const Double2 scaled = v * double2Splat(-(4.0 / 27.0));
+                const Double2 poly = v * double2MulAdd(double2Splat(1.0), scaled, v);
+                return protocodus::dsp::math::SelectGreater(
+                    double2Splat(1.5), protocodus::dsp::math::Abs(v),
+                    poly, protocodus::dsp::math::Copysign(double2Splat(1.0), v));
+            };
+            double2Store(earlyYs.data(), cubicEarly2(double2Load(earlyArgs.data())));
+            double2Store(earlyYs.data() + 2, cubicEarly2(double2Load(earlyArgs.data() + 2)));
+        }
+        else
+        {
+            double2Store(earlyYs.data(), protocodus::dsp::math::TanhFast(double2Load(earlyArgs.data())));
+            double2Store(earlyYs.data() + 2, protocodus::dsp::math::TanhFast(double2Load(earlyArgs.data() + 2)));
+        }
+    }
+    else
+    {
+        for (std::size_t i=0;i<4;++i)
+        {
+            stageY[i]=protocodus::dsp::math::Tanh(stageArgs[i]);
+            earlyYs[i]=cubicEarly?OtaCascade::cubicEarlyTanh(earlyArgs[i]):protocodus::dsp::math::Tanh(earlyArgs[i]);
+        }
+    }
     OtaShotNoise::Matrix jacobian {};
     OtaShotNoise::Vector diffusion {};
     double firstSlope=0;
@@ -13284,16 +13330,18 @@ float YouKnowEngine::applyVoiceFilterShotNoise(
     // does not establish a different control-tail current or excess-noise
     // amplitude; only the declared bare-pair collector term is generated.
     const double tail=frame.shotNoiseOmega*rate*240.0e-12*h;
+    const double earlyAmount=has(VoiceFilterIslandContext::Early, activeParameters_.enableVcfEarlyEffect)
+        ? otaEarlyEffectCoefficient*character : 0;
+    constexpr double inv2NominalCSq = 1.0 / (2.0 * 240.0e-12 * 240.0e-12);
+    const double diffusionScale = inverseRate * inv2NominalCSq;
     for (std::size_t i=0;i<4;++i)
     {
-        const double y=pair((previous-midpoint[i]+filter.offsetVoltage[i])/h);
+        const double y=stageY[i];
         const double sensitivity=std::max(0.0,1-y*y);
         const double omegaDt=frame.shotNoiseOmega*filter.gScale[i];
-        const double c=240.0e-12/filter.gScale[i];
-        const double earlyAmount=has(VoiceFilterIslandContext::Early, activeParameters_.enableVcfEarlyEffect)
-            ? otaEarlyEffectCoefficient*character : 0;
-        const double earlyArgument=midpoint[i]/h;
-        const double earlyY=cubicEarly?OtaCascade::cubicEarlyTanh(earlyArgument):pair(earlyArgument);
+        const double gScaleSq=static_cast<double>(filter.gScale[i])*static_cast<double>(filter.gScale[i]);
+        const double earlyArgument=earlyArgs[i];
+        const double earlyY=earlyYs[i];
         const double earlySlope=cubicEarly
             ? std::max(0.0,1-(4.0/9.0)*earlyArgument*earlyArgument) : 1-earlyY*earlyY;
         const double early=1+earlyAmount*earlyY;
@@ -13304,8 +13352,7 @@ float YouKnowEngine::applyVoiceFilterShotNoise(
         // Single-sided current PSD divided by2*C^2 is the SDE diffusion;
         // covariance() expects its integral over this physical interval.
         diffusion[i]=OtaShotNoise::currentPsd(tail,y)
-            *inverseRate/(2*c*c);
-        previous=midpoint[i];
+            *(diffusionScale*gScaleSq);
     }
     // Resonance OTA output current reaches the first stage through the 68k
     // summing resistor, BEFORE that stage's pair. Its own quiet-tail noise
