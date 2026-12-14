@@ -81,9 +81,8 @@ see [local listening renders](#local-listening-renders).
   Lazy RK4-pair node build + constant-control `OtaCascade` RK4 fast path,
   constant-trajectory island fast path + pairing idle physical cards on the
   island path (`hasLiveAudioCell`), `Double2` paired chorus support/follower
-  stepping, unrolled 4-partial `VoiceVcaAntialias` / `ChorusRateIsland`
-  symmetric FIR decimation (+ `stereoSide` polyphase support), gain-0 early
-  return + exact `+0.0f` closed-ring `VoiceVcaAntialias::zeroLocalOutputs`
+  stepping, unrolled 4-partial `ChorusRateIsland` FIR decimation (+ `stereoSide`
+  polyphase support), gain-0 early return + exact `+0.0f` closed-ring `VoiceVcaAntialias::zeroLocalOutputs`
   short-circuits, and closed-VCA `finishInterval` /
   `applyVoiceFilterShotNoise` RNG `skip` chronology preservation. See
   [1.5.0 CPU Benchmarks](Docs/benchmarks/1.5.0-cpu.md) for reproducible `1×`
@@ -1894,13 +1893,13 @@ one internal-grid step per sample, as on the direct path, and its noise
 streams keep their chronology until a note wakes it. In `1.5.0`, lazy RK4-pair
 node build and constant-control `OtaCascade` RK4 fast paths, constant-trajectory
 island fast paths plus pairing idle physical cards (`hasLiveAudioCell`),
-unrolled 4-partial symmetric FIR decimation (+ `stereoSide` polyphase support),
-gain-0 early return with closed-ring `VoiceVcaAntialias::zeroLocalOutputs`
+unrolled 4-partial `ChorusRateIsland` FIR decimation (+ `stereoSide` polyphase
+support), gain-0 early return with closed-ring `VoiceVcaAntialias::zeroLocalOutputs`
 short-circuits, closed-VCA `finishInterval` / `applyVoiceFilterShotNoise` RNG
 `skip` chronology preservation, and `Double2` paired chorus support/follower
 stepping reduce CPU while preserving active audio to `<= -130 dB` (1 float ULP /
-`-129.85 dB` on 192 kHz paired chorus; float-addition reassociation in 4-partial
-FIR reductions) and keeping the `120`-sample latency report unchanged. See
+`-129.85 dB` on 192 kHz paired chorus; float-addition reassociation in
+`ChorusRateIsland`'s 4-partial FIR reduction) and keeping the `120`-sample latency report unchanged. See
 [1.5.0 CPU Benchmarks](Docs/benchmarks/1.5.0-cpu.md)
 (`YouKnow.CpuBudget` passes its `9.2×` U7 target at `1.0151×–1.1706×` while
 printing non-failing U12 worst-block ceiling warnings on all 16 `4×` runs). The

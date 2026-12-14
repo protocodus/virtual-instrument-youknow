@@ -44,15 +44,16 @@ MIDI Channel Pressure (`setChannelAftertouch`, cleared on `reset()`,
 
 Reduced CPU load while keeping active audio within `<= -130 dB` (`1` float ULP
 / `−129.85 dB` on `192 kHz` paired `Double2` chorus vs scalar `Line::process`;
-floating-point addition reassociation in 4-lane symmetric FIR decimators) and
-preserving `120`-sample latency at 48 kHz (`7562f97` + `swarm/opus-fixes`):
+floating-point addition reassociation in `ChorusRateIsland`'s 4-partial FIR
+decimator) and preserving `120`-sample latency at 48 kHz (`7562f97` +
+`swarm/opus-fixes`):
 
 - **Constant-control/trajectory fast paths, `Double2` chorus, unrolled FIR & RNG chronology.**
   Lazy RK4-pair node build + constant-control `OtaCascade` RK4 fast path,
   constant-trajectory island fast path + pairing idle physical cards on the
-  island path (`hasLiveAudioCell`), unrolled 4-partial island /
-  `VoiceVcaAntialias` symmetric FIR decimation (+ `stereoSide` polyphase
-  support), `Double2` paired chorus support/follower stepping, gain-0 early
+  island path (`hasLiveAudioCell`), unrolled 4-partial `ChorusRateIsland` FIR
+  decimation (+ `stereoSide` polyphase support), `Double2` paired chorus
+  support/follower stepping, gain-0 early
   return (`VoiceVcaAntialias::zeroLocalOutputs` closed-ring short-circuits),
   and closed-VCA `finishInterval` / `applyVoiceFilterShotNoise`
   `OtaShotNoise::Random::skip` chronology preservation. See
