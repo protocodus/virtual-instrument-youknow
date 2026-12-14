@@ -3304,6 +3304,30 @@ private:
             float& firstOutput, float& secondOutput,
             const ControlTrajectory* firstTrajectory,
             const ControlTrajectory* secondTrajectory) noexcept;
+        static void unpackSettledQuadStateAndControls(
+            const std::array<OtaCascade*, 4>& cascades,
+            const std::array<SettledLaneMeta, 4>& metas,
+            std::array<protocodus::dsp::math::Float4, 4>& state,
+            protocodus::dsp::math::Float4& resonanceCompensation,
+            protocodus::dsp::math::Float4& resonanceOffset,
+            std::array<protocodus::dsp::math::Float4, 4>& baseOffset,
+            std::array<protocodus::dsp::math::Float4, 4>& stageScale,
+            protocodus::dsp::math::Float4& h0Quad,
+            protocodus::dsp::math::Float4& inQuad,
+            protocodus::dsp::math::Float4& midQuad) noexcept;
+        static bool runSettledRk4Quad(
+            const std::array<OtaCascade*, 4>& cascades,
+            const std::array<SettledLaneMeta, 4>& metas,
+            Tableau sharedTableau,
+            bool applyEarlyEffect, double earlyAmountDouble,
+            std::array<float, 4>& outputs,
+            const std::array<const ControlTrajectory*, 4>* trajectories) noexcept;
+        static bool runSettledMersonQuad(
+            const std::array<OtaCascade*, 4>& cascades,
+            const std::array<SettledLaneMeta, 4>& metas,
+            bool applyEarlyEffect, double earlyAmountDouble,
+            std::array<float, 4>& outputs,
+            const std::array<const ControlTrajectory*, 4>* trajectories) noexcept;
         // Settled shipping intervals resolve to either one full RK4 step or
         // two half steps (RK4 or Merson). Check once and dispatch cleanly into
         // the matched two-lane SIMD solver without redoing lane validation.
@@ -3337,6 +3361,18 @@ private:
             float& firstOutput, float& secondOutput,
             const ControlTrajectory* firstTrajectory = nullptr,
             const ControlTrajectory* secondTrajectory = nullptr) noexcept;
+        // Four settled cards share one FP32 SIMD solve across RK4-full, RK4-half,
+        // or Merson-half when every lane resolves to the same tableau. A rejected
+        // group leaves every cascade and output sentinel unchanged.
+        static bool tryProcessSettledQuad(
+            const std::array<OtaCascade*, 4>& cascades,
+            const std::array<float, 4>& inputs,
+            const std::array<float, 4>& omegaSteps,
+            const std::array<float, 4>& feedbacks,
+            const std::array<float, 4>& headrooms,
+            bool enableEarlyEffect, float calibration,
+            std::array<float, 4>& outputs,
+            const std::array<const ControlTrajectory*, 4>* trajectories = nullptr) noexcept;
         // Four settled Merson cards share one FP32 SIMD solve, bounded by the
         // 10 uV scalar-error regression. A rejected group leaves every
         // cascade and output sentinel unchanged.
@@ -4191,6 +4227,9 @@ private:
     [[nodiscard]] std::array<float, 2> renderVoiceFilterIslandPair(
         Voice& first, const VoiceFilterFrame& firstFrame,
         Voice& second, const VoiceFilterFrame& secondFrame) noexcept;
+    [[nodiscard]] std::array<float, 4> renderVoiceFilterIslandQuad(
+        const std::array<Voice*, 4>& voices,
+        const std::array<const VoiceFilterFrame*, 4>& frames) noexcept;
     void restVoiceFilterIslandPair(
         Voice& first, const VoiceFilterFrame& firstFrame,
         Voice& second, const VoiceFilterFrame& secondFrame) noexcept;
