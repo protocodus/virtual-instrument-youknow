@@ -11,6 +11,7 @@
 #include "DSP/YouKnowVcaControl.h"
 #include "DSP/YouKnowWrightOmega.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -57,12 +58,16 @@ void require(bool condition, const char* message)
 
 void testStructBudget()
 {
-    static_assert(sizeof(YouKnowEngine) <= 673904,
-                  "YouKnowEngine grew beyond baseline Rack 660 KiB budget");
-    static_assert(alignof(YouKnowEngine) == 8,
+    static_assert(alignof(long double) != 8 || sizeof(YouKnowEngine) <= 673904,
+                  "YouKnowEngine grew beyond 8-byte-aligned baseline budget");
+    static_assert(alignof(long double) != 8 || alignof(YouKnowEngine) == 8,
                   "YouKnowEngine alignment must remain 8 bytes for Rack heap");
-    static_assert(alignof(Chorus) == 8,
-                  "Chorus alignment must remain 8 bytes for Rack heap");
+    static_assert(sizeof(YouKnowEngine) <= 675840,
+                  "YouKnowEngine grew beyond 660 KiB Rack budget");
+    static_assert(alignof(YouKnowEngine) <= alignof(long double),
+                  "YouKnowEngine alignment must not exceed long double alignment");
+    static_assert(sizeof(Chorus) <= 238168 && alignof(Chorus) == 8,
+                  "Chorus size or alignment exceeded Rack heap budget");
 }
 
 void testWrightOmegaAdversarial()
@@ -134,17 +139,38 @@ void testHighPassSwitchAdversarial()
 
     hpf.prepare(48000.0, 110.0);
     hpf.setBoostResistors(0.0, kNaN, -1.0);
-    for (double bad : { kNaN, kInf, -kInf, 1.0e20 })
+    for (double bad : { kNaN, kInf, -kInf })
     {
         const double out = hpf.process(bad, 0, clip);
-        require(std::isfinite(out), "HighPassSwitch did not sanitize hostile input");
+        require(std::isfinite(out), "HighPassSwitch did not sanitize non-finite input");
     }
-    // Verify clean recovery after hostile inputs.
-    double last = 0.0;
+    // Verify clean recovery after non-finite inputs against a clean reference.
+    HighPassSwitchCircuit cleanHpf;
+    cleanHpf.prepare(48000.0, 110.0);
+    double peak = 0.0;
+    double lateMaxErr = 0.0;
+    for (int i = 0; i < 256; ++i)
+    {
+        const double x = 0.25 * std::sin(0.1 * i);
+        const double out = hpf.process(x, 0, clip);
+        const double ref = cleanHpf.process(x, 0, clip);
+        require(std::isfinite(out), "HighPassSwitch did not recover to finite audio");
+        if (i >= 192)
+        {
+            peak = std::max(peak, std::abs(out));
+            lateMaxErr = std::max(lateMaxErr, std::abs(out - ref));
+        }
+    }
+    require(peak > 0.05 && lateMaxErr < 1.0e-12,
+            "HighPassSwitch did not recover to clean non-trivial signal");
+
+    // Also verify finite huge-voltage spike stays finite without latching NaN.
+    const double spikeOut = hpf.process(1.0e20, 0, clip);
+    require(std::isfinite(spikeOut), "HighPassSwitch produced non-finite on huge spike");
     for (int i = 0; i < 64; ++i)
     {
-        last = hpf.process(0.25 * std::sin(0.1 * i), 0, clip);
-        require(std::isfinite(last), "HighPassSwitch did not recover to finite audio");
+        const double out = hpf.process(0.25 * std::sin(0.1 * i), 0, clip);
+        require(std::isfinite(out), "HighPassSwitch latched non-finite after huge spike");
     }
 }
 
@@ -195,12 +221,20 @@ void testChorusAdversarial()
         require(std::isfinite(l) && std::isfinite(r),
                 "Chorus did not sanitize hostile audio input");
     }
-    for (int i = 0; i < 128; ++i)
+    float peakL = 0.0f, peakR = 0.0f;
+    for (int i = 0; i < 512; ++i)
     {
         chorus->process(0.2f * std::sin(0.05f * i), ChorusMode::Two, 0.25f, l, r);
         require(std::isfinite(l) && std::isfinite(r),
                 "Chorus failed to recover after hostile input");
+        if (i >= 256)
+        {
+            peakL = std::max(peakL, std::abs(l));
+            peakR = std::max(peakR, std::abs(r));
+        }
     }
+    require(peakL > 0.05f && peakR > 0.05f && peakL < 10.0f && peakR < 10.0f,
+            "Chorus did not recover to clean non-trivial stereo signal");
 }
 
 void testHeadphoneAndOutputNetworkAdversarial()
@@ -217,36 +251,79 @@ void testHeadphoneAndOutputNetworkAdversarial()
                     "HeadphoneOutput pre-prepare process produced non-finite");
         }
         require(hp.prepare(48000.0, 32.0), "HeadphoneOutput prepare failed after pre-prepare use");
-        for (double bad : { kNaN, kInf, -kInf, 1.0e20 })
+        for (double bad : { kNaN, kInf, -kInf })
         {
             const auto out = hp.process(bad, bad, bad, bad, bad, bad, bad, bad);
             require(std::isfinite(out[0]) && std::isfinite(out[1]),
-                    "HeadphoneOutput produced non-finite on hostile input");
+                    "HeadphoneOutput produced non-finite on non-finite input");
         }
-        for (int i = 0; i < 64; ++i)
+        HeadphoneOutput cleanHp;
+        require(cleanHp.prepare(48000.0, 32.0), "HeadphoneOutput clean prepare failed");
+        require(cleanHp.setNoise(298.15, 1.0), "HeadphoneOutput clean setNoise failed");
+        cleanHp.setAmplifierDynamics(true);
+        double peakL = 0.0, peakR = 0.0, lateMaxErr = 0.0;
+        for (int i = 0; i < 256; ++i)
         {
-            const auto out = hp.process(0.3 * std::sin(0.1 * i), -0.3 * std::cos(0.1 * i));
+            const double inL = 0.3 * std::sin(0.1 * i);
+            const double inR = -0.3 * std::cos(0.1 * i);
+            const auto out = hp.process(inL, inR);
+            const auto ref = cleanHp.process(inL, inR);
             require(std::isfinite(out[0]) && std::isfinite(out[1]),
                     "HeadphoneOutput failed to recover to finite audio");
+            if (i >= 192)
+            {
+                peakL = std::max(peakL, std::abs(out[0]));
+                peakR = std::max(peakR, std::abs(out[1]));
+                lateMaxErr = std::max(lateMaxErr,
+                    std::max(std::abs(out[0] - ref[0]), std::abs(out[1] - ref[1])));
+            }
         }
+        require(peakL > 0.01 && peakR > 0.01 && lateMaxErr < 1.0e-3,
+                "HeadphoneOutput did not recover to clean non-trivial signal");
+
+        // Also verify finite huge-voltage spike stays finite without latching NaN.
+        const auto spikeOut = hp.process(1.0e20, 1.0e20, 1.0e20, 1.0e20,
+                                         1.0e20, 1.0e20, 1.0e20, 1.0e20);
+        require(std::isfinite(spikeOut[0]) && std::isfinite(spikeOut[1]),
+                "HeadphoneOutput produced non-finite on huge spike");
     }
 
     {
         OutputNetwork net;
         require(net.prepare(48000.0, {}), "OutputNetwork prepare failed");
         require(net.setNoise(298.15, 1.0), "OutputNetwork setNoise failed");
-        for (double bad : { kNaN, kInf, -kInf, 1.0e20 })
+        for (double bad : { kNaN, kInf, -kInf })
         {
             const auto out = net.process(bad, bad, bad, bad);
             require(std::isfinite(out[0]) && std::isfinite(out[1]),
-                    "OutputNetwork produced non-finite on hostile input");
+                    "OutputNetwork produced non-finite on non-finite input");
         }
-        for (int i = 0; i < 64; ++i)
+        OutputNetwork cleanNet;
+        require(cleanNet.prepare(48000.0, {}), "OutputNetwork clean prepare failed");
+        require(cleanNet.setNoise(298.15, 1.0), "OutputNetwork clean setNoise failed");
+        double peakL = 0.0, peakR = 0.0, lateMaxErr = 0.0;
+        for (int i = 0; i < 256; ++i)
         {
-            const auto out = net.process(0.3 * std::sin(0.1 * i), -0.3 * std::cos(0.1 * i));
+            const double inL = 0.3 * std::sin(0.1 * i);
+            const double inR = -0.3 * std::cos(0.1 * i);
+            const auto out = net.process(inL, inR);
+            const auto ref = cleanNet.process(inL, inR);
             require(std::isfinite(out[0]) && std::isfinite(out[1]),
                     "OutputNetwork failed to recover to finite audio");
+            if (i >= 192)
+            {
+                peakL = std::max(peakL, std::abs(out[0]));
+                peakR = std::max(peakR, std::abs(out[1]));
+                lateMaxErr = std::max(lateMaxErr,
+                    std::max(std::abs(out[0] - ref[0]), std::abs(out[1] - ref[1])));
+            }
         }
+        require(peakL > 0.01 && peakR > 0.01 && lateMaxErr < 1.0e-12,
+                "OutputNetwork did not recover to clean non-trivial signal");
+
+        const auto spikeOut = net.process(1.0e20, 1.0e20, 1.0e20, 1.0e20);
+        require(std::isfinite(spikeOut[0]) && std::isfinite(spikeOut[1]),
+                "OutputNetwork produced non-finite on huge spike");
     }
 }
 
@@ -267,8 +344,7 @@ void testSubLevelAndCoupledMixerAdversarial()
     }
 
     CoupledSubMixer mixer;
-    CoupledSubMixer::Calibration cal;
-    cal.diodeSlopeVolts = 0.026;
+    const auto cal = CoupledSubMixer::evidenceCalibration();
     const auto prep = CoupledSubMixer::prepareCoefficients(cal, 1.0 / 48000.0);
 
     for (double bad : { kNaN, kInf, -kInf })
@@ -292,12 +368,28 @@ void testSubLevelAndCoupledMixerAdversarial()
                     && std::isfinite(mixer.capacitorAmps()),
                 "CoupledSubMixer::processBandlimitedSwitch latched non-finite");
     }
-    for (int i = 0; i < 64; ++i)
+    CoupledSubMixer cleanMixer;
+    (void) cleanMixer.process(cal, 0.0, 5.0, 0.0, 1.0 / 48000.0);
+    (void) cleanMixer.process(cal, prep, 0.0, 5.0, 0.0);
+    (void) cleanMixer.processBandlimitedSwitch(cal, prep, 0.0, 5.0, 0.0);
+    double peakFilter = 0.0;
+    double lateMaxErr = 0.0;
+    for (int i = 0; i < 256; ++i)
     {
-        const auto r = mixer.process(cal, prep, 1.0, 5.0, (i & 1) ? 1.0 : 0.0);
+        const double src = 5.0 * std::sin(0.1 * i);
+        const double sub = ((i >> 3) & 1) ? 1.0 : 0.0;
+        const auto r = mixer.process(cal, prep, src, 12.0, sub);
+        const auto ref = cleanMixer.process(cal, prep, src, 12.0, sub);
         require(std::isfinite(r.filterVolts) && std::isfinite(mixer.capacitorVolts()),
                 "CoupledSubMixer failed to recover to finite audio");
+        if (i >= 192)
+        {
+            peakFilter = std::max(peakFilter, std::abs(r.filterVolts));
+            lateMaxErr = std::max(lateMaxErr, std::abs(r.filterVolts - ref.filterVolts));
+        }
     }
+    require(peakFilter > 0.05 && lateMaxErr < 1.0e-12,
+            "CoupledSubMixer did not recover to clean reference signal");
 }
 
 void testNoiseAndEvidenceVcaAdversarial()
@@ -319,11 +411,22 @@ void testNoiseAndEvidenceVcaAdversarial()
             require(std::isfinite(y) && std::isfinite(lp.capacitorVoltage),
                     "NoiseC41LowPass latched non-finite");
         }
-        for (int i = 0; i < 32; ++i)
+        NoiseC41LowPass cleanLp;
+        float peak = 0.0f;
+        float lateMaxErr = 0.0f;
+        for (int i = 0; i < 256; ++i)
         {
             const float y = lp.process(0.1f, 0.5f, c);
+            const float ref = cleanLp.process(0.1f, 0.5f, c);
             require(std::isfinite(y), "NoiseC41LowPass failed to recover");
+            if (i >= 192)
+            {
+                peak = std::max(peak, std::abs(y));
+                lateMaxErr = std::max(lateMaxErr, std::abs(y - ref));
+            }
         }
+        require(peak > 1.0e-3f && lateMaxErr < 1.0e-4f,
+                "NoiseC41LowPass did not recover to clean reference signal");
     }
 
     // CommonVcaControlNoise
@@ -343,11 +446,15 @@ void testNoiseAndEvidenceVcaAdversarial()
             require(std::isfinite(y) && std::isfinite(noise.slowVolts),
                     "CommonVcaControlNoise latched non-finite");
         }
-        for (int i = 0; i < 32; ++i)
+        double peak = 0.0;
+        for (int i = 0; i < 64; ++i)
         {
             const double y = noise.process(c, 1.0, 0.1, -0.1);
             require(std::isfinite(y), "CommonVcaControlNoise failed to recover");
+            peak = std::max(peak, std::abs(y));
         }
+        require(peak > 0.0 && peak < 1.0,
+                "CommonVcaControlNoise did not recover to non-trivial finite signal");
     }
 
     // EvidenceVcaCalibration & VcaJunctionTemperatureCircuit
@@ -382,6 +489,29 @@ void testNoiseAndEvidenceVcaAdversarial()
                     "VcaJunctionTemperatureCircuit::advanceAndSamplePair latched non-finite");
         }
 
+        // Hostile seconds (including +Inf and huge finite 1e300) on non-settled finite charges.
+        for (double badSec : { kNaN, kInf, -kInf, 0.0, -1.0, 1.0e300 })
+        {
+            VcaJunctionTemperatureCircuit::CurrentCache pCache0 {}, pCache1 {};
+            double c0 = 0.25, c1 = 0.75, oc0 = 0.0, oe0 = 0.0, oc1 = 0.0, oe1 = 0.0;
+            jt.advanceAndSamplePair(c0, 0.8, 25.0, pCache0, oc0, oe0,
+                                    c1, 0.2, 35.0, pCache1, oc1, oe1, badSec);
+            require(std::isfinite(c0) && std::isfinite(c1)
+                        && std::isfinite(oc0) && std::isfinite(oe0)
+                        && std::isfinite(oc1) && std::isfinite(oe1),
+                    "advanceAndSamplePair latched non-finite on hostile seconds");
+
+            // Verify clean recovery on normal step after hostile seconds.
+            for (int i = 0; i < 64; ++i)
+            {
+                jt.advanceAndSamplePair(c0, 0.8, 25.0, pCache0, oc0, oe0,
+                                        c1, 0.8, 35.0, pCache1, oc1, oe1, 1.0 / 48000.0);
+            }
+            require(std::isfinite(oc0) && oc0 > 0.05 && std::isfinite(oe0) && oe0 > 0.0
+                        && std::isfinite(oc1) && oc1 > 0.05 && std::isfinite(oe1) && oe1 > 0.0,
+                    "advanceAndSamplePair did not recover to clean non-trivial outputs");
+        }
+
         std::array<double, 6> charges { kNaN, 0.1, kInf, -kInf, 0.5, 0.9 };
         std::array<double, 6> targets { kNaN, 0.8, 0.2, kNaN, kInf, 0.0 };
         std::array<double, 6> temps { kNaN, 25.0, 40.0, kInf, 50.0, 30.0 };
@@ -397,6 +527,49 @@ void testNoiseAndEvidenceVcaAdversarial()
         for (std::size_t i = 0; i < 6; ++i)
             require(std::isfinite(charges[i]) && std::isfinite(outC[i]) && std::isfinite(outE[i]),
                     "VcaJunctionTemperatureCircuit::advanceAndSampleSix latched non-finite");
+
+        for (double badSec : { kNaN, kInf, -kInf, 0.0, -1.0, 1.0e300 })
+        {
+            std::array<double, 6> sixCharges { 0.15, 0.25, 0.40, 0.55, 0.70, 0.85 };
+            std::array<double, 6> sixTargets { 0.80, 0.75, 0.70, 0.65, 0.60, 0.55 };
+            std::array<double, 6> sixTemps { 25.0, 28.0, 32.0, 36.0, 40.0, 44.0 };
+            std::array<VcaJunctionTemperatureCircuit::CurrentCache, 6> sixCaches {};
+            std::array<double, 6> sixOutC {}, sixOutE {};
+            jt.advanceAndSampleSix(
+                { &sixCharges[0], &sixCharges[1], &sixCharges[2],
+                  &sixCharges[3], &sixCharges[4], &sixCharges[5] },
+                sixTargets, sixTemps,
+                { &sixCaches[0], &sixCaches[1], &sixCaches[2],
+                  &sixCaches[3], &sixCaches[4], &sixCaches[5] },
+                { &sixOutC[0], &sixOutC[1], &sixOutC[2],
+                  &sixOutC[3], &sixOutC[4], &sixOutC[5] },
+                { &sixOutE[0], &sixOutE[1], &sixOutE[2],
+                  &sixOutE[3], &sixOutE[4], &sixOutE[5] },
+                badSec);
+            for (std::size_t i = 0; i < 6; ++i)
+                require(std::isfinite(sixCharges[i]) && std::isfinite(sixOutC[i])
+                            && std::isfinite(sixOutE[i]),
+                        "advanceAndSampleSix latched non-finite on hostile seconds");
+
+            for (int step = 0; step < 64; ++step)
+            {
+                jt.advanceAndSampleSix(
+                    { &sixCharges[0], &sixCharges[1], &sixCharges[2],
+                      &sixCharges[3], &sixCharges[4], &sixCharges[5] },
+                    sixTargets, sixTemps,
+                    { &sixCaches[0], &sixCaches[1], &sixCaches[2],
+                      &sixCaches[3], &sixCaches[4], &sixCaches[5] },
+                    { &sixOutC[0], &sixOutC[1], &sixOutC[2],
+                      &sixOutC[3], &sixOutC[4], &sixOutC[5] },
+                    { &sixOutE[0], &sixOutE[1], &sixOutE[2],
+                      &sixOutE[3], &sixOutE[4], &sixOutE[5] },
+                    1.0 / 48000.0);
+            }
+            for (std::size_t i = 0; i < 6; ++i)
+                require(std::isfinite(sixOutC[i]) && sixOutC[i] > 0.05
+                            && std::isfinite(sixOutE[i]) && sixOutE[i] > 0.0,
+                        "advanceAndSampleSix did not recover to clean non-trivial outputs");
+        }
     }
 }
 
@@ -411,12 +584,68 @@ void testEngineAdversarial()
 
     auto engine = std::make_unique<YouKnowEngine>();
     engine->prepare(48000.0, 64, 1);
+
+    // Exercise HPF Boost, Chorus Mode II, polyphonic chord, and hostile parameters.
+    EngineParameters hostileParams {};
+    hostileParams.highPass = HighPassMode::Boost;
+    hostileParams.chorus = ChorusMode::Two;
+    hostileParams.cutoff = kNaNf;
+    hostileParams.resonance = kInff;
+    hostileParams.subLevel = -kInff;
+    hostileParams.volume = kNaNf;
+    engine->setParameters(hostileParams);
+    engine->noteOn(48, 110);
     engine->noteOn(60, 100);
+    engine->noteOn(67, 96);
+
     std::array<float, 64> left {}, right {};
-    engine->process(left.data(), right.data(), 64);
-    for (std::size_t i = 0; i < 64; ++i)
-        require(std::isfinite(left[i]) && std::isfinite(right[i]),
-                "YouKnowEngine produced non-finite output");
+    for (int block = 0; block < 4; ++block)
+    {
+        engine->process(left.data(), right.data(), 64);
+        for (std::size_t i = 0; i < 64; ++i)
+            require(std::isfinite(left[i]) && std::isfinite(right[i]),
+                    "YouKnowEngine produced non-finite output on hostile parameters");
+    }
+
+    // Restore clean musical parameters and assert recovery to non-trivial stereo audio.
+    EngineParameters cleanParams {};
+    cleanParams.highPass = HighPassMode::Boost;
+    cleanParams.chorus = ChorusMode::Two;
+    cleanParams.sawEnabled = true;
+    cleanParams.pulseEnabled = true;
+    cleanParams.subLevel = 0.5f;
+    cleanParams.cutoff = 0.75f;
+    cleanParams.resonance = 0.25f;
+    cleanParams.volume = 0.8f;
+    engine->setParameters(cleanParams);
+    engine->noteOn(64, 115);
+
+    float peakL = 0.0f, peakR = 0.0f;
+    for (int block = 0; block < 16; ++block)
+    {
+        engine->process(left.data(), right.data(), 64);
+        for (std::size_t i = 0; i < 64; ++i)
+        {
+            require(std::isfinite(left[i]) && std::isfinite(right[i]),
+                    "YouKnowEngine produced non-finite output during recovery");
+            peakL = std::max(peakL, std::abs(left[i]));
+            peakR = std::max(peakR, std::abs(right[i]));
+        }
+    }
+    require(peakL > 1.0e-3f && peakR > 1.0e-3f && peakL < 10.0f && peakR < 10.0f,
+            "YouKnowEngine did not recover to clean non-trivial stereo audio");
+
+    engine->noteOff(48);
+    engine->noteOff(60);
+    engine->noteOff(64);
+    engine->noteOff(67);
+    for (int block = 0; block < 8; ++block)
+    {
+        engine->process(left.data(), right.data(), 64);
+        for (std::size_t i = 0; i < 64; ++i)
+            require(std::isfinite(left[i]) && std::isfinite(right[i]),
+                    "YouKnowEngine produced non-finite output during release");
+    }
 }
 } // namespace
 

@@ -99,9 +99,9 @@ public:
             return control;
         const double dt = seconds / steps;
         const auto derivative = [this](double u, double target) {
-            const double safeU = safeUnitControl(u);
+            const double safeU = protocodus::dsp::math::IsFinite(u) ? u : 0.0;
             const double safeTarget = safeUnitControl(target);
-            const double position = safeU * tableSteps;
+            const double position = protocodus::dsp::math::Clamp(safeU, 0.0, 1.0) * tableSteps;
             const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(
                 static_cast<int>(position), tableSteps - 1));
             const double slope = differential_[index]
@@ -138,8 +138,8 @@ private:
         if (protocodus::dsp::math::Abs(target - u0) < 1.0e-14)
             return target;
         const auto derivative = [this, target](double u) {
-            const double safeU = safeUnitControl(u);
-            const double position = safeU * tableSteps;
+            const double safeU = protocodus::dsp::math::IsFinite(u) ? u : 0.0;
+            const double position = protocodus::dsp::math::Clamp(safeU, 0.0, 1.0) * tableSteps;
             const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(
                 static_cast<int>(position), tableSteps - 1));
             const double slope = differential_[index]

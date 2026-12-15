@@ -53,6 +53,23 @@ see [local listening renders](#local-listening-renders).
 
 ## Version history
 
+### 1.5.1 — 2026-12-15 — ProtocodusDSP v0.98.2 migration & adversarial DSP hardening
+
+- **ProtocodusDSP `v0.98.2` primitives migration.** Adapted shared math,
+  rate-island kernels, one-pole filters, linear solves, and RC hold helpers
+  onto `External/ProtocodusDSP` (`v0.98.2`, commit `21c3ce0`), with ULP-level
+  numerical differences on finite audio (`WrightOmega` reciprocal form,
+  `RateIslandKernel` `h * invSum`, `OnePole::StepLow`, `DecibelsToGain`,
+  per-column LU `matrixSolve`, and `RcHoldTrajectory::ThroughOnePole`) and
+  zero changes to circuit topology, latency, or Rack size/alignment budgets.
+- **Adversarial DSP hardening.** Guarded `NaN`/`±Inf`/huge-step inputs,
+  OOB and `float-cast-overflow` UB, pre-prepare divide-by-zero paths, and
+  denormal state flushing across `YouKnowEngine`, `Chorus`, `EvidenceVca`,
+  `VcaControl`, `HighPassSwitch`, `HeadphoneOutput`, `OutputNetwork`,
+  `CoupledSubMixer`, `SubLevelDiodeLaw`, `NoiseC41LowPass`, and
+  `CommonVcaControlNoise`, verified by `YouKnow.AdversarialHardening` under
+  Release, ASan+UBSan+`float-cast-overflow`, and dual-arch freestanding gates.
+
 ### 1.5.0 — 2026-12-14 — Asymmetric BBD transfer, balanced mixer prior, CPU optimizations, and expressive controls
 
 - **Asymmetric MN3009 serviced-bias BBD transfer (`ServicedBiasAsymmetric`).**
@@ -2439,11 +2456,11 @@ void state-restore API has no result for the wrapper to forward. Native
 Windows/Linux CI, actual DAW sessions, and signed installer installation and
 upgrade checks still need to pass for the release candidate being sold.
 
-Local builds default to `1.5.0-build.1`. To identify a local build, pass
+Local builds default to `1.5.1-build.1`. To identify a local build, pass
 `-DYOUKNOW_BUILD_NUMBER=42` (or a two-part number such as `42.2`) when configuring
 CMake. CI automatically uses the workflow's `GITHUB_RUN_NUMBER`; the configured
-number is saved in the build directory. The current host version is `1.5.0`,
-and its signed-release tag would be `v1.5.0`. Archive names and the
+number is saved in the build directory. The current host version is `1.5.1`,
+and its signed-release tag would be `v1.5.1`. Archive names and the
 About box include the build number; macOS bundle and installer build metadata
 carry it too.
 
@@ -2479,7 +2496,7 @@ tree, a dated release-history entry and a matching `v<version>` tag
 at HEAD. It validates prerequisites before a fresh universal build, then
 signs, notarizes and staples the installer. The installer includes the MIT
 license and dependency notices and requires macOS 11 or later. Version
-1.5.0 development packages remain distinct from a signed production release.
+1.5.1 development packages remain distinct from a signed production release.
 
 ### Local listening renders
 

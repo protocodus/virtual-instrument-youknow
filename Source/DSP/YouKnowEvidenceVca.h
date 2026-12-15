@@ -332,7 +332,8 @@ public:
             outControl1 = charge1 + EvidenceVcaCalibration::inputOhms * outEmitter1 / span_;
             return;
         }
-        if (!(seconds > 0.0) || settled0 || settled1
+        if (!protocodus::dsp::math::IsFinite(seconds) || !(seconds > 0.0)
+            || !(seconds <= 1.0e6) || settled0 || settled1
             || needsMultiStepCharge(charge0, clamped0, seconds, celsius0)
             || needsMultiStepCharge(charge1, clamped1, seconds, celsius1))
         {
@@ -394,7 +395,8 @@ public:
         std::array<double, 6> clamped {};
         std::array<bool, 6> settled {};
         bool allSettled = true;
-        bool anySettledOrMulti = !protocodus::dsp::math::IsFinite(seconds) || !(seconds > 0.0);
+        bool anySettledOrMulti = !protocodus::dsp::math::IsFinite(seconds)
+            || !(seconds > 0.0) || !(seconds <= 1.0e6);
         for (std::size_t i = 0; i < 6; ++i)
         {
             if (!protocodus::dsp::math::IsFinite(*charges[i]))
@@ -513,6 +515,19 @@ private:
         double& charge, double clampedTarget, double celsius, CurrentCache& cache,
         double& outControl, double& outEmitter, double nq, double em, double seconds) const noexcept
     {
+        if (!protocodus::dsp::math::IsFinite(nq) || !protocodus::dsp::math::IsFinite(em))
+        {
+            nq = 0.0;
+            em = emitterAmpsAtCharge(nq, celsius, &cache);
+            cache.settled = false;
+            charge = nq;
+            cache.lastCharge = nq;
+            cache.lastEmitter = em;
+            cache.lastValid = true;
+            outEmitter = em;
+            outControl = nq + EvidenceVcaCalibration::inputOhms * em / span_;
+            return;
+        }
         const auto same = [](double a, double b) noexcept {
             return a == b && (protocodus::dsp::math::BitsOf(a) >> 63) == (protocodus::dsp::math::BitsOf(b) >> 63);
         };

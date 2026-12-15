@@ -5,6 +5,23 @@ engineering choices are identified as such; neither turns an assumed parameter
 into a measured value. Remaining calibration limits stay under
 [known gaps](../README.md#known-gaps).
 
+## 2026-12-15 — ProtocodusDSP v0.98.2 adaptation & adversarial DSP hardening (1.5.1)
+
+Migrated shared DSP math, rate-island kernel normalization, one-pole filters,
+linear solves, and RC hold helpers onto `External/ProtocodusDSP` (`v0.98.2`,
+`21c3ce0`) and hardened all DSP modules against non-finite inputs, huge time
+steps, OOB/float-cast-overflow UB, pre-prepare divide-by-zero, and denormal
+state accumulation (`YouKnow.AdversarialHardening`):
+
+- **Accepted ULP-level finite-audio deltas (bumped `1.5.0` → `1.5.1`).**
+  Consolidating onto `ProtocodusDSP` introduces ULP-level differences on
+  ordinary finite inputs (`WrightOmega` `1/(1+1/y)` form, `RateIslandKernel`
+  `h * invSum`, `OnePole::StepLow` `(x-s)*G`, `DecibelsToGain`, per-column LU
+  `matrixSolve`, and `RcHoldTrajectory::ThroughOnePole`) with unchanged
+  circuit equations, latency (`120` samples at `48 kHz`), Rack size/alignment
+  budgets (`673,904 B / 8 B` on 8-byte-aligned `long double` targets), and
+  freestanding `-fno-builtin` symbol hygiene.
+
 ## 2026-12-14 — Vintage-default expressive & playability extensions (1.5.0)
 
 Added eight playability extensions (`Source/DSP/YouKnowEngine.h`,

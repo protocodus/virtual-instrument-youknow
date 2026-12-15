@@ -2204,17 +2204,52 @@ void processOutputSupportPair(
         }
     }
 
+    bool finiteA = true;
+    bool finiteB = true;
     for (std::size_t row = 0; row < 6; ++row)
     {
-        lineA.exactOutputState[row] = protocodus::dsp::math::FlushTiny(double2Low(stateP[row]));
-        lineB.exactOutputState[row] = protocodus::dsp::math::FlushTiny(double2High(stateP[row]));
+        if (!finiteValue(double2Low(stateP[row])))
+            finiteA = false;
+        if (!finiteValue(double2High(stateP[row])))
+            finiteB = false;
     }
-    lineA.exactOutputPrevious3 = lineA.exactOutputPrevious2;
-    lineA.exactOutputPrevious2 = lineA.exactOutputPrevious;
-    lineA.exactOutputPrevious = exactOutputA;
-    lineB.exactOutputPrevious3 = lineB.exactOutputPrevious2;
-    lineB.exactOutputPrevious2 = lineB.exactOutputPrevious;
-    lineB.exactOutputPrevious = exactOutputB;
+    if (!finiteA)
+    {
+        lineA.exactOutputState.fill(0.0);
+        lineA.nonlinearOutput = {};
+        lineA.exactOutputPrevious = 0.0;
+        lineA.exactOutputPrevious2 = 0.0;
+        lineA.exactOutputPrevious3 = 0.0;
+    }
+    if (!finiteB)
+    {
+        lineB.exactOutputState.fill(0.0);
+        lineB.nonlinearOutput = {};
+        lineB.exactOutputPrevious = 0.0;
+        lineB.exactOutputPrevious2 = 0.0;
+        lineB.exactOutputPrevious3 = 0.0;
+    }
+    for (std::size_t row = 0; row < 6; ++row)
+    {
+        const double sA = finiteA ? protocodus::dsp::math::FlushTiny(double2Low(stateP[row])) : 0.0;
+        const double sB = finiteB ? protocodus::dsp::math::FlushTiny(double2High(stateP[row])) : 0.0;
+        lineA.exactOutputState[row] = sA;
+        lineB.exactOutputState[row] = sB;
+        if (!finiteA || !finiteB)
+            stateP[row] = double2Pack(sA, sB);
+    }
+    if (finiteA)
+    {
+        lineA.exactOutputPrevious3 = lineA.exactOutputPrevious2;
+        lineA.exactOutputPrevious2 = lineA.exactOutputPrevious;
+        lineA.exactOutputPrevious = exactOutputA;
+    }
+    if (finiteB)
+    {
+        lineB.exactOutputPrevious3 = lineB.exactOutputPrevious2;
+        lineB.exactOutputPrevious2 = lineB.exactOutputPrevious;
+        lineB.exactOutputPrevious = exactOutputB;
+    }
 
     if (transition.finiteReadout)
     {
@@ -3559,6 +3594,19 @@ float Chorus::Line::process(
         advanceExactSupport(exactOutputState, outputTransition,
             exactOutput, exactOutputPrevious, exactOutputPrevious2, exactOutputPrevious3,
             forcingPointer);
+    bool exactStateFinite = true;
+    for (double coordinate : exactOutputState)
+        if (!finiteValue(coordinate))
+            exactStateFinite = false;
+    if (!exactStateFinite)
+    {
+        exactOutputState.fill(0.0);
+        nonlinearOutput = {};
+        exactOutputPrevious = 0.0;
+        exactOutputPrevious2 = 0.0;
+        exactOutputPrevious3 = 0.0;
+        return 0.0f;
+    }
     for (double& coordinate : exactOutputState)
         coordinate = protocodus::dsp::math::FlushTiny(coordinate);
     exactOutputPrevious3 = exactOutputPrevious2;

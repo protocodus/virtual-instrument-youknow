@@ -6430,7 +6430,7 @@ float YouKnowEngine::processBoostBranch(BoostBranch& b, float coupled,
                                            bool selected) noexcept
 {
     const auto& c = boostBranchCoefficients_;
-    const double u = static_cast<double>(coupled);
+    const double u = finiteValue(coupled) ? static_cast<double>(coupled) : 0.0;
 
     if (selected)
     {
@@ -6489,14 +6489,20 @@ float YouKnowEngine::processBoostBranch(BoostBranch& b, float coupled,
         linear = b.vN + vC6;
         out = static_cast<double>(outputSummerClip(static_cast<float>(linear)));
     }
-    b.vC6 = protocodus::dsp::math::FlushTiny(vC6);
-    b.c6State = protocodus::dsp::math::FlushTiny(c6State);
-    b.vN = protocodus::dsp::math::FlushTiny(b.vN);
-    b.vC9 = protocodus::dsp::math::FlushTiny(b.vC9);
-    b.linkState = protocodus::dsp::math::FlushTiny(b.linkState);
-    if (!finiteValue(b.vN) || !finiteValue(b.vC9) || !finiteValue(b.vC6)
-        || !finiteValue(b.linkState) || !finiteValue(b.c6State))
+    if (!finiteValue(b.vN) || !finiteValue(b.vC9) || !finiteValue(vC6)
+        || !finiteValue(b.linkState) || !finiteValue(c6State) || !finiteValue(out))
+    {
         b.reset();
+        out = 0.0;
+    }
+    else
+    {
+        b.vC6 = protocodus::dsp::math::FlushTiny(vC6);
+        b.c6State = protocodus::dsp::math::FlushTiny(c6State);
+        b.vN = protocodus::dsp::math::FlushTiny(b.vN);
+        b.vC9 = protocodus::dsp::math::FlushTiny(b.vC9);
+        b.linkState = protocodus::dsp::math::FlushTiny(b.linkState);
+    }
 
     const double y3 = selected ? u : b.vN + b.vC9;
     return static_cast<float>(boostDirectGain * y3 + boostReturnGain * out);
