@@ -149,10 +149,12 @@ public:
     static constexpr double maximumCharge = 1.01;
     static constexpr double capacitanceFarads = .1e-6;
     static constexpr int omegaSteps = 2048;
-    static constexpr double omegaMin = -16.0;
-    static constexpr double omegaMax = 240.0;
-    static constexpr double omegaStep = (omegaMax - omegaMin) / omegaSteps;
-    static constexpr double omegaInvStep = omegaSteps / (omegaMax - omegaMin);
+    using OmegaTable = protocodus::dsp::math::WrightOmegaTable<omegaSteps>;
+    using OmegaNode = OmegaTable::Node;
+    static constexpr double omegaMin = OmegaTable::kMin;
+    static constexpr double omegaMax = OmegaTable::kMax;
+    static constexpr double omegaStep = OmegaTable::kStep;
+    static constexpr double omegaInvStep = OmegaTable::kInvStep;
     struct CurrentCache
     {
         double celsius {}, span {};
@@ -166,13 +168,7 @@ public:
         bool settled {};
         double lastCharge {}, lastEmitter {};
         bool lastValid {};
-        double lastHighV {}, lastHighW {}, lastHighD1 {}, lastHighD2 {}, lastHighD3 {};
-        double lastLowV {}, lastLowExpV {};
-    };
-    struct OmegaNode
-    {
-        double value {};
-        double scaledSlope {};
+        protocodus::dsp::math::WrightOmegaCache omega {};
     };
 public:
 
@@ -186,14 +182,7 @@ public:
     explicit VcaJunctionTemperatureCircuit(double span) noexcept
         : span_(span), inverseSpanCapacitance_(1.0 / (span * capacitanceFarads))
     {
-        for (int index = 0; index <= omegaSteps; ++index)
-        {
-            const double v = omegaMin + static_cast<double>(index) * omegaStep;
-            const double y = wrightOmega(v);
-            omegaTable_[static_cast<std::size_t>(index)] = {
-                y, omegaStep * y / (1.0 + y)
-            };
-        }
+        omegaTable_.Prepare();
     }
     [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double emitterAmpsAtCharge(double charge, double celsius,
                                             CurrentCache* cache = nullptr) const noexcept
@@ -548,43 +537,7 @@ private:
     [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE protocodus::dsp::math::Double2 evalOmegaPair(
         protocodus::dsp::math::Double2 v, CurrentCache& cache0, CurrentCache& cache1) const noexcept
     {
-        using Double2 = protocodus::dsp::math::Double2;
-        if (cache0.lastHighV > omegaMax && cache1.lastHighV > omegaMax)
-        {
-            const Double2 d = v - Double2::Of(cache0.lastHighV, cache1.lastHighV);
-            if (!protocodus::dsp::math::AnyMagBitsExceed(d, 0x3fd0000000000000ull))
-            {
-                const Double2 w = Double2::Of(cache0.lastHighW, cache1.lastHighW);
-                const Double2 d1 = Double2::Of(cache0.lastHighD1, cache1.lastHighD1);
-                const Double2 d2 = Double2::Of(cache0.lastHighD2, cache1.lastHighD2);
-                const Double2 d3 = Double2::Of(cache0.lastHighD3, cache1.lastHighD3);
-                return protocodus::dsp::math::MulAdd(w, d,
-                    protocodus::dsp::math::MulAdd(d1, d,
-                        protocodus::dsp::math::MulAdd(d2, d, d3)));
-            }
-        }
-        const double v0 = v[0];
-        const double v1 = v[1];
-        if (v0 >= omegaMin && v0 <= omegaMax && v1 >= omegaMin && v1 <= omegaMax)
-        {
-            const Double2 u = (v - Double2::Splat(omegaMin)) * omegaInvStep;
-            const int cell0 = protocodus::dsp::math::Min(static_cast<int>(u[0]), omegaSteps - 1);
-            const int cell1 = protocodus::dsp::math::Min(static_cast<int>(u[1]), omegaSteps - 1);
-            const Double2 f = u - Double2::Of(static_cast<double>(cell0), static_cast<double>(cell1));
-            const Double2 oneMinusF = Double2::Splat(1.0) - f;
-            const auto& a0 = omegaTable_[static_cast<std::size_t>(cell0)];
-            const auto& b0 = omegaTable_[static_cast<std::size_t>(cell0) + 1u];
-            const auto& a1 = omegaTable_[static_cast<std::size_t>(cell1)];
-            const auto& b1 = omegaTable_[static_cast<std::size_t>(cell1) + 1u];
-            const Double2 av = Double2::Of(a0.value, a1.value);
-            const Double2 diff = Double2::Of(b0.value, b1.value) - av;
-            const Double2 sa = Double2::Of(a0.scaledSlope, a1.scaledSlope);
-            const Double2 sb = Double2::Of(b0.scaledSlope, b1.scaledSlope);
-            const Double2 hermite = oneMinusF * sa - f * sb + (2.0 * f - 1.0) * diff;
-            return protocodus::dsp::math::MulAdd(av, f, diff)
-                + (f * oneMinusF) * hermite;
-        }
-        return Double2::Of(evalOmega(v0, &cache0), evalOmega(v1, &cache1));
+        return omegaTable_.EvalPair(v, cache0.omega, cache1.omega);
     }
     [[nodiscard]] double advanceUncached(
         double charge, double target, double seconds,
@@ -647,97 +600,10 @@ private:
         return (safeTarget - safeQ) * inverseInputTime
             - emitterAmps * inverseSpanCapacitance_;
     }
-    [[nodiscard]] static double asymptoticOmega(double v, double logV) noexcept
-    {
-        const double lOverV = logV / v;
-        const double y0 = v - logV + lOverV;
-        const double t = (logV - lOverV) / v;
-        const double t2 = t * t;
-        const double t4 = t2 * t2;
-        const double p01 = 1.0 + 0.5 * t;
-        const double p23 = (1.0 / 3.0) + 0.25 * t;
-        const double p45 = 0.2 + (1.0 / 6.0) * t;
-        const double p67 = (1.0 / 7.0) + 0.125 * t;
-        const double ln1mt = -t * ((p01 + t2 * p23) + t4 * (p45 + t2 * p67));
-        const double res = (y0 - v) + logV + ln1mt;
-        return y0 - res * (y0 / (y0 + 1.0));
-    }
-    [[nodiscard]] YOUKNOW_VCA_NOINLINE double evalLogHighMiss(
-        double v, CurrentCache* cache) const noexcept
-    {
-        const double w = asymptoticOmega(v, protocodus::dsp::math::Log(v));
-        if (cache)
-        {
-            const double u = 1.0 / (1.0 + w);
-            const double d1 = w * u;
-            const double u2 = u * u;
-            cache->lastHighV = v;
-            cache->lastHighW = w;
-            cache->lastHighD1 = d1;
-            cache->lastHighD2 = 0.5 * d1 * u2;
-            cache->lastHighD3 = (1.0 / 6.0) * d1 * (1.0 - 2.0 * w) * (u2 * u2);
-        }
-        return w;
-    }
-    [[nodiscard]] YOUKNOW_VCA_NOINLINE double evalOmegaLowOrFallback(
-        double v, CurrentCache* cache) const noexcept
-    {
-        if (v < omegaMin && v >= -745.0)
-        {
-            if (v < -709.0)
-                return 0.0;
-            double e = 0.0;
-            if (cache && cache->lastLowV < omegaMin && cache->lastLowV >= -708.0
-                && protocodus::dsp::math::Abs(v - cache->lastLowV) <= 0.05)
-            {
-                const double d = v - cache->lastLowV;
-                e = cache->lastLowExpV * (1.0 + d * (1.0 + d * (0.5 + d * ((1.0 / 6.0)
-                    + d * ((1.0 / 24.0) + d * ((1.0 / 120.0) + d * ((1.0 / 720.0)
-                    + d * ((1.0 / 5040.0) + d * (1.0 / 40320.0)))))))));
-            }
-            else
-            {
-                e = protocodus::dsp::math::Exp(v);
-                if (cache)
-                {
-                    cache->lastLowV = v;
-                    cache->lastLowExpV = e;
-                }
-            }
-            if (e == 0.0)
-                return 0.0;
-            return e * (1.0 - e * (1.0 - 1.5 * e));
-        }
-        return wrightOmega(v);
-    }
     [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double evalOmega(
         double v, CurrentCache* cache = nullptr) const noexcept
     {
-        if (v >= omegaMin && v <= omegaMax)
-        {
-            const double u = (v - omegaMin) * omegaInvStep;
-            const int cell = protocodus::dsp::math::Min(static_cast<int>(u), omegaSteps - 1);
-            const auto index = static_cast<std::size_t>(cell);
-            const double f = u - static_cast<double>(cell);
-            const double oneMinusF = 1.0 - f;
-            const auto& a = omegaTable_[index];
-            const auto& b = omegaTable_[index + 1u];
-            const double diff = b.value - a.value;
-            return a.value + f * diff
-                + (f * oneMinusF) * (oneMinusF * a.scaledSlope - f * b.scaledSlope + (2.0 * f - 1.0) * diff);
-        }
-        if (v > omegaMax && v < 1.0e100)
-        {
-            if (cache && cache->lastHighV > omegaMax
-                && protocodus::dsp::math::Abs(v - cache->lastHighV) <= 0.25)
-            {
-                const double d = v - cache->lastHighV;
-                return cache->lastHighW + d * (cache->lastHighD1
-                    + d * (cache->lastHighD2 + d * cache->lastHighD3));
-            }
-            return evalLogHighMiss(v, cache);
-        }
-        return evalOmegaLowOrFallback(v, cache);
+        return omegaTable_.Eval(v, cache ? &cache->omega : nullptr);
     }
     YOUKNOW_VCA_ALWAYS_INLINE void ensureMapping(double celsius, CurrentCache& cache) const noexcept
     {
@@ -783,7 +649,7 @@ private:
     }
     double span_;
     double inverseSpanCapacitance_;
-    std::array<OmegaNode, omegaSteps + 1> omegaTable_ {};
+    OmegaTable omegaTable_ {};
 };
 } // namespace youknow
 

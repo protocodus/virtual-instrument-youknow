@@ -87,7 +87,7 @@ int main(int argc, char** argv)
     const auto& thermal = E::voiceVcaJunctionCircuit();
     file("VcaJunctionTemperature", [&](auto& out) {
         out << '{'; value(out, thermal.span_); out << ",{{\n";
-        for (const auto& node : thermal.omegaTable_) {
+        for (const auto& node : thermal.omegaTable_.Nodes()) {
             out << '{'; value(out, node.value); out << ',';
             value(out, node.scaledSlope); out << "},\n";
         }

@@ -5,6 +5,7 @@
 #include "YouKnowFinite.h"
 
 #include "ProtocodusDSP/Filters/OnePole.h"
+#include "ProtocodusDSP/Filters/OtaLadder.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
@@ -3698,10 +3699,7 @@ double YouKnowEngine::OtaCascade::zonedHermiteTanhUnchecked(
 
 double YouKnowEngine::OtaCascade::cubicEarlyTanh(double value) noexcept
 {
-    const double magnitude = inlineAbs(value);
-    if (magnitude >= 1.5)
-        return protocodus::dsp::math::Copysign(1.0, value);
-    return value * (1.0 - (4.0 / 27.0) * value * value);
+    return protocodus::dsp::filters::OtaCascade::CubicEarlyTanh(value);
 }
 
 float YouKnowEngine::VoiceVcaSignalLaw::shape(float volts) noexcept
@@ -3741,21 +3739,7 @@ float YouKnowEngine::VoiceVcaSignalLaw::serviceGain() noexcept
 double YouKnowEngine::OtaCascade::closedLoopSpectralFactor(
     double feedback) noexcept
 {
-    // Four identical one-poles closed through `feedback` put the loop roots at
-    // s/w = -1 + feedback^(1/4) * exp(i*(pi + 2*pi*m)/4). The farthest of the
-    // four from the origin is the one whose exponential lands in the third or
-    // fourth quadrant, at distance sqrt((1 + q)^2 + q^2) with
-    // q = feedback^(1/4) / sqrt(2). At the sanitized feedback ceiling of eight
-    // that is 2.494; with the loop open it is exactly one.
-    const double bounded = std::clamp(
-        finiteValue(feedback) ? feedback : 0.0, 0.0, 8.0);
-    const double q = inlineSqrt(inlineSqrt(bounded)) * 0.70710678118654752440;
-    const double real = 1.0 + q;
-    const double factor = inlineSqrt(real * real + q * q);
-    // `planTableau`'s short circuit trusts the declared ceiling, so hold the
-    // formula to it here rather than restating the constant in a comment. The
-    // clamp is the identity for every admissible feedback.
-    return std::min(factor, maximumClosedLoopSpectralFactor);
+    return protocodus::dsp::filters::OtaCascade::ClosedLoopSpectralFactor(feedback);
 }
 
 // Advance the continuous four-stage OTA equations over one internal interval.
@@ -4454,8 +4438,7 @@ YOUKNOW_ALWAYS_INLINE bool allSameBits(
 YOUKNOW_ALWAYS_INLINE Pair polyTanhPair(Pair value) noexcept
 {
     if (protocodus::dsp::math::AnyMagBitsExceed(value, 0x3fefffffffffffffull))
-        return settledPack(polyZonedTanhImpl(pairLow(value)),
-                           polyZonedTanhImpl(pairHigh(value)));
+        return protocodus::dsp::math::TanhFast(value);
 
     const Pair u = pairMultiply(value, value);
     const Pair uSquared = pairMultiply(u, u);
@@ -5603,6 +5586,9 @@ using QuadState = std::array<Quad, 4>;
 
 YOUKNOW_ALWAYS_INLINE Quad polyTanhQuad(Quad value) noexcept
 {
+    if (protocodus::dsp::math::AnyMagBitsExceed(value, 0x3f7fffffu))
+        return protocodus::dsp::math::TanhFast(value);
+
     const Quad u = value * value;
     const Quad uSquared = u * u;
     const Quad top = protocodus::dsp::math::MulAdd(
@@ -5613,22 +5599,7 @@ YOUKNOW_ALWAYS_INLINE Quad polyTanhQuad(Quad value) noexcept
         Quad::Splat(0.9999993948006496f), u, Quad::Splat(-0.3332895137021704f));
     const Quad upper = protocodus::dsp::math::MulAdd(high, top, uSquared);
     const Quad factor = protocodus::dsp::math::MulAdd(low, upper, uSquared);
-    const Quad polyResult = value * factor;
-    if (!protocodus::dsp::math::AnyMagBitsExceed(value, 0x3f7fffffu))
-        return polyResult;
-
-    const Quad a = protocodus::dsp::math::Abs(value);
-    const Quad aClamp = protocodus::dsp::math::Min(a, Quad::Splat(9.5f));
-    const Quad exp2Arg = aClamp * Quad::Splat(2.0f * static_cast<float>(protocodus::dsp::math::kLog2e));
-    const Quad large = Quad::Splat(1.0f)
-        - Quad::Splat(2.0f) / (protocodus::dsp::math::Exp2(exp2Arg) + Quad::Splat(1.0f));
-    const Quad mag = protocodus::dsp::math::Select(
-        a >= Quad::Splat(9.5f), Quad::Splat(1.0f), large);
-    const Quad finiteResult = protocodus::dsp::math::Select(
-        a < Quad::Splat(1.0f),
-        polyResult,
-        protocodus::dsp::math::Copysign(mag, value));
-    return protocodus::dsp::math::Select(value != value, value, finiteResult);
+    return value * factor;
 }
 
 YOUKNOW_ALWAYS_INLINE Quad cubicEarlyQuad(Quad value) noexcept

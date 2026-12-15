@@ -76,21 +76,8 @@ public:
             + (voltage - coefficients.referenceDropVolts) / coefficients.slopeVolts;
         if (!protocodus::dsp::math::IsFinite(z))
             return 0.0;
-        double y = z > 1.0 ? z - protocodus::dsp::math::Log(z) : protocodus::dsp::math::Exp(z);
-        // e^z underflows to 0 below z of about -708.4: no current to double
-        // precision, and ln 0 would turn the Newton step into NaN.
-        if (y == 0.0)
-            return 0.0;
-        for (int iteration = 0; iteration < 12; ++iteration)
-        {
-            const double delta = y > 1.0e100
-                ? (y + protocodus::dsp::math::Log(y) - z) / (1.0 + 1.0 / y)
-                : (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
-            y -= delta;
-            if (inlineAbs(delta) <= 1.0e-14 * y)
-                break;
-        }
-        return y * coefficients.slopeVolts / coefficients.resistanceOhms;
+        return protocodus::dsp::math::WrightOmega(z) * coefficients.slopeVolts
+            / coefficients.resistanceOhms;
     }
 
     // Fast log-current forward solver for audio-rate CoupledSubMixer loops,
@@ -110,60 +97,8 @@ public:
             + (voltage - coefficients.referenceDropVolts) / coefficients.slopeVolts;
         if (!protocodus::dsp::math::IsFinite(z))
             return 0.0;
-        double y;
-        if (z <= -16.0 && z >= -745.0)
-        {
-            const double e = protocodus::dsp::math::Exp(z);
-            if (e == 0.0)
-                return 0.0;
-            y = e * (1.0 - e * (1.0 - 1.5 * e));
-        }
-        else if (z >= 40.0 && z < 1.0e100)
-        {
-            const double l = protocodus::dsp::math::Log(z);
-            const double lOverZ = l / z;
-            const double y0 = z - l + lOverZ;
-            const double t = (l - lOverZ) / z;
-            const double t2 = t * t;
-            const double t4 = t2 * t2;
-            const double p01 = 1.0 + 0.5 * t;
-            const double p23 = (1.0 / 3.0) + 0.25 * t;
-            const double p45 = 0.2 + (1.0 / 6.0) * t;
-            const double p67 = (1.0 / 7.0) + 0.125 * t;
-            const double ln1mt = -t * ((p01 + t2 * p23) + t4 * (p45 + t2 * p67));
-            const double res = (y0 - z) + l + ln1mt;
-            y = y0 - res * (y0 / (y0 + 1.0));
-            if (z < 180.0)
-            {
-                const double res2 = y + protocodus::dsp::math::Log(y) - z;
-                y -= res2 * (y / (y + 1.0));
-            }
-        }
-        else
-        {
-            if (z > 1.5)
-            {
-                const double l = protocodus::dsp::math::Log(z);
-                y = z - l + l / z;
-            }
-            else
-            {
-                const double e = protocodus::dsp::math::Exp(z);
-                if (e == 0.0)
-                    return 0.0;
-                y = e / (1.0 + e);
-            }
-            for (int iteration = 0; iteration < 12; ++iteration)
-            {
-                const double delta = y > 1.0e100
-                    ? (y + protocodus::dsp::math::Log(y) - z) / (1.0 + 1.0 / y)
-                    : (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
-                y -= delta;
-                if (inlineAbs(delta) <= 1.0e-14 * y)
-                    break;
-            }
-        }
-        return y * coefficients.slopeVolts / coefficients.resistanceOhms;
+        return protocodus::dsp::math::WrightOmegaFast(z) * coefficients.slopeVolts
+            / coefficients.resistanceOhms;
     }
 
     [[nodiscard]] static inline double forwardCurrentFast(double voltage, double resistanceOhms,
