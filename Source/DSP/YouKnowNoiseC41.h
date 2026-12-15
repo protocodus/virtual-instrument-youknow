@@ -42,19 +42,28 @@ struct NoiseC41LowPass
 
     [[nodiscard]] static Coefficients coefficients(double sampleRate) noexcept
     {
+        if (!protocodus::dsp::math::IsFinite(sampleRate) || !(sampleRate > 0.0))
+            return {};
         const double wc = 1.0 / (resistanceOhms * capacitanceFarads * sampleRate);
         const double p = protocodus::dsp::math::Exp(-wc);
         const double sum = -protocodus::dsp::math::Expm1(-wc);
+        if (!(sum > 0.0))
+            return { p, 0.0, 0.0 };
         const double a = 2.0 * p / (sum * sum);
         const double wm = protocodus::dsp::math::Min(0.9 * numbers::pi,
                                    2.0 * numbers::pi * 20000.0 / sampleRate);
         const double s = protocodus::dsp::math::Sin(0.5 * wm);
         const double phi = 2.0 * s * s;
+        if (!(phi > 0.0))
+            return { p, sum, 0.0 };
         const double magnitudeSquared = 1.0 / (1.0 + (wm / wc) * (wm / wc));
         const double b = (magnitudeSquared * (1.0 + a * phi) - 1.0) / phi;
-        const double root = inlineSqrt(protocodus::dsp::math::Max(0.0, 1.0 + 2.0 * b));
+        const double disc = 1.0 + 2.0 * b;
+        const double root = inlineSqrt(protocodus::dsp::math::IsFinite(disc)
+            ? protocodus::dsp::math::Max(0.0, disc)
+            : 0.0);
         const double current = 0.5 * sum * (1.0 + root);
-        return {p, current, sum - current};
+        return { p, current, sum - current };
     }
 
     void reset() noexcept { capacitorVoltage = previousSource = 0.0; }
@@ -62,11 +71,19 @@ struct NoiseC41LowPass
     [[nodiscard]] float process(float source, float gain,
                                 const Coefficients& c) noexcept
     {
-        capacitorVoltage = c.decay * capacitorVoltage
-            + static_cast<double>(gain)
-                * (c.currentWeight * static_cast<double>(source)
-                   + c.previousWeight * previousSource);
-        previousSource = source; // C42 continues ahead of the OTA while muted.
+        const double safeSource = protocodus::dsp::math::IsFinite(source)
+            ? static_cast<double>(source) : 0.0;
+        const double safeGain = protocodus::dsp::math::IsFinite(gain)
+            ? static_cast<double>(gain) : 0.0;
+        const double next = c.decay * capacitorVoltage
+            + safeGain * (c.currentWeight * safeSource + c.previousWeight * previousSource);
+        if (!protocodus::dsp::math::IsFinite(next))
+        {
+            reset();
+            return 0.0f;
+        }
+        capacitorVoltage = protocodus::dsp::math::FlushTiny(next);
+        previousSource = safeSource; // C42 continues ahead of the OTA while muted.
         return static_cast<float>(capacitorVoltage);
     }
 

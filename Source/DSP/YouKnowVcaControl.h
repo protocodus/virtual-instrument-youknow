@@ -65,19 +65,23 @@ public:
     // Fractional converter writes split the interval at their actual event.
     [[nodiscard]] double advance(double control, double target, double seconds) const noexcept
     {
-        if (!(seconds > 0.0) || control == target)
-            return control;
+        const double safeControl = safeUnitControl(control);
+        const double safeTarget = safeUnitControl(target);
+        if (!protocodus::dsp::math::IsFinite(seconds) || !(seconds > 0.0)
+            || safeControl == safeTarget)
+            return safeControl;
         // A large upward CV write can cross the narrow transistor knee in
         // one sample despite the RC itself being slow. Eight bounded local
         // substeps resolve that crossing; ordinary intervals keep one RK4
         // step. The trigger is expressed in thermal-voltage units, not tuned
         // to an audio reference. No unbounded adaptive work occurs here.
-        const int steps = control < kneeRegionEnd_ && target > control
-            && seconds * (target - control) / (inputOhms * capacitanceFarads) > kneeStep_
+        const int steps = safeControl < kneeRegionEnd_ && safeTarget > safeControl
+            && seconds * (safeTarget - safeControl) / (inputOhms * capacitanceFarads) > kneeStep_
                 ? 8 : 1;
-        for (int step=0;step<steps;++step)
-            control=advanceRk4(control,target,seconds/steps);
-        return control;
+        double current = safeControl;
+        for (int step = 0; step < steps; ++step)
+            current = advanceRk4(current, safeTarget, seconds / steps);
+        return current;
     }
 
     // The upstream 10 nF comparison hold is a time-varying source. Sample
@@ -90,15 +94,20 @@ public:
     [[nodiscard]] double advanceDriven(double control, double seconds,
                                        const Drive& drive, int steps) const noexcept
     {
+        control = safeUnitControl(control);
+        if (!protocodus::dsp::math::IsFinite(seconds) || !(seconds > 0.0) || steps <= 0)
+            return control;
         const double dt = seconds / steps;
         const auto derivative = [this](double u, double target) {
-            const double position = protocodus::dsp::math::Clamp(u, 0.0, 1.0) * tableSteps;
+            const double safeU = safeUnitControl(u);
+            const double safeTarget = safeUnitControl(target);
+            const double position = safeU * tableSteps;
             const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(
                 static_cast<int>(position), tableSteps - 1));
             const double slope = differential_[index]
                 + (position - static_cast<double>(index))
                     * (differential_[index + 1] - differential_[index]);
-            return (protocodus::dsp::math::Clamp(target, 0.0, 1.0) - u)
+            return (safeTarget - safeU)
                 / (inputOhms * capacitanceFarads * slope);
         };
         for (int step = 0; step < steps; ++step)
@@ -108,39 +117,53 @@ public:
             const double b = derivative(control + dt * a * 0.5, drive(t + dt * 0.5));
             const double c = derivative(control + dt * b * 0.5, drive(t + dt * 0.5));
             const double d = derivative(control + dt * c, drive(t + dt));
-            control = protocodus::dsp::math::Clamp(control + dt * (a + 2.0 * b + 2.0 * c + d) / 6.0,
-                                 0.0, 1.0);
+            const double next = control + dt * (a + 2.0 * b + 2.0 * c + d) / 6.0;
+            control = safeUnitControl(next);
         }
         return control;
     }
 
 private:
+    [[nodiscard]] static double safeUnitControl(double value) noexcept
+    {
+        return protocodus::dsp::math::IsFinite(value)
+            ? protocodus::dsp::math::Clamp(value, 0.0, 1.0)
+            : 0.0;
+    }
+
     [[nodiscard]] double advanceRk4(double control, double target, double seconds) const noexcept
     {
-        const double u0 = protocodus::dsp::math::Clamp(control, 0.0, 1.0);
-        target = protocodus::dsp::math::Clamp(target, 0.0, 1.0);
+        const double u0 = safeUnitControl(control);
+        target = safeUnitControl(target);
         if (protocodus::dsp::math::Abs(target - u0) < 1.0e-14)
             return target;
-        const auto derivative = [this,target](double u) {
-            const double position=protocodus::dsp::math::Clamp(u,0.0,1.0)*tableSteps;
-            const auto index=static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(position),tableSteps-1));
-            const double slope=differential_[index]+(position-static_cast<double>(index))
-                *(differential_[index+1]-differential_[index]);
-            return (target-u)/(inputOhms*capacitanceFarads*slope);
+        const auto derivative = [this, target](double u) {
+            const double safeU = safeUnitControl(u);
+            const double position = safeU * tableSteps;
+            const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(
+                static_cast<int>(position), tableSteps - 1));
+            const double slope = differential_[index]
+                + (position - static_cast<double>(index))
+                    * (differential_[index + 1] - differential_[index]);
+            return (target - safeU) / (inputOhms * capacitanceFarads * slope);
         };
-        const double a=derivative(u0);
-        const double b=derivative(u0+seconds*a*0.5);
-        const double c=derivative(u0+seconds*b*0.5);
-        const double d=derivative(u0+seconds*c);
-        return protocodus::dsp::math::Clamp(u0+seconds*(a+2.0*b+2.0*c+d)/6.0,
-                          protocodus::dsp::math::Min(u0,target),protocodus::dsp::math::Max(u0,target));
+        const double a = derivative(u0);
+        const double b = derivative(u0 + seconds * a * 0.5);
+        const double c = derivative(u0 + seconds * b * 0.5);
+        const double d = derivative(u0 + seconds * c);
+        const double next = u0 + seconds * (a + 2.0 * b + 2.0 * c + d) / 6.0;
+        if (!protocodus::dsp::math::IsFinite(next))
+            return u0;
+        return protocodus::dsp::math::Clamp(
+            next, protocodus::dsp::math::Min(u0, target), protocodus::dsp::math::Max(u0, target));
     }
 
     struct Sample { double value; double slope; };
     [[nodiscard]] Sample interpolate(double control) const noexcept
     {
-        const double position = protocodus::dsp::math::Clamp(control, 0.0, 1.0) * tableSteps;
-        const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(static_cast<int>(position), tableSteps - 1));
+        const double position = safeUnitControl(control) * tableSteps;
+        const auto index = static_cast<std::size_t>(protocodus::dsp::math::Min(
+            static_cast<int>(position), tableSteps - 1));
         const double difference = charge_[index + 1] - charge_[index];
         return { charge_[index] + (position - static_cast<double>(index)) * difference,
                  difference * tableSteps };

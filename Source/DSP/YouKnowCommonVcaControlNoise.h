@@ -46,22 +46,34 @@ struct CommonVcaControlNoise
     };
     [[nodiscard]] static Coefficients coefficients(double rate) noexcept
     {
-        const double interval = 1.0/rate;
-        const double variance = boltzmann*referenceKelvin
-            *(lowResistance-highResistance)/timeConstant;
-        return {protocodus::dsp::math::Exp(-interval/timeConstant),
-            protocodus::dsp::math::Sqrt(2*boltzmann*referenceKelvin*highResistance*rate),
-            protocodus::dsp::math::Sqrt(variance*-protocodus::dsp::math::Expm1(-2*interval/timeConstant))};
+        if (!protocodus::dsp::math::IsFinite(rate) || !(rate > 0.0))
+            return {};
+        const double interval = 1.0 / rate;
+        const double variance = boltzmann * referenceKelvin
+            * (lowResistance - highResistance) / timeConstant;
+        return { protocodus::dsp::math::Exp(-interval / timeConstant),
+            protocodus::dsp::math::Sqrt(2 * boltzmann * referenceKelvin * highResistance * rate),
+            protocodus::dsp::math::Sqrt(variance * -protocodus::dsp::math::Expm1(-2 * interval / timeConstant)) };
     }
     void reset() noexcept { slowVolts = 0; }
     [[nodiscard]] double process(const Coefficients& c, double thermalRmsScale,
         double whiteNormal, double slowNormal) noexcept
     {
+        const double safeScale = protocodus::dsp::math::IsFinite(thermalRmsScale) ? thermalRmsScale : 0.0;
+        const double safeWhite = protocodus::dsp::math::IsFinite(whiteNormal) ? whiteNormal : 0.0;
+        const double safeSlow = protocodus::dsp::math::IsFinite(slowNormal) ? slowNormal : 0.0;
         // Only the innovation follows current T; preserve the equivalent
         // voltage state when temperature or rate changes, rather than
         // rescaling its history. This follows the uniform-board-T model.
-        slowVolts = c.decay*slowVolts+c.innovationRms*thermalRmsScale*slowNormal;
-        return c.whiteRms*thermalRmsScale*whiteNormal+slowVolts;
+        const double nextSlow = c.decay * slowVolts + c.innovationRms * safeScale * safeSlow;
+        if (!protocodus::dsp::math::IsFinite(nextSlow))
+        {
+            reset();
+            return 0.0;
+        }
+        slowVolts = protocodus::dsp::math::FlushTiny(nextSlow);
+        const double out = c.whiteRms * safeScale * safeWhite + slowVolts;
+        return protocodus::dsp::math::IsFinite(out) ? out : 0.0;
     }
     double slowVolts {};
 };

@@ -78,7 +78,9 @@ public:
 
     [[nodiscard]] double emitterAmps(double control) const noexcept
     {
-        const double supply = standoffVolts + protocodus::dsp::math::Clamp(control, 0.0, 1.0) * span_;
+        const double safeControl = protocodus::dsp::math::IsFinite(control)
+            ? protocodus::dsp::math::Clamp(control, 0.0, 1.0) : 0.0;
+        const double supply = standoffVolts + safeControl * span_;
         const double logIs = protocodus::dsp::math::Log(referenceCollectorAmps * (1 + 1 / beta))
                            - referenceVbe_ / thermalVolts_;
         // Solve voltage-domain KCL in logarithmic current. Bounded work runs
@@ -219,7 +221,11 @@ public:
         const Drive& drive, int steps,
         CurrentCache* cache = nullptr) const noexcept
     {
-        if (!(seconds > 0.0)) return charge;
+        if (!protocodus::dsp::math::IsFinite(charge))
+            charge = 0.0;
+        if (!protocodus::dsp::math::IsFinite(seconds) || !(seconds > 0.0))
+            return charge;
+        const double safeCelsius = protocodus::dsp::math::IsFinite(celsius) ? celsius : 25.0;
         const int stepCount = protocodus::dsp::math::Max(steps, 1);
         const double dt = stepCount == 1 ? seconds : seconds / stepCount;
         // Hoist thermal/geometry mapping once across all RK4 stages and steps,
@@ -227,14 +233,14 @@ public:
         double vtOverR {}, vSlope {}, vOffset {};
         if (cache)
         {
-            ensureMapping(celsius, *cache);
+            ensureMapping(safeCelsius, *cache);
             vtOverR = cache->vtOverR;
             vSlope = cache->vSlope;
             vOffset = cache->vOffset;
         }
         else
         {
-            const auto mapping = mappingFor(celsius, EvidenceVcaCalibration::emitterOhms);
+            const auto mapping = mappingFor(safeCelsius, EvidenceVcaCalibration::emitterOhms);
             vtOverR = mapping.vtOverR;
             vSlope = mapping.vSlope;
             vOffset = mapping.vOffset;
@@ -246,23 +252,31 @@ public:
             const double b = evalDerivative(charge + .5 * dt * a, drive(t + .5 * dt), vtOverR, vSlope, vOffset, cache);
             const double c = evalDerivative(charge + .5 * dt * b, drive(t + .5 * dt), vtOverR, vSlope, vOffset, cache);
             const double d = evalDerivative(charge + dt * c, drive(t + dt), vtOverR, vSlope, vOffset, cache);
-            charge = protocodus::dsp::math::Clamp(charge + dt * (a + 2*b + 2*c + d) * (1.0 / 6.0),
-                                minimumCharge, maximumCharge);
+            const double next = charge + dt * (a + 2*b + 2*c + d) * (1.0 / 6.0);
+            charge = protocodus::dsp::math::IsFinite(next)
+                ? protocodus::dsp::math::Clamp(next, minimumCharge, maximumCharge)
+                : 0.0;
         }
         return charge;
     }
     [[nodiscard]] double advance(double charge, double target, double seconds,
                                  double celsius, CurrentCache* cache = nullptr) const noexcept
     {
-        const double clampedTarget = protocodus::dsp::math::Clamp(target, 0.0, 1.0);
+        if (!protocodus::dsp::math::IsFinite(charge))
+            charge = 0.0;
+        const double clampedTarget = protocodus::dsp::math::IsFinite(target)
+            ? protocodus::dsp::math::Clamp(target, 0.0, 1.0) : 0.0;
+        const double safeCelsius = protocodus::dsp::math::IsFinite(celsius) ? celsius : 25.0;
+        if (!protocodus::dsp::math::IsFinite(seconds) || !(seconds > 0.0))
+            return charge;
         const auto same = [](double a, double b) noexcept {
             return a == b && (protocodus::dsp::math::BitsOf(a) >> 63) == (protocodus::dsp::math::BitsOf(b) >> 63);
         };
         if (cache && cache->settled && same(charge, cache->settledCharge)
             && same(clampedTarget, cache->settledTarget) && same(seconds, cache->settledSeconds)
-            && same(celsius, cache->settledCelsius) && cache->settledSpan == span_)
+            && same(safeCelsius, cache->settledCelsius) && cache->settledSpan == span_)
             return charge;
-        const double result = advanceUncached(charge, clampedTarget, seconds, celsius, cache);
+        const double result = advanceUncached(charge, clampedTarget, seconds, safeCelsius, cache);
         if (cache)
         {
             // Recorded only at a fixed point, so a card that is still moving
@@ -271,7 +285,7 @@ public:
             if (cache->settled)
             {
                 cache->settledCharge = charge; cache->settledTarget = clampedTarget;
-                cache->settledSeconds = seconds; cache->settledCelsius = celsius;
+                cache->settledSeconds = seconds; cache->settledCelsius = safeCelsius;
                 cache->settledSpan = span_;
             }
         }
@@ -293,8 +307,14 @@ public:
         double seconds) const noexcept
     {
         using Double2 = protocodus::dsp::math::Double2;
-        const double clamped0 = protocodus::dsp::math::Clamp(target0, 0.0, 1.0);
-        const double clamped1 = protocodus::dsp::math::Clamp(target1, 0.0, 1.0);
+        if (!protocodus::dsp::math::IsFinite(charge0)) charge0 = 0.0;
+        if (!protocodus::dsp::math::IsFinite(charge1)) charge1 = 0.0;
+        if (!protocodus::dsp::math::IsFinite(celsius0)) celsius0 = 25.0;
+        if (!protocodus::dsp::math::IsFinite(celsius1)) celsius1 = 25.0;
+        const double clamped0 = protocodus::dsp::math::IsFinite(target0)
+            ? protocodus::dsp::math::Clamp(target0, 0.0, 1.0) : 0.0;
+        const double clamped1 = protocodus::dsp::math::IsFinite(target1)
+            ? protocodus::dsp::math::Clamp(target1, 0.0, 1.0) : 0.0;
         const auto same = [](double a, double b) noexcept {
             return a == b && (protocodus::dsp::math::BitsOf(a) >> 63) == (protocodus::dsp::math::BitsOf(b) >> 63);
         };
@@ -374,10 +394,15 @@ public:
         std::array<double, 6> clamped {};
         std::array<bool, 6> settled {};
         bool allSettled = true;
-        bool anySettledOrMulti = !(seconds > 0.0);
+        bool anySettledOrMulti = !protocodus::dsp::math::IsFinite(seconds) || !(seconds > 0.0);
         for (std::size_t i = 0; i < 6; ++i)
         {
-            clamped[i] = protocodus::dsp::math::Clamp(targets[i], 0.0, 1.0);
+            if (!protocodus::dsp::math::IsFinite(*charges[i]))
+                *charges[i] = 0.0;
+            if (!protocodus::dsp::math::IsFinite(celsiusValues[i]))
+                celsiusValues[i] = 25.0;
+            clamped[i] = protocodus::dsp::math::IsFinite(targets[i])
+                ? protocodus::dsp::math::Clamp(targets[i], 0.0, 1.0) : 0.0;
             const auto& cache = *caches[i];
             settled[i] = cache.settled && same(*charges[i], cache.settledCharge)
                 && same(clamped[i], cache.settledTarget) && same(seconds, cache.settledSeconds)
@@ -571,7 +596,8 @@ private:
     };
     [[nodiscard]] ThermalMapping mappingFor(double celsius, double resistance) const noexcept
     {
-        const double clampedCelsius = protocodus::dsp::math::Clamp(celsius,
+        const double safeCelsius = protocodus::dsp::math::IsFinite(celsius) ? celsius : 25.0;
+        const double clampedCelsius = protocodus::dsp::math::Clamp(safeCelsius,
             static_cast<double>(minimumCelsius), static_cast<double>(maximumCelsius));
         const double thermal = EvidenceVcaCalibration::thermalVolts
             * ((clampedCelsius + 273.15) / 298.15);
@@ -598,9 +624,12 @@ private:
         // rounding, about 1e-16 of the charge.
         constexpr double inverseInputTime =
             1.0 / (EvidenceVcaCalibration::inputOhms * capacitanceFarads);
-        const double clampedQ = protocodus::dsp::math::Clamp(q, minimumCharge, maximumCharge);
+        const double safeQ = protocodus::dsp::math::IsFinite(q) ? q : 0.0;
+        const double clampedQ = protocodus::dsp::math::Clamp(safeQ, minimumCharge, maximumCharge);
+        const double safeTarget = protocodus::dsp::math::IsFinite(target)
+            ? protocodus::dsp::math::Clamp(target, 0.0, 1.0) : 0.0;
         const double emitterAmps = vtOverR * evalOmega(vOffset + vSlope * clampedQ, cache);
-        return (protocodus::dsp::math::Clamp(target, 0.0, 1.0) - q) * inverseInputTime
+        return (safeTarget - safeQ) * inverseInputTime
             - emitterAmps * inverseSpanCapacitance_;
     }
     [[nodiscard]] static double asymptoticOmega(double v, double logV) noexcept
@@ -712,25 +741,29 @@ private:
     [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double sampleCached(double charge, double celsius,
                                                                 CurrentCache& cache) const noexcept
     {
-        if (cache.lastValid && cache.lastCharge == charge && cache.celsius == celsius && cache.span == span_)
+        const double safeCharge = protocodus::dsp::math::IsFinite(charge) ? charge : 0.0;
+        const double safeCelsius = protocodus::dsp::math::IsFinite(celsius) ? celsius : 25.0;
+        if (cache.lastValid && cache.lastCharge == safeCharge && cache.celsius == safeCelsius && cache.span == span_)
             return cache.lastEmitter;
-        ensureMapping(celsius, cache);
-        const double clamped = protocodus::dsp::math::Clamp(charge, minimumCharge, maximumCharge);
+        ensureMapping(safeCelsius, cache);
+        const double clamped = protocodus::dsp::math::Clamp(safeCharge, minimumCharge, maximumCharge);
         const double result = cache.vtOverR * evalOmega(cache.vOffset + cache.vSlope * clamped, &cache);
-        cache.lastCharge = charge;
+        cache.lastCharge = safeCharge;
         cache.lastEmitter = result;
         cache.lastValid = true;
         return result;
     }
     [[nodiscard]] double sample(double coordinate, double celsius, bool capacitor) const noexcept
     {
+        const double safeCoord = protocodus::dsp::math::IsFinite(coordinate) ? coordinate : 0.0;
+        const double safeCelsius = protocodus::dsp::math::IsFinite(celsius) ? celsius : 25.0;
         const double clamped = capacitor
-            ? protocodus::dsp::math::Clamp(coordinate, minimumCharge, maximumCharge)
-            : protocodus::dsp::math::Clamp(coordinate, 0.0, 1.0);
+            ? protocodus::dsp::math::Clamp(safeCoord, minimumCharge, maximumCharge)
+            : protocodus::dsp::math::Clamp(safeCoord, 0.0, 1.0);
         const double resistance = capacitor
             ? EvidenceVcaCalibration::emitterOhms
             : (EvidenceVcaCalibration::inputOhms + EvidenceVcaCalibration::emitterOhms);
-        const auto mapping = mappingFor(celsius, resistance);
+        const auto mapping = mappingFor(safeCelsius, resistance);
         return mapping.vtOverR * evalOmega(mapping.vOffset + mapping.vSlope * clamped);
     }
     double span_;

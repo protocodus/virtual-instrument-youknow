@@ -155,13 +155,14 @@ public:
         const Double2 deviceNoise = intrinsicNoise_
             ? double2Pack(iun0, iun1) * double2Splat(intrinsicNoiseScale_)
             : double2Splat(0.0);
+        const double safeDivScalar = outputDivider_ > 0.0 ? outputDivider_ : 1.0;
         const Double2 outDiv = double2Splat(outputDivider_);
         Double2 mixed = double2MulAdd(coupled + noise, deviceNoise, outDiv);
         const Double2 amplifierWhite = unitNoise * double2Splat(amplifierNoiseScale_);
         const Double2 amplifierNoise = double2MulAdd(
             amplifierWhite, double2Splat(amplifierNoiseLowGain_ - 1.0),
             ampNoiseFilter.Low(amplifierWhite));
-        const Double2 idealAmplifier = coupled / outDiv + amplifierNoise + deviceNoise;
+        const Double2 idealAmplifier = coupled / double2Splat(safeDivScalar) + amplifierNoise + deviceNoise;
         Double2 ampPrevNext = idealAmplifier;
         Double2 ampDiffNext = double2Splat(0.0);
         Double2 ampOutNext = idealAmplifier;
@@ -201,10 +202,10 @@ public:
             channels_[1].amplifierNoiseLow = double2High(ampNoiseFilter.s);
             channels_[0].amplifierPreviousInput = double2Low(ampPrevNext);
             channels_[1].amplifierPreviousInput = double2High(ampPrevNext);
-            channels_[0].amplifierDifference = double2Low(ampDiffNext);
-            channels_[1].amplifierDifference = double2High(ampDiffNext);
-            channels_[0].amplifierOutput = double2Low(ampOutNext);
-            channels_[1].amplifierOutput = double2High(ampOutNext);
+            channels_[0].amplifierDifference = protocodus::dsp::math::FlushTiny(double2Low(ampDiffNext));
+            channels_[1].amplifierDifference = protocodus::dsp::math::FlushTiny(double2High(ampDiffNext));
+            channels_[0].amplifierOutput = protocodus::dsp::math::FlushTiny(double2Low(ampOutNext));
+            channels_[1].amplifierOutput = protocodus::dsp::math::FlushTiny(double2High(ampOutNext));
             return { out0, out1 };
         }
 #endif
@@ -259,7 +260,7 @@ private:
     double inputStep_ {}, headphoneStep_ {}, temperature_ {}, noiseAmount_ {}, noiseScale_ {};
     bool amplifierDynamics_ {}, intrinsicNoise_ {};
     OutputJackLowPass::Coefficients amplifierPole_ {};
-    double outputDivider_ {}, amplifierNoiseLowGain_ {}, amplifierNoiseScale_ {}, outputNoiseScale_ {};
+    double outputDivider_ { 32.0 / (220.0 + 32.0) }, amplifierNoiseLowGain_ {}, amplifierNoiseScale_ {}, outputNoiseScale_ {};
     double intrinsicNoiseScale_ {}, intrinsicNoiseRateScale_ {};
     static bool validLoad(double load) noexcept
     { return finiteValue(load) && load >= 1 && load <= 1e9; }
@@ -299,7 +300,9 @@ private:
     {
         const double scale = inlineSqrt(0.5*sampleRate_*temperature_)*noiseAmount_;
         outputNoiseScale_ = inlineSqrt(4*1.380649e-23*220)*scale;
-        const double total = coefficients_.noiseDensityPerRootKelvin/outputDivider_;
+        const double total = outputDivider_ > 0.0
+            ? (coefficients_.noiseDensityPerRootKelvin / outputDivider_)
+            : 0.0;
         amplifierNoiseScale_ = inlineSqrt(protocodus::dsp::math::Max(0.0,total*total-4*1.380649e-23*220))*scale;
         // Device density stays at its measured25C coordinate, unlike Johnson
         // noise. Zero-K suppression is only an exact-silence diagnostic policy.
@@ -322,16 +325,17 @@ private:
         const double amplifierWhite = unitNoise*amplifierNoiseScale_;
         const double amplifierNoise = amplifierWhite+(amplifierNoiseLowGain_-1)
             *lowPass(amplifierWhite,state.amplifierNoiseLow,inputStep_);
-        const double idealAmplifier = coupled/outputDivider_+amplifierNoise+deviceNoise;
+        const double safeDiv = outputDivider_ > 0.0 ? outputDivider_ : 1.0;
+        const double idealAmplifier = coupled / safeDiv + amplifierNoise + deviceNoise;
         if (amplifierDynamics_)
         {
             // The corner is above host Nyquist. The existing matched one-pole
             // preserves its tiny audible magnitude instead of aliasing an
             // exponential impulse into unity. Its minimum-phase history is
             // numerical, not the actual compensation capacitor trajectory.
-            state.amplifierDifference = amplifierPole_.correction
-                *(idealAmplifier-state.amplifierPreviousInput)
-                -amplifierPole_.a1*state.amplifierDifference;
+            state.amplifierDifference = protocodus::dsp::math::FlushTiny(
+                amplifierPole_.correction * (idealAmplifier - state.amplifierPreviousInput)
+                - amplifierPole_.a1 * state.amplifierDifference);
             state.amplifierPreviousInput = idealAmplifier;
             const double target = idealAmplifier+state.amplifierDifference;
             const double maximumStep = amplifierSlewVoltsPerSecond/sampleRate_;
@@ -339,14 +343,16 @@ private:
             // C26/220ohm/load attenuation. This bounds sampled secant slopes,
             // not unresolved intra-frame slewing/THD or an oversampled diode
             // law. No rail clipping is invented from absolute maxima.
-            state.amplifierOutput += protocodus::dsp::math::Clamp(target-state.amplifierOutput,-maximumStep,maximumStep);
+            state.amplifierOutput = protocodus::dsp::math::FlushTiny(
+                state.amplifierOutput
+                + protocodus::dsp::math::Clamp(target - state.amplifierOutput, -maximumStep, maximumStep));
             mixed = (state.amplifierOutput+outputUnitNoise*outputNoiseScale_)*outputDivider_;
         }
         else
         {
             state.amplifierPreviousInput = idealAmplifier;
             state.amplifierDifference = 0;
-            state.amplifierOutput = idealAmplifier;
+            state.amplifierOutput = protocodus::dsp::math::FlushTiny(idealAmplifier);
         }
         const double output = mixed-lowPass(mixed,state.headphoneLow,headphoneStep_);
         if (!finiteValue(output)) { state = {}; return 0; }

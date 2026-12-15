@@ -65,8 +65,10 @@ struct VcaControlReconstruction
     // Read once per local VCA interval; without forced inlining the call
     // outweighs the usual flat segment's early return.
     [[nodiscard]]
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__clang__)
     __attribute__((always_inline))
+#elif defined(_MSC_VER)
+    __forceinline
 #endif
     double sample(double endpointGain, double position) const noexcept
     {

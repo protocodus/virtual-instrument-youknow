@@ -42,11 +42,26 @@ public:
     {
         // Only setup builds/inverts matrices; no allocation or inversion in
         // process(). Retain the physical capacitor voltages on rate changes.
+        if (!finiteValue(rate) || !(rate > 0.0)
+            || !finiteValue(resistance) || !(resistance > 0.0))
+        {
+            intervalSeconds_ = 0.0;
+            switchWindowSeconds_ = 0.0;
+            switchRemainingSeconds_ = 0.0;
+            switchSteps_ = 1;
+            ordinary_ = {};
+            switching_ = {};
+            return;
+        }
         const double fastTau = resistance * (47e-9 * 10e-9 / (47e-9 + 10e-9));
         intervalSeconds_ = 1.0 / rate;
         switchWindowSeconds_ = 10.0 * fastTau;
+        const double rawSteps = (fastTau > 0.0) ? (10.0 / (rate * fastTau)) : 4096.0;
+        const double clampedSteps = finiteValue(rawSteps)
+            ? protocodus::dsp::math::Clamp(rawSteps, 1.0, 4096.0)
+            : 4096.0;
         switchSteps_ = protocodus::dsp::math::Clamp(
-            static_cast<int>(protocodus::dsp::math::Ceil(10.0 / (rate * fastTau))), 1, 4096);
+            static_cast<int>(protocodus::dsp::math::Ceil(clampedSteps)), 1, 4096);
         for (std::size_t mode = 0; mode != 4; ++mode)
         {
             ordinary_[mode] = makeKernel(mode, resistance, 1.0 / rate);
@@ -67,6 +82,10 @@ public:
     void setBoostResistors(double feedbackOhms, double groundOhms,
                            double returnOhms) noexcept
     {
+        if (!finiteValue(feedbackOhms) || !(feedbackOhms > 0.0)
+            || !finiteValue(groundOhms) || !(groundOhms > 0.0)
+            || !finiteValue(returnOhms) || !(returnOhms > 0.0))
+            return;
         leakScale_ = 100e3 / feedbackOhms;
         driveScale_ = 10e3 / groundOhms;
         returnGain_ = 47e3 / returnOhms;
@@ -119,6 +138,8 @@ private:
 
     static Kernel makeKernel(std::size_t mode, double ron, double h) noexcept
     {
+        if (!finiteValue(ron) || !(ron > 0.0) || !finiteValue(h) || !(h > 0.0) || mode >= 4)
+            return {};
         // Midpoint nodes: common, Y0, C11-right, Y1, C10-right, Y2, Y3, N.
         // Each capacitor carries its physical start-of-interval voltage.
         // Midpoint I = 2C/h * (Vmid - Vstart); Vnext = 2Vmid - Vstart.
@@ -167,6 +188,8 @@ private:
                 if (protocodus::dsp::math::Abs(a[row][c]) > protocodus::dsp::math::Abs(a[pivot][c])) pivot = row;
             std::swap(a[c], a[pivot]);
             const double diagonal = a[c][c];
+            if (!finiteValue(diagonal) || diagonal == 0.0)
+                return {};
             for (std::size_t col = c; col != columns; ++col) a[c][col] /= diagonal;
             for (std::size_t row = 0; row != nodes; ++row)
                 if (row != c)
@@ -222,8 +245,9 @@ private:
                    / (1 + leak + drive);
             out = clip(n + c6);
         }
-        feedbackVoltage_ = 2 * c6 - feedbackVoltage_;
-        voltage_ = next;
+        feedbackVoltage_ = protocodus::dsp::math::FlushTiny(2 * c6 - feedbackVoltage_);
+        for (std::size_t i = 0; i != stores; ++i)
+            voltage_[i] = protocodus::dsp::math::FlushTiny(next[i]);
         return direct + returnGain_ * out;
     }
 };

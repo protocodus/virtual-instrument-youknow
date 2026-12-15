@@ -3606,14 +3606,17 @@ const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
 // the whole-engine profile (~10M calls/s at the default rung); inlining keeps
 // the identical expression tree -- same table, same polynomial, same rounding
 // -- while letting the nine independent evaluations per RHS overlap.
-[[gnu::always_inline]] inline double zonedHermiteTanhImpl(
+YOUKNOW_ALWAYS_INLINE double zonedHermiteTanhImpl(
     double value) noexcept
 {
+    if (!(value == value))
+        return 0.0;
     const double magnitude = inlineAbs(value);
     if (magnitude < vcfTanhFineLimit)
     {
         const double position = magnitude * vcfTanhFineScale;
-        const std::size_t interval = static_cast<std::size_t>(position);
+        const std::size_t interval = protocodus::dsp::math::Min(
+            static_cast<std::size_t>(position), vcfTanhFineTable.size() - 1u);
         const double fraction = position - static_cast<double>(interval);
         const auto& coefficient = vcfTanhFineTable[interval];
         const double result = ((coefficient.cubic * fraction
@@ -3627,7 +3630,8 @@ const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
 
     const double position = (magnitude - vcfTanhFineLimit)
                           * vcfTanhTailScale;
-    const std::size_t interval = static_cast<std::size_t>(position);
+    const std::size_t interval = protocodus::dsp::math::Min(
+        static_cast<std::size_t>(position), vcfTanhTailTable.size() - 1u);
     const double fraction = position - static_cast<double>(interval);
     const auto& coefficient = vcfTanhTailTable[interval];
     const double result = ((coefficient.cubic * fraction
@@ -3649,12 +3653,12 @@ const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
 // both lost to this shallower kernel end to end. |x| < 1 covers 95..99.8%
 // of the arguments the profiled scenarios produce; the rest fall through to
 // the established zoned Hermite tables.
-[[gnu::always_inline]] inline double polyZonedTanhImpl(double value) noexcept
+YOUKNOW_ALWAYS_INLINE double polyZonedTanhImpl(double value) noexcept
 {
     return protocodus::dsp::math::TanhFast(value);
 }
 
-[[gnu::always_inline]] inline std::array<double, 4> polyZonedTanhBatch(
+YOUKNOW_ALWAYS_INLINE std::array<double, 4> polyZonedTanhBatch(
     const std::array<double, 4>& argument) noexcept
 {
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
@@ -4417,7 +4421,7 @@ float YouKnowEngine::OtaCascade::process(float input, float omegaStep,
 #endif
 
 using SettledPair = Double2;
-[[gnu::always_inline]] inline SettledPair settledPack(double low, double high) noexcept
+YOUKNOW_ALWAYS_INLINE SettledPair settledPack(double low, double high) noexcept
 {
     return double2Pack(low, high);
 }
@@ -4437,7 +4441,7 @@ namespace settled_pair
 using Pair = SettledPair;
 using PairState = std::array<Pair, 4>;
 
-[[gnu::always_inline]] inline bool allSameBits(
+YOUKNOW_ALWAYS_INLINE bool allSameBits(
     const std::array<double, 7>& values) noexcept
 {
     const auto firstBits = bitCast<std::uint64_t>(values[0]);
@@ -4447,7 +4451,7 @@ using PairState = std::array<Pair, 4>;
     return true;
 }
 
-[[gnu::always_inline]] inline Pair polyTanhPair(Pair value) noexcept
+YOUKNOW_ALWAYS_INLINE Pair polyTanhPair(Pair value) noexcept
 {
     if (protocodus::dsp::math::AnyMagBitsExceed(value, 0x3fefffffffffffffull))
         return settledPack(polyZonedTanhImpl(pairLow(value)),
@@ -4469,7 +4473,7 @@ using PairState = std::array<Pair, 4>;
     return pairMultiply(value, factor);
 }
 
-[[gnu::always_inline]] inline Pair cubicEarlyPair(Pair value) noexcept
+YOUKNOW_ALWAYS_INLINE Pair cubicEarlyPair(Pair value) noexcept
 {
     const Pair scaled = pairMultiplyScalar(value, -(4.0 / 27.0));
     const Pair factor = pairMultiplyAdd(pairSplat(1.0), scaled, value);
@@ -4481,7 +4485,7 @@ using PairState = std::array<Pair, 4>;
         poly);
 }
 
-[[gnu::always_inline]] inline PairState evalDerivative(
+YOUKNOW_ALWAYS_INLINE PairState evalDerivative(
     const PairState& value, Pair drive,
     bool hasFeedback, Pair fbGain,
     Pair invLoopH, Pair invH, Pair runH,
@@ -4532,7 +4536,7 @@ using PairState = std::array<Pair, 4>;
     return result;
 }
 
-[[gnu::always_inline]] inline PairState advanceOne(
+YOUKNOW_ALWAYS_INLINE PairState advanceOne(
     const PairState& origin, const PairState& slope, double distance) noexcept
 {
     PairState result;
@@ -4542,7 +4546,7 @@ using PairState = std::array<Pair, 4>;
 }
 } // namespace settled_pair
 
-[[gnu::always_inline]] inline bool YouKnowEngine::OtaCascade::checkSettledLane(
+YOUKNOW_ALWAYS_INLINE bool YouKnowEngine::OtaCascade::checkSettledLane(
     const OtaCascade& cascade, float input, float omegaStep,
     float feedback, float headroom,
     const ControlTrajectory* trajectory, double earlyCeiling,
@@ -4611,7 +4615,7 @@ using PairState = std::array<Pair, 4>;
     return true;
 }
 
-[[gnu::always_inline]] inline void YouKnowEngine::OtaCascade::resolveSettledControlAtNode(
+YOUKNOW_ALWAYS_INLINE void YouKnowEngine::OtaCascade::resolveSettledControlAtNode(
     const OtaCascade& cascade, const SettledLaneMeta& meta,
     const ControlTrajectory* trajectory, std::size_t point,
     double& outOmega, double& outFeedback,
@@ -4649,7 +4653,7 @@ using PairState = std::array<Pair, 4>;
         : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
 }
 
-[[gnu::always_inline]] inline void YouKnowEngine::OtaCascade::finishSettledLane(
+YOUKNOW_ALWAYS_INLINE void YouKnowEngine::OtaCascade::finishSettledLane(
     OtaCascade& cascade, const SettledLaneMeta& meta, float& output) noexcept
 {
     for (std::size_t point = cascade.inputHistory.size() - 1u; point > 0u; --point)
@@ -5597,7 +5601,7 @@ namespace settled_quad
 using Quad = protocodus::dsp::math::Float4;
 using QuadState = std::array<Quad, 4>;
 
-[[gnu::always_inline]] inline Quad polyTanhQuad(Quad value) noexcept
+YOUKNOW_ALWAYS_INLINE Quad polyTanhQuad(Quad value) noexcept
 {
     const Quad u = value * value;
     const Quad uSquared = u * u;
@@ -5627,7 +5631,7 @@ using QuadState = std::array<Quad, 4>;
     return protocodus::dsp::math::Select(value != value, value, finiteResult);
 }
 
-[[gnu::always_inline]] inline Quad cubicEarlyQuad(Quad value) noexcept
+YOUKNOW_ALWAYS_INLINE Quad cubicEarlyQuad(Quad value) noexcept
 {
     const Quad scaled = value * Quad::Splat(-(4.0f / 27.0f));
     const Quad factor = protocodus::dsp::math::MulAdd(Quad::Splat(1.0f), scaled, value);
@@ -5638,7 +5642,7 @@ using QuadState = std::array<Quad, 4>;
         poly);
 }
 
-[[gnu::always_inline]] inline QuadState evalDerivativeBaseGain(
+YOUKNOW_ALWAYS_INLINE QuadState evalDerivativeBaseGain(
     QuadState value, Quad drive,
     bool hasFeedback, Quad fbGain,
     Quad invLoopH, Quad invH,
@@ -5680,7 +5684,7 @@ using QuadState = std::array<Quad, 4>;
     return result;
 }
 
-[[gnu::always_inline]] inline QuadState evalDerivativePreGain(
+YOUKNOW_ALWAYS_INLINE QuadState evalDerivativePreGain(
     QuadState value, Quad drive,
     bool hasFeedback, Quad fbGain,
     Quad invLoopH, Quad invH,
@@ -5722,7 +5726,7 @@ using QuadState = std::array<Quad, 4>;
     return result;
 }
 
-[[gnu::always_inline]] inline QuadState advanceOne(
+YOUKNOW_ALWAYS_INLINE QuadState advanceOne(
     const QuadState& origin, const QuadState& slope, float distance) noexcept
 {
     const Quad d = Quad::Splat(distance);
@@ -5732,7 +5736,7 @@ using QuadState = std::array<Quad, 4>;
     return result;
 }
 
-[[gnu::always_inline]] inline QuadState advanceTwo(
+YOUKNOW_ALWAYS_INLINE QuadState advanceTwo(
     const QuadState& origin, float stepSize,
     const QuadState& firstSlope, float firstWeight,
     const QuadState& secondSlope, float secondWeight) noexcept
@@ -5749,7 +5753,7 @@ using QuadState = std::array<Quad, 4>;
     return result;
 }
 
-[[gnu::always_inline]] inline QuadState advanceThree(
+YOUKNOW_ALWAYS_INLINE QuadState advanceThree(
     const QuadState& origin, float stepSize,
     const QuadState& firstSlope, float firstWeight,
     const QuadState& secondSlope, float secondWeight,
@@ -5787,7 +5791,7 @@ inline constexpr std::array<std::array<float, 4>, 7> stageNoiseCubicWeightsFloat
 }();
 
 template <typename OtaT>
-[[gnu::always_inline]] inline bool prepareQuadStageOffsets(
+YOUKNOW_ALWAYS_INLINE bool prepareQuadStageOffsets(
     const std::array<OtaT*, 4>& cascades,
     const QuadState& baseOffset,
     unsigned int nodeMask,
@@ -5868,7 +5872,7 @@ template <typename OtaT>
 
 } // namespace settled_quad
 
-[[gnu::always_inline]] inline void YouKnowEngine::OtaCascade::unpackSettledQuadStateAndControls(
+YOUKNOW_ALWAYS_INLINE void YouKnowEngine::OtaCascade::unpackSettledQuadStateAndControls(
     const std::array<OtaCascade*, 4>& cascades,
     const std::array<SettledLaneMeta, 4>& metas,
     settled_quad::QuadState& state,
@@ -6485,8 +6489,11 @@ float YouKnowEngine::processBoostBranch(BoostBranch& b, float coupled,
         linear = b.vN + vC6;
         out = static_cast<double>(outputSummerClip(static_cast<float>(linear)));
     }
-    b.vC6 = vC6;
-    b.c6State = c6State;
+    b.vC6 = protocodus::dsp::math::FlushTiny(vC6);
+    b.c6State = protocodus::dsp::math::FlushTiny(c6State);
+    b.vN = protocodus::dsp::math::FlushTiny(b.vN);
+    b.vC9 = protocodus::dsp::math::FlushTiny(b.vC9);
+    b.linkState = protocodus::dsp::math::FlushTiny(b.linkState);
     if (!finiteValue(b.vN) || !finiteValue(b.vC9) || !finiteValue(b.vC6)
         || !finiteValue(b.linkState) || !finiteValue(b.c6State))
         b.reset();
@@ -12374,7 +12381,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
     }
 }
 
-[[gnu::noinline]]
+YOUKNOW_NOINLINE
 void YouKnowEngine::advanceDcoPitAndRampSlow(
     Voice& voice, DcoRange range, double intervalSeconds,
     double eventToleranceSeconds, bool serialReplay, double pitClockHz,
@@ -15721,7 +15728,7 @@ void YouKnowEngine::advanceVoiceVcaJunctionPairs(
     }
 }
 
-[[gnu::noinline]]
+YOUKNOW_NOINLINE
 void YouKnowEngine::advanceVoiceVcaJunctionEvent(
     Voice& voice, double dt, bool reconstructVca, bool isEvent,
     double previousTarget, double eventPosition, double target,

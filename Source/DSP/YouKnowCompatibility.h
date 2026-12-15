@@ -13,6 +13,17 @@
 #include <span>
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define YOUKNOW_ALWAYS_INLINE __attribute__((always_inline)) inline
+#define YOUKNOW_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define YOUKNOW_ALWAYS_INLINE __forceinline
+#define YOUKNOW_NOINLINE __declspec(noinline)
+#else
+#define YOUKNOW_ALWAYS_INLINE inline
+#define YOUKNOW_NOINLINE
+#endif
+
 namespace youknow
 {
 // The correctly rounded IEEE square root, as one instruction. std::sqrt on a

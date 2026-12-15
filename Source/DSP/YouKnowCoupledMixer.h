@@ -208,7 +208,14 @@ public:
         double railVolts, double gate, double loadConductance,
         double historyVolts) noexcept
     {
-        const double q = std::clamp(gate, 0.0, 1.0);
+        if (!protocodus::dsp::math::IsFinite(sourceVolts)
+            || !protocodus::dsp::math::IsFinite(railVolts)
+            || !protocodus::dsp::math::IsFinite(loadConductance)
+            || !(loadConductance >= 0.0)
+            || !protocodus::dsp::math::IsFinite(historyVolts))
+            return {};
+        const double q = protocodus::dsp::math::IsFinite(gate)
+            ? std::clamp(gate, 0.0, 1.0) : 0.0;
         if (c.diodeSlopeVolts > 0.0)
             return solveExponential<false>(c, sourceVolts, railVolts, q,
                                     loadConductance, historyVolts);
@@ -254,22 +261,36 @@ public:
     void prime(const Calibration& c, double sourceVolts,
                double railVolts, double gate) noexcept
     {
-        capacitorVolts_ = solve(c, sourceVolts, railVolts, gate, 0.0, 0.0).waveVolts;
+        const double wave = solve(c, sourceVolts, railVolts, gate, 0.0, 0.0).waveVolts;
+        capacitorVolts_ = protocodus::dsp::math::IsFinite(wave) ? wave : 0.0;
         capacitorAmps_ = 0.0;
     }
 
     [[nodiscard]] Result process(const Calibration& c, double sourceVolts,
         double railVolts, double gate, double seconds) noexcept
     {
+        if (!protocodus::dsp::math::IsFinite(seconds) || !(seconds > 0.0))
+            return {};
+        const double safeSource = protocodus::dsp::math::IsFinite(sourceVolts) ? sourceVolts : 0.0;
+        const double safeRail = protocodus::dsp::math::IsFinite(railVolts) ? railVolts : 0.0;
+        const double safeGate = protocodus::dsp::math::IsFinite(gate) ? gate : 0.0;
         // One trapezoidal capacitor companion, solved together with the
         // source, both diode states and VCF load. No second C56 high-pass is
         // applied by the engine. Store physical V and I so rate changes retain
         // the same capacitor rather than reusing a rate-dependent history.
         const double companionOhms = seconds / (2.0 * couplingFarads);
         const double history = capacitorVolts_ + companionOhms * capacitorAmps_;
-        const auto result = solve(c, sourceVolts, railVolts, gate,
+        const auto result = solve(c, safeSource, safeRail, safeGate,
             1.0 / (c.loadOhms + companionOhms), history);
-        capacitorVolts_ = result.waveVolts - result.filterVolts;
+        const double nextVolts = result.waveVolts - result.filterVolts;
+        if (!protocodus::dsp::math::IsFinite(nextVolts)
+            || !protocodus::dsp::math::IsFinite(result.capacitorAmps)
+            || !protocodus::dsp::math::IsFinite(result.filterVolts))
+        {
+            reset();
+            return {};
+        }
+        capacitorVolts_ = nextVolts;
         capacitorAmps_ = result.capacitorAmps;
         return result;
     }
@@ -281,15 +302,27 @@ public:
         const PreparedCoefficients& coefficients, double sourceVolts,
         double railVolts, double gate) noexcept
     {
+        const double safeSource = protocodus::dsp::math::IsFinite(sourceVolts) ? sourceVolts : 0.0;
+        const double safeRail = protocodus::dsp::math::IsFinite(railVolts) ? railVolts : 0.0;
+        const double safeGate = protocodus::dsp::math::IsFinite(gate)
+            ? std::clamp(gate, 0.0, 1.0) : 0.0;
         const double history = capacitorVolts_
             + coefficients.companionOhms * capacitorAmps_;
         const auto result = c.diodeSlopeVolts > 0.0
-            ? solveExponential<true>(c, sourceVolts, railVolts,
-                std::clamp(gate, 0.0, 1.0), coefficients.loadConductance,
+            ? solveExponential<true>(c, safeSource, safeRail,
+                safeGate, coefficients.loadConductance,
                 history, &coefficients)
-            : solve(c, sourceVolts, railVolts, gate,
+            : solve(c, safeSource, safeRail, safeGate,
                 coefficients.loadConductance, history);
-        capacitorVolts_ = result.waveVolts - result.filterVolts;
+        const double nextVolts = result.waveVolts - result.filterVolts;
+        if (!protocodus::dsp::math::IsFinite(nextVolts)
+            || !protocodus::dsp::math::IsFinite(result.capacitorAmps)
+            || !protocodus::dsp::math::IsFinite(result.filterVolts))
+        {
+            reset();
+            return {};
+        }
+        capacitorVolts_ = nextVolts;
         capacitorAmps_ = result.capacitorAmps;
         return result;
     }
@@ -314,31 +347,42 @@ public:
         const PreparedCoefficients& coefficients, double sourceVolts,
         double railVolts, double gate) noexcept
     {
-        if (gate == 0.0 || gate == 1.0)
-            return process(c, coefficients, sourceVolts, railVolts, gate);
+        const double safeSource = protocodus::dsp::math::IsFinite(sourceVolts) ? sourceVolts : 0.0;
+        const double safeRail = protocodus::dsp::math::IsFinite(railVolts) ? railVolts : 0.0;
+        const double safeGate = protocodus::dsp::math::IsFinite(gate) ? gate : 0.0;
+        if (safeGate == 0.0 || safeGate == 1.0)
+            return process(c, coefficients, safeSource, safeRail, safeGate);
 
         const double history = capacitorVolts_
             + coefficients.companionOhms * capacitorAmps_;
         const auto endpoint = [&](double state) {
             return c.diodeSlopeVolts > 0.0
-                ? solveExponential<true>(c, sourceVolts, railVolts, state,
+                ? solveExponential<true>(c, safeSource, safeRail, state,
                     coefficients.loadConductance, history, &coefficients)
-                : solve(c, sourceVolts, railVolts, state,
+                : solve(c, safeSource, safeRail, state,
                     coefficients.loadConductance, history);
         };
         const auto on = endpoint(0.0);
         const auto off = endpoint(1.0);
-        const auto interpolate = [gate](double a, double b) {
-            return a + gate * (b - a);
+        const auto interpolate = [safeGate](double a, double b) {
+            return a + safeGate * (b - a);
         };
         const Result result {
             interpolate(on.waveVolts, off.waveVolts),
             interpolate(on.filterVolts, off.filterVolts),
             interpolate(on.capacitorAmps, off.capacitorAmps),
-            gate * off.subOffAmps,
-            (1.0 - gate) * on.subOnAmps
+            safeGate * off.subOffAmps,
+            (1.0 - safeGate) * on.subOnAmps
         };
-        capacitorVolts_ = result.waveVolts - result.filterVolts;
+        const double nextVolts = result.waveVolts - result.filterVolts;
+        if (!protocodus::dsp::math::IsFinite(nextVolts)
+            || !protocodus::dsp::math::IsFinite(result.capacitorAmps)
+            || !protocodus::dsp::math::IsFinite(result.filterVolts))
+        {
+            reset();
+            return {};
+        }
+        capacitorVolts_ = nextVolts;
         capacitorAmps_ = result.capacitorAmps;
         return result;
     }

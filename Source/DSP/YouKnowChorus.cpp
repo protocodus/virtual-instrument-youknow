@@ -268,12 +268,16 @@ const std::array<BbdTransferHermiteNode,
 
 double interpolatedAsymmetricBbdTransfer(double normalised) noexcept
 {
+    if (!finiteValue(normalised))
+        return 0.0;
     const double position = (normalised + bbdAsymmetricHermiteLimit)
         * static_cast<double>(bbdAsymmetricHermiteIntervals)
         / (2.0 * bbdAsymmetricHermiteLimit);
-    std::size_t index = position <= 0.0 ? 0u : static_cast<std::size_t>(position);
-    if (index >= bbdAsymmetricHermiteIntervals)
+    std::size_t index = 0u;
+    if (position >= static_cast<double>(bbdAsymmetricHermiteIntervals))
         index = bbdAsymmetricHermiteIntervals - 1u;
+    else if (position > 0.0)
+        index = static_cast<std::size_t>(position);
     const double fraction = position - static_cast<double>(index);
     const double squared = fraction * fraction;
     const double cubic = squared * fraction;
@@ -1209,7 +1213,7 @@ using FollowerPairMatrix = std::array<FollowerPair, 2>;
 // collector-current correction in amperes / nodeVoltsPerUnit; the existing
 // gm/rpi network already carries the constant and first-order currents.
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD) && !defined(YOUKNOW_WORK_AUDIT)
-[[gnu::always_inline]] inline bool followerResidualCurrentPortPair(
+YOUKNOW_ALWAYS_INLINE bool followerResidualCurrentPortPair(
     Double2 y, double scaleScalar,
     Double2& currentOut, Double2& derivativeOut) noexcept
 {
@@ -2202,8 +2206,8 @@ void processOutputSupportPair(
 
     for (std::size_t row = 0; row < 6; ++row)
     {
-        lineA.exactOutputState[row] = double2Low(stateP[row]);
-        lineB.exactOutputState[row] = double2High(stateP[row]);
+        lineA.exactOutputState[row] = protocodus::dsp::math::FlushTiny(double2Low(stateP[row]));
+        lineB.exactOutputState[row] = protocodus::dsp::math::FlushTiny(double2High(stateP[row]));
     }
     lineA.exactOutputPrevious3 = lineA.exactOutputPrevious2;
     lineA.exactOutputPrevious2 = lineA.exactOutputPrevious;
@@ -2623,7 +2627,7 @@ float Chorus::transferLossStep(float& state, float input) noexcept
     // -2.76 dB where the part is specified -3.0 dB -- and brightened with
     // clock where per-transfer loss physically worsens. The fixture drives
     // this exact function, so the anchor holds at every clock again.
-    state += transferSmear * (input - state);
+    state = protocodus::dsp::math::FlushTiny(state + transferSmear * (input - state));
     return state;
 }
 
@@ -2674,7 +2678,11 @@ float Chorus::onePoleG(float cutoffHz, float sampleRate) noexcept
     // corners, comfortably below it. Lower supported stress-test grids are
     // necessarily Nyquist-limited; the exact output transition owns the
     // higher tap/reconstruction poles at every rate.
-    const float limited = std::clamp(cutoffHz, 0.1f, sampleRate * 0.45f);
+    if (!finiteValue(sampleRate) || !(sampleRate > 0.0f) || !finiteValue(cutoffHz))
+        return 0.0f;
+    const float hi = sampleRate * 0.45f;
+    const float lo = std::min(0.1f, hi);
+    const float limited = std::clamp(cutoffHz, lo, hi);
     const float g = static_cast<float>(
         protocodus::dsp::math::Tan(3.14159265358979324 * static_cast<double>(limited)
                                    / static_cast<double>(sampleRate)));
@@ -2717,7 +2725,12 @@ float Chorus::sallenKeyQ(float feedbackFarads, float shuntFarads) noexcept
 Chorus::BiquadCoefficients Chorus::sallenKeyCoefficients(float cutoffHz, float q,
                                                          float sampleRate) noexcept
 {
-    const float limited = std::clamp(cutoffHz, 20.0f, sampleRate * 0.45f);
+    if (!finiteValue(sampleRate) || !(sampleRate > 0.0f)
+        || !finiteValue(cutoffHz) || !finiteValue(q))
+        return BiquadCoefficients::FromPrewarped(0.0f, 1.0f);
+    const float hi = sampleRate * 0.45f;
+    const float lo = std::min(20.0f, hi);
+    const float limited = std::clamp(cutoffHz, lo, hi);
     const float g = static_cast<float>(
         protocodus::dsp::math::Tan(3.14159265358979324 * static_cast<double>(limited)
                                    / static_cast<double>(sampleRate)));
@@ -3546,6 +3559,8 @@ float Chorus::Line::process(
         advanceExactSupport(exactOutputState, outputTransition,
             exactOutput, exactOutputPrevious, exactOutputPrevious2, exactOutputPrevious3,
             forcingPointer);
+    for (double& coordinate : exactOutputState)
+        coordinate = protocodus::dsp::math::FlushTiny(coordinate);
     exactOutputPrevious3 = exactOutputPrevious2;
     exactOutputPrevious2 = exactOutputPrevious;
     exactOutputPrevious = exactOutput;
@@ -3602,7 +3617,9 @@ bool Chorus::configureBbdInsertionGainProfile(ChorusBbdInsertionGainProfile prof
 void Chorus::prepareSupportRates(double hostSampleRate, int minimumFactor) noexcept
 {
     constexpr std::array<int, 3> factors { 1, 2, 4 };
-    const double base = std::clamp(hostSampleRate, 8000.0, 768000.0)
+    const double safeHostRate = finiteValue(hostSampleRate)
+        ? std::clamp(hostSampleRate, 8000.0, 768000.0) : 48000.0;
+    const double base = safeHostRate
         * static_cast<double> (std::max(1, minimumFactor));
     for (std::size_t index = 0; index < factors.size(); ++index)
     {
@@ -3709,7 +3726,9 @@ void Chorus::prepare(double sampleRate, bool preserveState) noexcept
 {
     supportProfilePrepared_ = true;
     noiseCosineMoments_ = &noiseMomentsFor(supportProfile_);
-    sampleRate_ = static_cast<float>(std::clamp(sampleRate, 8000.0, 768000.0));
+    const double safeRate = finiteValue(sampleRate)
+        ? std::clamp(sampleRate, 8000.0, 768000.0) : 48000.0;
+    sampleRate_ = static_cast<float>(safeRate);
     inverseSampleRate_ = 1.0f / sampleRate_;
     wetMuteGlide_ = 1.0f - protocodus::dsp::math::Exp(-inverseSampleRate_ / wetMuteTimeConstantSeconds);
     const auto cached = supportRatesPrepared_
@@ -4276,6 +4295,12 @@ void Chorus::processImpl(float input, ChorusMode mode, float noiseScale,
 #if defined(YOUKNOW_WORK_AUDIT)
     YOUKNOW_COUNT_DOMAIN_WORK(chorusFrames, 1);
 #endif
+    if (!finiteValue(input))
+        input = 0.0f;
+    if (!finiteValue(noiseScale))
+        noiseScale = 0.0f;
+    if (!finiteValue(calibration))
+        calibration = 0.0f;
     // The settled bypass skipped the muted lines, so their content is stale
     // history from before the skip began. Rebuild the wet path from silence:
     // the established from-zero wet glide then brings the effect in exactly
@@ -4723,6 +4748,10 @@ void Chorus::processImpl(float input, ChorusMode mode, float noiseScale,
         left = dryMixGain * (input * summerLegs_.dryLeft + wetA * wetLevel * summerLegs_.wetLeft);
         right = dryMixGain * (input * summerLegs_.dryRight + wetB * wetLevel * summerLegs_.wetRight);
     }
+    if (!finiteValue(left))
+        left = 0.0f;
+    if (!finiteValue(right))
+        right = 0.0f;
 }
 
 } // namespace youknow

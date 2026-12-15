@@ -64,8 +64,18 @@ public:
     [[nodiscard]] static double forwardCurrent(double voltage,
         const ForwardCurrentCoefficients& coefficients) noexcept
     {
+        if (!protocodus::dsp::math::IsFinite(voltage)
+            || !protocodus::dsp::math::IsFinite(coefficients.slopeVolts)
+            || !(coefficients.slopeVolts > 0.0)
+            || !protocodus::dsp::math::IsFinite(coefficients.resistanceOhms)
+            || !(coefficients.resistanceOhms > 0.0)
+            || !protocodus::dsp::math::IsFinite(coefficients.logScale)
+            || !protocodus::dsp::math::IsFinite(coefficients.referenceDropVolts))
+            return 0.0;
         const double z = coefficients.logScale
             + (voltage - coefficients.referenceDropVolts) / coefficients.slopeVolts;
+        if (!protocodus::dsp::math::IsFinite(z))
+            return 0.0;
         double y = z > 1.0 ? z - protocodus::dsp::math::Log(z) : protocodus::dsp::math::Exp(z);
         // e^z underflows to 0 below z of about -708.4: no current to double
         // precision, and ln 0 would turn the Newton step into NaN.
@@ -73,7 +83,9 @@ public:
             return 0.0;
         for (int iteration = 0; iteration < 12; ++iteration)
         {
-            const double delta = (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
+            const double delta = y > 1.0e100
+                ? (y + protocodus::dsp::math::Log(y) - z) / (1.0 + 1.0 / y)
+                : (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
             y -= delta;
             if (inlineAbs(delta) <= 1.0e-14 * y)
                 break;
@@ -86,8 +98,18 @@ public:
     [[nodiscard]] static inline double forwardCurrentFast(double voltage,
         const ForwardCurrentCoefficients& coefficients) noexcept
     {
+        if (!protocodus::dsp::math::IsFinite(voltage)
+            || !protocodus::dsp::math::IsFinite(coefficients.slopeVolts)
+            || !(coefficients.slopeVolts > 0.0)
+            || !protocodus::dsp::math::IsFinite(coefficients.resistanceOhms)
+            || !(coefficients.resistanceOhms > 0.0)
+            || !protocodus::dsp::math::IsFinite(coefficients.logScale)
+            || !protocodus::dsp::math::IsFinite(coefficients.referenceDropVolts))
+            return 0.0;
         const double z = coefficients.logScale
             + (voltage - coefficients.referenceDropVolts) / coefficients.slopeVolts;
+        if (!protocodus::dsp::math::IsFinite(z))
+            return 0.0;
         double y;
         if (z <= -16.0 && z >= -745.0)
         {
@@ -133,7 +155,9 @@ public:
             }
             for (int iteration = 0; iteration < 12; ++iteration)
             {
-                const double delta = (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
+                const double delta = y > 1.0e100
+                    ? (y + protocodus::dsp::math::Log(y) - z) / (1.0 + 1.0 / y)
+                    : (y + protocodus::dsp::math::Log(y) - z) * y / (y + 1.0);
                 y -= delta;
                 if (inlineAbs(delta) <= 1.0e-14 * y)
                     break;

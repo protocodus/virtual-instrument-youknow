@@ -1290,14 +1290,14 @@ private:
                 input = level;
                 primed = true;
             }
-            output = pole * (output + level - input);
+            output = protocodus::dsp::math::FlushTiny(pole * (output + level - input));
             input = level;
             return static_cast<float>(output);
         }
         float relax(double pole) noexcept
         {
             primed = false;
-            output *= pole;
+            output = protocodus::dsp::math::FlushTiny(output * pole);
             return static_cast<float>(output);
         }
     };

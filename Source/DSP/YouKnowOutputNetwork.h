@@ -170,8 +170,8 @@ public:
             channels_[1].noiseLow = double2High(noiseFilter.s);
             channels_[0].jackPreviousInput = double2Low(jackPair.previousInput);
             channels_[1].jackPreviousInput = double2High(jackPair.previousInput);
-            channels_[0].jackDifference = double2Low(jackPair.difference);
-            channels_[1].jackDifference = double2High(jackPair.difference);
+            channels_[0].jackDifference = protocodus::dsp::math::FlushTiny(double2Low(jackPair.difference));
+            channels_[1].jackDifference = protocodus::dsp::math::FlushTiny(double2High(jackPair.difference));
             if (configuration_.mono)
                 out0 = out1 = 0.5 * (out0 + out1);
             return { out0, out1 };
@@ -332,8 +332,9 @@ private:
         const double mixed = signal + white + (coefficients_.noiseLowGain - 1.0) * noiseLow;
         // Double-precision form of OutputJackLowPass's signal-history update.
         // The coefficients and numerical matching policy are shared exactly.
-        state.jackDifference = jackCoefficients_.correction * (mixed - state.jackPreviousInput)
-                            - jackCoefficients_.a1 * state.jackDifference;
+        state.jackDifference = protocodus::dsp::math::FlushTiny(
+            jackCoefficients_.correction * (mixed - state.jackPreviousInput)
+            - jackCoefficients_.a1 * state.jackDifference);
         state.jackPreviousInput = mixed;
         const double output = mixed + state.jackDifference;
         if (!finiteValue(output)) { state = {}; return 0.0; }
