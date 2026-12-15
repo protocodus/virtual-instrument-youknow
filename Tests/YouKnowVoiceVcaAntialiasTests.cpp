@@ -87,9 +87,9 @@ struct YouKnowTestAccess
     static bool empty(const YouKnowEngine& e)
     {
         const auto& a = e.voices_[0].vcaAntialias;
-        return std::all_of(a.inputs.begin(), a.inputs.end(), [](float x) {return x == 0;})
-            && std::all_of(a.outputs.begin(), a.outputs.end(), [](float x) {return x == 0;})
-            && a.inputWrite == 0 && a.outputWrite == 0;
+        return a.inputWrite == 0 && a.outputWrite == 0
+            && a.inputsWritten == 0 && a.outputsValid == 0
+            && a.zeroLocalOutputs == VoiceVcaAntialias::outputRingSize;
     }
     static double impulseCentre(YouKnowEngine& e)
     {
@@ -152,6 +152,7 @@ struct FrozenVoiceVcaAntialias : VoiceVcaAntialias
 {
     // Largest |four-sum - single-sum| over the sum of |terms| seen so far.
     double worstReordering = 0;
+    void reset() noexcept { clear(); }
     template <bool addNoise, bool withTemperature=false, class Shape, class OutputNoise>
     [[nodiscard]] float processOriginal(float input, float gain, const Kernel& k,
         Shape&& shape, OutputNoise&& noise,float kelvin) noexcept
@@ -173,6 +174,8 @@ struct FrozenVoiceVcaAntialias : VoiceVcaAntialias
         gains[static_cast<std::size_t>(inputWrite)] = gain;
         if constexpr (withTemperature)
             temperatures[static_cast<std::size_t>(inputWrite)] = kelvin;
+        if (inputsWritten < inputRingSize)
+            ++inputsWritten;
         float result = 0;
         constexpr int lookBack = delaySamples / 2;
         const double g0 = gains[static_cast<std::size_t>(
@@ -187,6 +190,8 @@ struct FrozenVoiceVcaAntialias : VoiceVcaAntialias
         for (int phase = 0; phase < k.factor; ++phase)
         {
             double drive = 0;
+            if (outputsValid < outputRingSize)
+                ++outputsValid;
             if (phase == 0)
                 drive = inputs[static_cast<std::size_t>(
                     (inputWrite - lookBack + inputRingSize) & (inputRingSize - 1))];
@@ -229,6 +234,8 @@ struct FrozenVoiceVcaAntialias : VoiceVcaAntialias
                     static_cast<float>(shaped * g);
             outputs[static_cast<std::size_t>(outputWrite + outputRingSize)] =
                 outputs[static_cast<std::size_t>(outputWrite)];
+            if (outputsValid < outputRingSize)
+                ++outputsValid;
             if (phase == 0)
             {
                 const int centre = (k.taps - 1) / 2;
@@ -308,11 +315,28 @@ void phaseBatchingBitEquivalence()
     };
     const auto sameHistory = [&](const VoiceVcaAntialias& a,
                                  const VoiceVcaAntialias& b) {
-        return a.inputWrite == b.inputWrite && a.outputWrite == b.outputWrite
-            && std::equal(a.inputs.begin(), a.inputs.end(), b.inputs.begin(), sameFloat)
-            && std::equal(a.gains.begin(), a.gains.end(), b.gains.begin(), sameFloat)
-            && std::equal(a.temperatures.begin(), a.temperatures.end(), b.temperatures.begin(), sameFloat)
-            && std::equal(a.outputs.begin(), a.outputs.end(), b.outputs.begin(), sameFloat);
+        if (a.inputWrite != b.inputWrite || a.outputWrite != b.outputWrite
+            || a.inputsWritten != b.inputsWritten)
+            return false;
+        for (int age = 0; age < a.inputsWritten; ++age)
+        {
+            const auto slot = static_cast<std::size_t>(
+                (a.inputWrite - 1 - age + VoiceVcaAntialias::inputRingSize)
+                & (VoiceVcaAntialias::inputRingSize - 1));
+            if (!sameFloat(a.inputs[slot], b.inputs[slot])
+                || !sameFloat(a.gains[slot], b.gains[slot])
+                || !sameFloat(a.temperatures[slot], b.temperatures[slot]))
+                return false;
+        }
+        for (int age = 0; age < a.outputsValid; ++age)
+        {
+            const auto slot = static_cast<std::size_t>(
+                (a.outputWrite - 1 - age + VoiceVcaAntialias::outputRingSize)
+                & (VoiceVcaAntialias::outputRingSize - 1));
+            if (!sameFloat(a.outputs[slot], b.outputs[slot]))
+                return false;
+        }
+        return true;
     };
     struct Callbacks
     {

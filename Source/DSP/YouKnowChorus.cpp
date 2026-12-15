@@ -3,7 +3,9 @@
 #include "YouKnowFinite.h"
 
 #include "ProtocodusDSP/Circuits/StateSpaceCircuit.h"
+#include "ProtocodusDSP/Effects/BbdLine.h"
 #include "ProtocodusDSP/Filters/DelayLine.h"
+#include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/FastMath.h"
@@ -2590,16 +2592,13 @@ float Chorus::bbdTransfer(float input) noexcept
         return protocodus::dsp::math::Copysign(static_cast<float>(
             static_cast<double>(bbdSaturationLevel)
                 * interpolatedBbdTransfer(normalised)), input);
-    const double inverse = 1.0 / normalised;
-    const double exponent = static_cast<double>(bbdSaturationExponent);
-    const double correction = protocodus::dsp::math::Pow(
-        1.0
-            + static_cast<double>(bbdSaturationCurvature)
-                  * protocodus::dsp::math::Pow(inverse, exponent - 2.0)
-            + protocodus::dsp::math::Pow(inverse, exponent),
-        1.0 / exponent);
-    return protocodus::dsp::math::Copysign(static_cast<float>(
-        static_cast<double>(bbdSaturationLevel) / correction), input);
+    const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
+        static_cast<double>(bbdSaturationLevel),
+        0.0,
+        static_cast<double>(bbdSaturationCurvature),
+        static_cast<double>(bbdSaturationExponent)
+    };
+    return static_cast<float>(transfer(static_cast<double>(input)));
 }
 
 float Chorus::bbdServicedBiasTransfer(float input) noexcept
@@ -2612,14 +2611,13 @@ float Chorus::bbdServicedBiasTransfer(float input) noexcept
         return protocodus::dsp::math::Copysign(static_cast<float>(
             static_cast<double>(bbdSaturationLevel)
                 * interpolatedBbdTransfer(normalised, bbdServicedBiasHermiteTable)), input);
-    const double inverse = 1.0 / normalised;
-    const double exponent = static_cast<double>(bbdSaturationExponent);
-    const double correction = protocodus::dsp::math::Pow(
-        1.0 + static_cast<double>(bbdServicedBiasCurvature)
-                  * protocodus::dsp::math::Pow(inverse, exponent - 2.0)
-            + protocodus::dsp::math::Pow(inverse, exponent), 1.0 / exponent);
-    return protocodus::dsp::math::Copysign(static_cast<float>(
-        static_cast<double>(bbdSaturationLevel) / correction), input);
+    const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
+        static_cast<double>(bbdSaturationLevel),
+        0.0,
+        static_cast<double>(bbdServicedBiasCurvature),
+        static_cast<double>(bbdSaturationExponent)
+    };
+    return static_cast<float>(transfer(static_cast<double>(input)));
 }
 
 float Chorus::bbdServicedBiasAsymmetricTransfer(float input) noexcept
@@ -2635,20 +2633,13 @@ float Chorus::bbdServicedBiasAsymmetricTransfer(float input) noexcept
     {
         return static_cast<float>(level * interpolatedAsymmetricBbdTransfer(normalised));
     }
-    const double absR = protocodus::dsp::math::Abs(normalised);
-    const double inverse = 1.0 / absR;
-    const double sign = normalised < 0.0 ? -1.0 : 1.0;
-    const double c1 = static_cast<double>(bbdAsymmetricBiasLinear);
-    const double c2 = static_cast<double>(bbdAsymmetricBiasQuadratic);
-    const double exponent = static_cast<double>(bbdAsymmetricExponent);
-    const double correction = protocodus::dsp::math::Pow(
-        1.0
-            + c1 * sign * protocodus::dsp::math::Pow(inverse, exponent - 1.0)
-            + c2 * protocodus::dsp::math::Pow(inverse, exponent - 2.0)
-            + protocodus::dsp::math::Pow(inverse, exponent),
-        1.0 / exponent);
-    return protocodus::dsp::math::Copysign(
-        static_cast<float>(level / correction), input);
+    const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
+        level,
+        static_cast<double>(bbdAsymmetricBiasLinear),
+        static_cast<double>(bbdAsymmetricBiasQuadratic),
+        static_cast<double>(bbdAsymmetricExponent)
+    };
+    return static_cast<float>(transfer(static_cast<double>(input)));
 }
 
 float Chorus::transferLossStep(float& state, float input) noexcept
@@ -2713,15 +2704,9 @@ float Chorus::onePoleG(float cutoffHz, float sampleRate) noexcept
     // corners, comfortably below it. Lower supported stress-test grids are
     // necessarily Nyquist-limited; the exact output transition owns the
     // higher tap/reconstruction poles at every rate.
-    if (!finiteValue(sampleRate) || !(sampleRate > 0.0f) || !finiteValue(cutoffHz))
-        return 0.0f;
-    const float hi = sampleRate * 0.45f;
-    const float lo = std::min(0.1f, hi);
-    const float limited = std::clamp(cutoffHz, lo, hi);
-    const float g = static_cast<float>(
-        protocodus::dsp::math::Tan(3.14159265358979324 * static_cast<double>(limited)
-                                   / static_cast<double>(sampleRate)));
-    return g / (1.0f + g);
+    return protocodus::dsp::filters::OnePoleT<float>::ComputeGain(
+        static_cast<double>(cutoffHz), static_cast<double>(sampleRate),
+        0.1, 0.45);
 }
 
 // One topology-preserving-transform lowpass step. The coefficient above only
@@ -2731,10 +2716,7 @@ float Chorus::onePoleG(float cutoffHz, float sampleRate) noexcept
 // 4.6 kHz at the engine's 192 kHz internal rate.
 float Chorus::supportFilterStep(float& state, float input, float g) noexcept
 {
-    const float difference = (input - state) * g;
-    const float output = difference + state;
-    state = output + difference;
-    return output;
+    return protocodus::dsp::filters::OnePoleT<float>::StepLow(input, g, state);
 }
 
 float Chorus::wetOutputCouplingCornerHz(bool wetConnected) noexcept

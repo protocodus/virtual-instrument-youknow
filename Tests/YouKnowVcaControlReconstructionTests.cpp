@@ -23,8 +23,7 @@ struct YouKnowTestAccess
     static auto interval(const YouKnowEngine& e) { return e.voices_[0].vcaControlInterval; }
     static auto context(const YouKnowEngine& e)
     {
-        const auto& v=e.voices_[0];
-        return v.filterIsland.contexts[static_cast<std::size_t>((v.filterIsland.frames-1)&31)].vcaControl;
+        return e.voices_[0].filterIsland.latestContext().vcaControl;
     }
     static auto contextBytes() { return sizeof(YouKnowEngine::VoiceFilterIslandContext); }
 };

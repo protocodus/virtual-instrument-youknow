@@ -58,7 +58,41 @@ struct VoiceVcaAntialias
         return Kernel::PrepareFactor(factor);
     }
 
-    void reset() noexcept { *this = {}; }
+    // Strictly O(1) audio-thread-safe reset via mirrored-ring horizon tracking
+    // matching ProtocodusDSP::Oversampling::RateIsland::Reset().
+    void reset() noexcept
+    {
+        inputWrite = 0;
+        outputWrite = 0;
+        inputsWritten = 0;
+        outputsValid = 0;
+        zeroLocalOutputs = outputRingSize;
+        gainPrehistory = 0.0f;
+    }
+
+    // Setup-time full zeroing of audio and control rings.
+    void clear() noexcept
+    {
+        inputs.fill(0.0);
+        gains.fill(0.0f);
+        temperatures.fill(0.0f);
+        outputs.fill(0.0);
+        reset();
+    }
+
+    // Warm island resume: prefill input/gain history with steady-state values
+    // while keeping O(1) zero-tail decimation tracking.
+    void resetWarm(float fillInput, float fillGain = 1.0f) noexcept
+    {
+        inputs.fill(static_cast<double>(fillInput));
+        gains.fill(fillGain);
+        inputWrite = 0;
+        outputWrite = 0;
+        inputsWritten = delaySamples;
+        outputsValid = 0;
+        zeroLocalOutputs = outputRingSize;
+        gainPrehistory = fillGain;
+    }
     // Keep context warm when a live diagnostic noise selection is disabled;
     // process/processWithOutputNoise still advance this same input cursor.
     void storeTemperatureContext(float kelvin) noexcept
@@ -110,20 +144,28 @@ struct VoiceVcaAntialias
         gains[static_cast<std::size_t>(inputWrite)] = gain;
         if constexpr (withTemperature)
             temperatures[static_cast<std::size_t>(inputWrite)] = kelvin;
+        if (inputsWritten < inputRingSize)
+            ++inputsWritten;
         float result = 0;
         constexpr int lookBack = delaySamples / 2;
         // The mirrored second half makes the last inputRingSize inputs one
         // contiguous descending window behind this pointer: recent[-t] is the
         // input t samples ago, with no wrap mask per tap.
         const double* const recent = inputs.data() + inputWrite + inputRingSize;
-        const double g0 = gains[static_cast<std::size_t>(
-            (inputWrite - lookBack + inputRingSize) & (inputRingSize - 1))];
-        const double g1 = gains[static_cast<std::size_t>(
-            (inputWrite - lookBack + 1 + inputRingSize) & (inputRingSize - 1))];
+        const int gainIdx0 = (inputWrite - lookBack + inputRingSize) & (inputRingSize - 1);
+        const int gainIdx1 = (inputWrite - lookBack + 1 + inputRingSize) & (inputRingSize - 1);
+        const double g0 = inputsWritten > lookBack
+            ? gains[static_cast<std::size_t>(gainIdx0)]
+            : gainPrehistory;
+        const double g1 = inputsWritten > (lookBack - 1)
+            ? gains[static_cast<std::size_t>(gainIdx1)]
+            : gainPrehistory;
         double t0=0,t1=0;
         if constexpr (withTemperature) {
-            t0=temperatures[static_cast<std::size_t>((inputWrite-lookBack+inputRingSize)&(inputRingSize-1))];
-            t1=temperatures[static_cast<std::size_t>((inputWrite-lookBack+1+inputRingSize)&(inputRingSize-1))];
+            t0 = inputsWritten > lookBack
+                ? temperatures[static_cast<std::size_t>(gainIdx0)] : 0.0;
+            t1 = inputsWritten > (lookBack - 1)
+                ? temperatures[static_cast<std::size_t>(gainIdx1)] : 0.0;
         }
         std::array<double, maximumFactor> reconstructed {};
         // Every reconstructed phase is a 48-tap dot product over the same past
@@ -152,15 +194,45 @@ struct VoiceVcaAntialias
                     (sum[0] + sum[1]) + (sum[2] + sum[3]);
             }
         };
+        const auto reconstructHorizon = [&](auto phaseCount) noexcept {
+            constexpr int phases = decltype(phaseCount)::value;
+            std::array<std::array<double, 4>, phases> partial {};
+            for (int tap = 0; tap < delaySamples; tap += 4)
+                for (int lane = 0; lane < 4; ++lane)
+                {
+                    const int age = tap + lane;
+                    const double sample = (age < inputsWritten) ? recent[-age] : 0.0;
+                    for (int phase = 0; phase < phases; ++phase)
+                        partial[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)]
+                            += k.interpolation[static_cast<std::size_t>(phase + 1)]
+                                   [static_cast<std::size_t>(age)] * sample;
+                }
+            for (int phase = 0; phase < phases; ++phase)
+            {
+                const auto& sum = partial[static_cast<std::size_t>(phase)];
+                reconstructed[static_cast<std::size_t>(phase + 1)] =
+                    (sum[0] + sum[1]) + (sum[2] + sum[3]);
+            }
+        };
         static_assert(delaySamples % 4 == 0);
-        if (k.factor == 4)
-            reconstruct(std::integral_constant<int, 3>{});
+        if (inputsWritten >= delaySamples)
+        {
+            if (k.factor == 4)
+                reconstruct(std::integral_constant<int, 3>{});
+            else
+                reconstruct(std::integral_constant<int, 1>{});
+        }
         else
-            reconstruct(std::integral_constant<int, 1>{});
+        {
+            if (k.factor == 4)
+                reconstructHorizon(std::integral_constant<int, 3>{});
+            else
+                reconstructHorizon(std::integral_constant<int, 1>{});
+        }
         for (int phase = 0; phase < k.factor; ++phase)
         {
             const double drive = phase == 0
-                ? static_cast<double>(recent[-lookBack])
+                ? (inputsWritten > lookBack ? static_cast<double>(recent[-lookBack]) : 0.0)
                 : reconstructed[static_cast<std::size_t>(phase)];
             // The physical control hold is slow and continuous; reconstruct
             // it linearly at the SAME delayed timestamp as the audio input.
@@ -187,6 +259,12 @@ struct VoiceVcaAntialias
                     outputs[static_cast<std::size_t>(outputWrite)] = 0.0;
                     outputs[static_cast<std::size_t>(outputWrite + outputRingSize)] = 0.0;
                     ++zeroLocalOutputs;
+                    if (outputsValid < outputRingSize)
+                        ++outputsValid;
+                }
+                else
+                {
+                    outputsValid = 0;
                 }
             }
             else
@@ -194,6 +272,8 @@ struct VoiceVcaAntialias
                 outputs[static_cast<std::size_t>(outputWrite)] = produced;
                 outputs[static_cast<std::size_t>(outputWrite + outputRingSize)] = produced;
                 zeroLocalOutputs = 0;
+                if (outputsValid < outputRingSize)
+                    ++outputsValid;
             }
             if (phase == 0)
             {
@@ -208,22 +288,44 @@ struct VoiceVcaAntialias
                         outputs.data() + outputWrite + outputRingSize;
                     // The same symmetric pair products, in four partial sums.
                     std::array<double, 4> partial {};
-                    const auto pairTerm = [&](int index) noexcept {
-                        const auto& pair = k.pairs[static_cast<std::size_t>(index)];
-                        const double a = recentOutput[-pair.tap];
-                        const double b = recentOutput[-pair.opposite];
-                        return pair.weight * (a + b);
-                    };
-                    int index = 0;
-                    for (; index + 4 <= k.pairCount; index += 4)
-                        for (int lane = 0; lane < 4; ++lane)
-                            partial[static_cast<std::size_t>(lane)] += pairTerm(index + lane);
-                    for (; index < k.pairCount; ++index)
-                        partial[0] += pairTerm(index);
-                    const double y = k.decimation[static_cast<std::size_t>(centre)]
-                        * recentOutput[-centre]
-                        + ((partial[0] + partial[1]) + (partial[2] + partial[3]));
-                    result = static_cast<float>(y);
+                    if (outputsValid >= k.taps)
+                    {
+                        const auto pairTerm = [&](int index) noexcept {
+                            const auto& pair = k.pairs[static_cast<std::size_t>(index)];
+                            const double a = recentOutput[-pair.tap];
+                            const double b = recentOutput[-pair.opposite];
+                            return pair.weight * (a + b);
+                        };
+                        int index = 0;
+                        for (; index + 4 <= k.pairCount; index += 4)
+                            for (int lane = 0; lane < 4; ++lane)
+                                partial[static_cast<std::size_t>(lane)] += pairTerm(index + lane);
+                        for (; index < k.pairCount; ++index)
+                            partial[0] += pairTerm(index);
+                        const double y = k.decimation[static_cast<std::size_t>(centre)]
+                            * recentOutput[-centre]
+                            + ((partial[0] + partial[1]) + (partial[2] + partial[3]));
+                        result = static_cast<float>(y);
+                    }
+                    else
+                    {
+                        const auto pairTerm = [&](int index) noexcept {
+                            const auto& pair = k.pairs[static_cast<std::size_t>(index)];
+                            const double a = (pair.tap < outputsValid) ? recentOutput[-pair.tap] : 0.0;
+                            const double b = (pair.opposite < outputsValid) ? recentOutput[-pair.opposite] : 0.0;
+                            return pair.weight * (a + b);
+                        };
+                        int index = 0;
+                        for (; index + 4 <= k.pairCount; index += 4)
+                            for (int lane = 0; lane < 4; ++lane)
+                                partial[static_cast<std::size_t>(lane)] += pairTerm(index + lane);
+                        for (; index < k.pairCount; ++index)
+                            partial[0] += pairTerm(index);
+                        const double c = (centre < outputsValid) ? recentOutput[-centre] : 0.0;
+                        const double y = k.decimation[static_cast<std::size_t>(centre)] * c
+                            + ((partial[0] + partial[1]) + (partial[2] + partial[3]));
+                        result = static_cast<float>(y);
+                    }
                 }
             }
             outputWrite = (outputWrite + 1) & (outputRingSize - 1);
@@ -243,6 +345,8 @@ struct VoiceVcaAntialias
     std::array<float, inputRingSize> temperatures {};
     std::array<double, 2 * outputRingSize> outputs {};
     int inputWrite {}, outputWrite {};
+    int inputsWritten {}, outputsValid {};
     int zeroLocalOutputs { outputRingSize };
+    float gainPrehistory {};
 };
 }

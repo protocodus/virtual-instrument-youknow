@@ -28,10 +28,9 @@ struct YouKnowTestAccess
         {
             const auto& voice=engine.voices_[static_cast<std::size_t>(card)];
             const auto& reconstruction=voice.islandCutoffReconstruction;
-            if(voice.filterIsland.frames==0 || !reconstruction.ready
+            if(voice.filterIsland.frames()==0 || !reconstruction.ready
                 || engine.exactVcfControlInterval_[static_cast<std::size_t>(card)]) continue;
-            const auto& context=voice.filterIsland.contexts[static_cast<std::size_t>(
-                (voice.filterIsland.frames-1)&31)];
+            const auto& context=voice.filterIsland.latestContext();
             const float expected=static_cast<float>(reconstruction.at(
                 reconstruction.history[1],reconstruction.history[0],.5));
             const float linear=static_cast<float>(reconstruction.history[1]

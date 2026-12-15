@@ -3350,10 +3350,10 @@ struct VcfTanhHermiteCoefficient
 
 // Each table is built once, off the audio path, from exact-mode Cephes Tanh
 // values (within 2 ulp of libm) and analytic slopes; ZonedHermite retains
-// these tables while PolyZoned uses ProtocodusDSP::Math::TanhFast's embedded
-// historical tables. The fine table covers every argument in the profiled
-// single-note and six-note fixtures; the coarse tail preserves the prior
-// far-tail saturation behaviour without occupying the hot table's footprint.
+// these deterministic constexpr tables in all builds (native builders remain
+// available to Tools/GenerateFrozenEngineTables.cpp), eliminating load-time
+// dynamic globals while PolyZoned uses ProtocodusDSP::Math::TanhFast.
+#if defined(YOUKNOW_BUILD_NATIVE_FROZEN_TABLES)
 template <std::size_t intervals>
 std::array<VcfTanhHermiteCoefficient, intervals> makeVcfTanhHermiteTable(
     double start, double width)
@@ -3404,18 +3404,17 @@ std::array<VcfTanhHermiteCoefficient, intervals> makeVcfTanhHermiteTable(
     return table;
 }
 
-#if defined(YOUKNOW_EMBEDDED_TARGET)
+const auto vcfTanhFineTable = makeVcfTanhHermiteTable<vcfTanhFineIntervals>(
+    0.0, vcfTanhFineWidth);
+const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
+    vcfTanhFineLimit, vcfTanhTailWidth);
+#else
 constexpr std::array<VcfTanhHermiteCoefficient, vcfTanhFineIntervals> vcfTanhFineTable =
 #include "FrozenTables/VcfTanhFine.inc"
 ;
 constexpr std::array<VcfTanhHermiteCoefficient, vcfTanhTailIntervals> vcfTanhTailTable =
 #include "FrozenTables/VcfTanhTail.inc"
 ;
-#else
-const auto vcfTanhFineTable = makeVcfTanhHermiteTable<vcfTanhFineIntervals>(
-    0.0, vcfTanhFineWidth);
-const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
-    vcfTanhFineLimit, vcfTanhTailWidth);
 #endif
 
 // The body of `zonedHermiteTanhUnchecked`, force-inlined into the solver's
@@ -11220,10 +11219,9 @@ void YouKnowEngine::resetVoiceFilterIsland(Voice& voice, bool warm) noexcept
     // and C59 charges survive; a warm history uses the last known controls
     // and held input rather than running 24 fictitious zero-input frames.
     VoiceFilterIslandContext previous;
-    if (warm && voice.filterIsland.frames > 0)
+    if (warm && voice.filterIsland.frames() > 0)
     {
-        previous = voice.filterIsland.contexts[static_cast<std::size_t>(
-            (voice.filterIsland.frames - 1) & (VoiceRateIsland<VoiceFilterIslandContext>::ringSize - 1))];
+        previous = voice.filterIsland.latestContext();
         const double ratio = voice.islandBaseRate > 0 ? voice.islandBaseRate / oversampledRate_ : 1.0;
         for (auto& omega : previous.omega) omega = static_cast<float>(omega * ratio);
         previous.couplingG = static_cast<float>(protocodus::dsp::math::Tan(protocodus::dsp::math::Atan(static_cast<double>(previous.couplingG))
@@ -11235,9 +11233,10 @@ void YouKnowEngine::resetVoiceFilterIsland(Voice& voice, bool warm) noexcept
     // interval repeatedly would fabricate modulation before the new timeline.
     previous.vcaControl = {};
     voice.filterIsland.reset(previous);
-    voice.vcaAntialias.reset();
     if (warm)
-        voice.vcaAntialias.inputs.fill(voice.islandLastInput);
+        voice.vcaAntialias.resetWarm(voice.islandLastInput);
+    else
+        voice.vcaAntialias.reset();
     voice.islandControlPrimed = false;
     voice.islandCutoffReconstruction.reset();
     voice.islandWarmStart = warm;
@@ -11340,12 +11339,11 @@ void YouKnowEngine::resumeVoiceFilterIslandIfResting(Voice& voice,
     voice.filter.retime(static_cast<float>(voiceVcaAntialiasKernel_.factor), 1.0f);
     resetVoiceFilterIsland(voice, true);
     voice.islandLastInput = input;
-    voice.vcaAntialias.inputs.fill(input);
-    for (auto& context : voice.filterIsland.contexts)
-    {
-        context.gain = 0.0f;
-        context.vcaControl = {};
-    }
+    voice.vcaAntialias.resetWarm(input);
+    auto closed = voice.filterIsland.latestContext();
+    closed.gain = 0.0f;
+    closed.vcaControl = {};
+    voice.filterIsland.reset(closed);
 }
 
 void YouKnowEngine::populateVoiceFilterIslandContext(
@@ -11365,8 +11363,8 @@ void YouKnowEngine::populateVoiceFilterIslandContext(
     }
     const auto& cache = card.islandCache;
     const bool needsReset = preservePrehistory
-        && !voice.islandControlPrimed && voice.filterIsland.frames == 0
-        && (!voice.islandWarmStart || voice.filterIsland.contexts.front().gScale.front() <= 0);
+        && !voice.islandControlPrimed && voice.filterIsland.frames() == 0
+        && (!voice.islandWarmStart || voice.filterIsland.latestContext().gScale.front() <= 0);
 
     const int factor = voiceVcaAntialiasKernel_.factor;
     context.headroom = frame.headroom;
@@ -11776,53 +11774,65 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
     const double inverseFactor = 1.0 / factor;
     const double localRate = oversampledRate_ * factor;
 
-    if (first.filterIsland.frames == 0)
-        first.vcaAntialias.gains.fill(1.0f);
-    if (second.filterIsland.frames == 0)
-        second.vcaAntialias.gains.fill(1.0f);
+    if (first.filterIsland.frames() == 0)
+        first.vcaAntialias.gainPrehistory = 1.0f;
+    if (second.filterIsland.frames() == 0)
+        second.vcaAntialias.gainPrehistory = 1.0f;
 
-    const int write0 = static_cast<int>(first.filterIsland.frames & (Island::ringSize - 1));
-    const int write1 = static_cast<int>(second.filterIsland.frames & (Island::ringSize - 1));
-    populateVoiceFilterIslandContext(
-        first, firstFrame, first.filterIsland.contexts[static_cast<std::size_t>(write0)], true);
-    populateVoiceFilterIslandContext(
-        second, secondFrame, second.filterIsland.contexts[static_cast<std::size_t>(write1)], true);
+    Context ctx0, ctx1;
+    populateVoiceFilterIslandContext(first, firstFrame, ctx0, true);
+    populateVoiceFilterIslandContext(second, secondFrame, ctx1, true);
+    first.filterIsland.writeContext(ctx0);
+    second.filterIsland.writeContext(ctx1);
 
     auto& aa0 = first.vcaAntialias;
     auto& aa1 = second.vcaAntialias;
     aa0.inputs[static_cast<std::size_t>(aa0.inputWrite)] = firstFrame.input;
     aa0.inputs[static_cast<std::size_t>(aa0.inputWrite + VoiceVcaAntialias::inputRingSize)] = firstFrame.input;
     aa0.gains[static_cast<std::size_t>(aa0.inputWrite)] = 1.0f;
+    if (aa0.inputsWritten < VoiceVcaAntialias::inputRingSize)
+        ++aa0.inputsWritten;
     aa1.inputs[static_cast<std::size_t>(aa1.inputWrite)] = secondFrame.input;
     aa1.inputs[static_cast<std::size_t>(aa1.inputWrite + VoiceVcaAntialias::inputRingSize)] = secondFrame.input;
     aa1.gains[static_cast<std::size_t>(aa1.inputWrite)] = 1.0f;
+    if (aa1.inputsWritten < VoiceVcaAntialias::inputRingSize)
+        ++aa1.inputsWritten;
 
     constexpr int lookBack = VoiceVcaAntialias::delaySamples / 2;
     constexpr int inputMask = VoiceVcaAntialias::inputRingSize - 1;
     const double* const recent0 = aa0.inputs.data() + aa0.inputWrite + VoiceVcaAntialias::inputRingSize;
     const double* const recent1 = aa1.inputs.data() + aa1.inputWrite + VoiceVcaAntialias::inputRingSize;
-    const double g00 = aa0.gains[static_cast<std::size_t>((aa0.inputWrite - lookBack + VoiceVcaAntialias::inputRingSize) & inputMask)];
-    const double g01 = aa0.gains[static_cast<std::size_t>((aa0.inputWrite - lookBack + 1 + VoiceVcaAntialias::inputRingSize) & inputMask)];
-    const double g10 = aa1.gains[static_cast<std::size_t>((aa1.inputWrite - lookBack + VoiceVcaAntialias::inputRingSize) & inputMask)];
-    const double g11 = aa1.gains[static_cast<std::size_t>((aa1.inputWrite - lookBack + 1 + VoiceVcaAntialias::inputRingSize) & inputMask)];
+    const int g0Idx0 = (aa0.inputWrite - lookBack + VoiceVcaAntialias::inputRingSize) & inputMask;
+    const int g0Idx1 = (aa0.inputWrite - lookBack + 1 + VoiceVcaAntialias::inputRingSize) & inputMask;
+    const int g1Idx0 = (aa1.inputWrite - lookBack + VoiceVcaAntialias::inputRingSize) & inputMask;
+    const int g1Idx1 = (aa1.inputWrite - lookBack + 1 + VoiceVcaAntialias::inputRingSize) & inputMask;
+    const double g00 = aa0.inputsWritten > lookBack ? aa0.gains[static_cast<std::size_t>(g0Idx0)] : aa0.gainPrehistory;
+    const double g01 = aa0.inputsWritten > (lookBack - 1) ? aa0.gains[static_cast<std::size_t>(g0Idx1)] : aa0.gainPrehistory;
+    const double g10 = aa1.inputsWritten > lookBack ? aa1.gains[static_cast<std::size_t>(g1Idx0)] : aa1.gainPrehistory;
+    const double g11 = aa1.inputsWritten > (lookBack - 1) ? aa1.gains[static_cast<std::size_t>(g1Idx1)] : aa1.gainPrehistory;
 
     std::array<double, VoiceVcaAntialias::maximumFactor> reconstructed0 {};
     std::array<double, VoiceVcaAntialias::maximumFactor> reconstructed1 {};
-    const auto reconstruct = [&](auto phaseCount) noexcept {
+    const auto reconstruct = [&](auto phaseCount, auto horizonCheck) noexcept {
         constexpr int phases = decltype(phaseCount)::value;
+        constexpr bool useHorizon = decltype(horizonCheck)::value;
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
         std::array<std::array<Double2, 4>, phases> partial {};
         for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; tap += 4)
             for (int lane = 0; lane < 4; ++lane)
             {
-                const Double2 sample = double2Pack(
-                    recent0[-(tap + lane)], recent1[-(tap + lane)]);
+                const int age = tap + lane;
+                const Double2 sample = useHorizon
+                    ? double2Pack(
+                        age < aa0.inputsWritten ? recent0[-age] : 0.0,
+                        age < aa1.inputsWritten ? recent1[-age] : 0.0)
+                    : double2Pack(recent0[-age], recent1[-age]);
                 for (int phase = 0; phase < phases; ++phase)
                     partial[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)]
                         = double2MulAdd(
                             partial[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)],
                             double2Splat(k.interpolation[static_cast<std::size_t>(phase + 1)]
-                                                        [static_cast<std::size_t>(tap + lane)]),
+                                                        [static_cast<std::size_t>(age)]),
                             sample);
             }
         for (int phase = 0; phase < phases; ++phase)
@@ -11838,12 +11848,13 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
         for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; tap += 4)
             for (int lane = 0; lane < 4; ++lane)
             {
-                const double s0 = recent0[-(tap + lane)];
-                const double s1 = recent1[-(tap + lane)];
+                const int age = tap + lane;
+                const double s0 = (!useHorizon || age < aa0.inputsWritten) ? recent0[-age] : 0.0;
+                const double s1 = (!useHorizon || age < aa1.inputsWritten) ? recent1[-age] : 0.0;
                 for (int phase = 0; phase < phases; ++phase)
                 {
                     const double w = k.interpolation[static_cast<std::size_t>(phase + 1)]
-                                         [static_cast<std::size_t>(tap + lane)];
+                                         [static_cast<std::size_t>(age)];
                     partial0[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)] += w * s0;
                     partial1[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)] += w * s1;
                 }
@@ -11857,10 +11868,21 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
         }
 #endif
     };
-    if (factor == 4)
-        reconstruct(std::integral_constant<int, 3>{});
+    if (aa0.inputsWritten >= VoiceVcaAntialias::delaySamples
+        && aa1.inputsWritten >= VoiceVcaAntialias::delaySamples)
+    {
+        if (factor == 4)
+            reconstruct(std::integral_constant<int, 3>{}, std::false_type{});
+        else
+            reconstruct(std::integral_constant<int, 1>{}, std::false_type{});
+    }
     else
-        reconstruct(std::integral_constant<int, 1>{});
+    {
+        if (factor == 4)
+            reconstruct(std::integral_constant<int, 3>{}, std::true_type{});
+        else
+            reconstruct(std::integral_constant<int, 1>{}, std::true_type{});
+    }
 
     VoiceFilterFrame local0(VoiceFilterFrame::Uninit{});
     VoiceFilterFrame local1(VoiceFilterFrame::Uninit{});
@@ -12016,30 +12038,18 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
     float result1 = 0.0f;
     for (int phase = 0; phase < factor; ++phase)
     {
-        const double drive0 = phase == 0 ? static_cast<double>(recent0[-lookBack])
-                                         : reconstructed0[static_cast<std::size_t>(phase)];
-        const double drive1 = phase == 0 ? static_cast<double>(recent1[-lookBack])
-                                         : reconstructed1[static_cast<std::size_t>(phase)];
+        const double drive0 = phase == 0
+            ? (aa0.inputsWritten > lookBack ? static_cast<double>(recent0[-lookBack]) : 0.0)
+            : reconstructed0[static_cast<std::size_t>(phase)];
+        const double drive1 = phase == 0
+            ? (aa1.inputsWritten > lookBack ? static_cast<double>(recent1[-lookBack]) : 0.0)
+            : reconstructed1[static_cast<std::size_t>(phase)];
         const double fraction = static_cast<double>(phase) * inverseFactor;
         const double g0 = g00 + fraction * (g01 - g00);
         const double g1 = g10 + fraction * (g11 - g10);
 
-        constexpr int delay = Island::lookBack;
-        const int next = phase == 0 ? 0 : 1;
-        const int index0 = (write0 - delay + next + Island::ringSize) & (Island::ringSize - 1);
-        const int prev0  = (index0 - 1 + Island::ringSize) & (Island::ringSize - 1);
-        const int index1 = (write1 - delay + next + Island::ringSize) & (Island::ringSize - 1);
-        const int prev1  = (index1 - 1 + Island::ringSize) & (Island::ringSize - 1);
-        const double begin = (phase == 0 ? factor - 1 : phase - 1) * inverseFactor;
-        const double end   = phase == 0 ? 1.0 : phase * inverseFactor;
-        const Island::Interval interval0 {
-            first.filterIsland.contexts[static_cast<std::size_t>(prev0)],
-            first.filterIsland.contexts[static_cast<std::size_t>(index0)],
-            begin, end, factor, first.filterIsland.frames - delay + next, phase };
-        const Island::Interval interval1 {
-            second.filterIsland.contexts[static_cast<std::size_t>(prev1)],
-            second.filterIsland.contexts[static_cast<std::size_t>(index1)],
-            begin, end, factor, second.filterIsland.frames - delay + next, phase };
+        const Island::Interval interval0 = first.filterIsland.intervalFor(factor, phase);
+        const Island::Interval interval1 = second.filterIsland.intervalFor(factor, phase);
 
         const bool run0 = !(interval0.frame < 0 && !first.islandWarmStart);
         const bool run1 = !(interval1.frame < 0 && !second.islandWarmStart);
@@ -12118,6 +12128,12 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
                     aa.outputs[static_cast<std::size_t>(aa.outputWrite)] = 0.0;
                     aa.outputs[static_cast<std::size_t>(aa.outputWrite + VoiceVcaAntialias::outputRingSize)] = 0.0;
                     ++aa.zeroLocalOutputs;
+                    if (aa.outputsValid < VoiceVcaAntialias::outputRingSize)
+                        ++aa.outputsValid;
+                }
+                else
+                {
+                    aa.outputsValid = 0;
                 }
             }
             else
@@ -12125,6 +12141,8 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
                 aa.outputs[static_cast<std::size_t>(aa.outputWrite)] = produced;
                 aa.outputs[static_cast<std::size_t>(aa.outputWrite + VoiceVcaAntialias::outputRingSize)] = produced;
                 aa.zeroLocalOutputs = 0;
+                if (aa.outputsValid < VoiceVcaAntialias::outputRingSize)
+                    ++aa.outputsValid;
             }
         };
         writeLocalOutput(aa0, produced0);
@@ -12135,37 +12153,61 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
             const int centre = (k.taps - 1) / 2;
             const double* const recentOutput0 = aa0.outputs.data() + aa0.outputWrite + VoiceVcaAntialias::outputRingSize;
             const double* const recentOutput1 = aa1.outputs.data() + aa1.outputWrite + VoiceVcaAntialias::outputRingSize;
+            const bool fullValid = aa0.outputsValid >= k.taps && aa1.outputsValid >= k.taps;
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
             std::array<Double2, 4> partial {};
-            const auto pairTerm = [&](int index) noexcept -> Double2 {
-                const auto& pair = k.pairs[static_cast<std::size_t>(index)];
-                const Double2 a = double2Pack(recentOutput0[-pair.tap], recentOutput1[-pair.tap]);
-                const Double2 b = double2Pack(recentOutput0[-pair.opposite], recentOutput1[-pair.opposite]);
-                return double2Splat(pair.weight) * (a + b);
+            const auto decimatePair = [&](auto horizonCheck) noexcept {
+                constexpr bool useHorizon = decltype(horizonCheck)::value;
+                const auto pairTerm = [&](int index) noexcept -> Double2 {
+                    const auto& pair = k.pairs[static_cast<std::size_t>(index)];
+                    const Double2 a = useHorizon
+                        ? double2Pack(
+                            pair.tap < aa0.outputsValid ? recentOutput0[-pair.tap] : 0.0,
+                            pair.tap < aa1.outputsValid ? recentOutput1[-pair.tap] : 0.0)
+                        : double2Pack(recentOutput0[-pair.tap], recentOutput1[-pair.tap]);
+                    const Double2 b = useHorizon
+                        ? double2Pack(
+                            pair.opposite < aa0.outputsValid ? recentOutput0[-pair.opposite] : 0.0,
+                            pair.opposite < aa1.outputsValid ? recentOutput1[-pair.opposite] : 0.0)
+                        : double2Pack(recentOutput0[-pair.opposite], recentOutput1[-pair.opposite]);
+                    return double2Splat(pair.weight) * (a + b);
+                };
+                int index = 0;
+                for (; index + 4 <= k.pairCount; index += 4)
+                    for (int lane = 0; lane < 4; ++lane)
+                        partial[static_cast<std::size_t>(lane)] += pairTerm(index + lane);
+                for (; index < k.pairCount; ++index)
+                    partial[0] += pairTerm(index);
+                const Double2 centreSample = useHorizon
+                    ? double2Pack(
+                        centre < aa0.outputsValid ? recentOutput0[-centre] : 0.0,
+                        centre < aa1.outputsValid ? recentOutput1[-centre] : 0.0)
+                    : double2Pack(recentOutput0[-centre], recentOutput1[-centre]);
+                const Double2 y = double2MulAdd(
+                    (partial[0] + partial[1]) + (partial[2] + partial[3]),
+                    double2Splat(k.decimation[static_cast<std::size_t>(centre)]),
+                    centreSample);
+                result0 = static_cast<float>(double2Low(y));
+                result1 = static_cast<float>(double2High(y));
             };
-            int index = 0;
-            for (; index + 4 <= k.pairCount; index += 4)
-                for (int lane = 0; lane < 4; ++lane)
-                    partial[static_cast<std::size_t>(lane)] += pairTerm(index + lane);
-            for (; index < k.pairCount; ++index)
-                partial[0] += pairTerm(index);
-            const Double2 centreSample = double2Pack(recentOutput0[-centre], recentOutput1[-centre]);
-            const Double2 y = double2MulAdd(
-                (partial[0] + partial[1]) + (partial[2] + partial[3]),
-                double2Splat(k.decimation[static_cast<std::size_t>(centre)]),
-                centreSample);
-            result0 = static_cast<float>(double2Low(y));
-            result1 = static_cast<float>(double2High(y));
+            if (fullValid)
+                decimatePair(std::false_type{});
+            else
+                decimatePair(std::true_type{});
 #else
             std::array<double, 4> partial0 {};
             std::array<double, 4> partial1 {};
             const auto pairTerm0 = [&](int index) noexcept {
                 const auto& pair = k.pairs[static_cast<std::size_t>(index)];
-                return pair.weight * (recentOutput0[-pair.tap] + recentOutput0[-pair.opposite]);
+                const double a = (fullValid || pair.tap < aa0.outputsValid) ? recentOutput0[-pair.tap] : 0.0;
+                const double b = (fullValid || pair.opposite < aa0.outputsValid) ? recentOutput0[-pair.opposite] : 0.0;
+                return pair.weight * (a + b);
             };
             const auto pairTerm1 = [&](int index) noexcept {
                 const auto& pair = k.pairs[static_cast<std::size_t>(index)];
-                return pair.weight * (recentOutput1[-pair.tap] + recentOutput1[-pair.opposite]);
+                const double a = (fullValid || pair.tap < aa1.outputsValid) ? recentOutput1[-pair.tap] : 0.0;
+                const double b = (fullValid || pair.opposite < aa1.outputsValid) ? recentOutput1[-pair.opposite] : 0.0;
+                return pair.weight * (a + b);
             };
             int index = 0;
             for (; index + 4 <= k.pairCount; index += 4)
@@ -12179,9 +12221,11 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
                 partial0[0] += pairTerm0(index);
                 partial1[0] += pairTerm1(index);
             }
-            result0 = static_cast<float>(k.decimation[static_cast<std::size_t>(centre)] * recentOutput0[-centre]
+            const double c0 = (fullValid || centre < aa0.outputsValid) ? recentOutput0[-centre] : 0.0;
+            const double c1 = (fullValid || centre < aa1.outputsValid) ? recentOutput1[-centre] : 0.0;
+            result0 = static_cast<float>(k.decimation[static_cast<std::size_t>(centre)] * c0
                 + ((partial0[0] + partial0[1]) + (partial0[2] + partial0[3])));
-            result1 = static_cast<float>(k.decimation[static_cast<std::size_t>(centre)] * recentOutput1[-centre]
+            result1 = static_cast<float>(k.decimation[static_cast<std::size_t>(centre)] * c1
                 + ((partial1[0] + partial1[1]) + (partial1[2] + partial1[3])));
 #endif
         }
@@ -12190,8 +12234,8 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
     }
     aa0.inputWrite = (aa0.inputWrite + 1) & inputMask;
     aa1.inputWrite = (aa1.inputWrite + 1) & inputMask;
-    ++first.filterIsland.frames;
-    ++second.filterIsland.frames;
+    first.filterIsland.advanceFrame();
+    second.filterIsland.advanceFrame();
     return {
         finiteValue(result0) ? result0 : 0.0f,
         finiteValue(result1) ? result1 : 0.0f
@@ -12215,48 +12259,62 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
     const double inverseFactor = 1.0 / factor;
     const double localRate = oversampledRate_ * factor;
 
-    std::array<int, 4> writes {};
     std::array<VoiceVcaAntialias*, 4> aa {};
     std::array<const double*, 4> recent {};
     std::array<double, 4> g0 {};
     std::array<double, 4> g1 {};
     constexpr int lookBack = VoiceVcaAntialias::delaySamples / 2;
     constexpr int inputMask = VoiceVcaAntialias::inputRingSize - 1;
+    bool allInputsFull = true;
     for (std::size_t lane = 0; lane < 4; ++lane)
     {
         auto& v = *voices[lane];
         const auto& frame = *frames[lane];
-        if (v.filterIsland.frames == 0)
-            v.vcaAntialias.gains.fill(1.0f);
-        writes[lane] = static_cast<int>(v.filterIsland.frames & (Island::ringSize - 1));
-        populateVoiceFilterIslandContext(
-            v, frame, v.filterIsland.contexts[static_cast<std::size_t>(writes[lane])], true);
+        if (v.filterIsland.frames() == 0)
+            v.vcaAntialias.gainPrehistory = 1.0f;
+        Context ctx;
+        populateVoiceFilterIslandContext(v, frame, ctx, true);
+        v.filterIsland.writeContext(ctx);
 
         auto& aaLane = v.vcaAntialias;
         aa[lane] = &aaLane;
         aaLane.inputs[static_cast<std::size_t>(aaLane.inputWrite)] = frame.input;
         aaLane.inputs[static_cast<std::size_t>(aaLane.inputWrite + VoiceVcaAntialias::inputRingSize)] = frame.input;
         aaLane.gains[static_cast<std::size_t>(aaLane.inputWrite)] = 1.0f;
+        if (aaLane.inputsWritten < VoiceVcaAntialias::inputRingSize)
+            ++aaLane.inputsWritten;
+        allInputsFull = allInputsFull && (aaLane.inputsWritten >= VoiceVcaAntialias::delaySamples);
         recent[lane] = aaLane.inputs.data() + aaLane.inputWrite + VoiceVcaAntialias::inputRingSize;
-        g0[lane] = aaLane.gains[static_cast<std::size_t>((aaLane.inputWrite - lookBack + VoiceVcaAntialias::inputRingSize) & inputMask)];
-        g1[lane] = aaLane.gains[static_cast<std::size_t>((aaLane.inputWrite - lookBack + 1 + VoiceVcaAntialias::inputRingSize) & inputMask)];
+        const int gIdx0 = (aaLane.inputWrite - lookBack + VoiceVcaAntialias::inputRingSize) & inputMask;
+        const int gIdx1 = (aaLane.inputWrite - lookBack + 1 + VoiceVcaAntialias::inputRingSize) & inputMask;
+        g0[lane] = aaLane.inputsWritten > lookBack ? aaLane.gains[static_cast<std::size_t>(gIdx0)] : aaLane.gainPrehistory;
+        g1[lane] = aaLane.inputsWritten > (lookBack - 1) ? aaLane.gains[static_cast<std::size_t>(gIdx1)] : aaLane.gainPrehistory;
     }
 
     std::array<std::array<double, VoiceVcaAntialias::maximumFactor>, 4> reconstructed {};
-    const auto reconstruct = [&](auto phaseCount) noexcept {
+    const auto reconstruct = [&](auto phaseCount, auto horizonCheck) noexcept {
         constexpr int phases = decltype(phaseCount)::value;
+        constexpr bool useHorizon = decltype(horizonCheck)::value;
         std::array<std::array<Double2, 4>, phases> partial01 {};
         std::array<std::array<Double2, 4>, phases> partial23 {};
         for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; tap += 4)
             for (int lane = 0; lane < 4; ++lane)
             {
-                const int offset = -(tap + lane);
-                const Double2 s01 = double2Pack(recent[0][offset], recent[1][offset]);
-                const Double2 s23 = double2Pack(recent[2][offset], recent[3][offset]);
+                const int age = tap + lane;
+                const Double2 s01 = useHorizon
+                    ? double2Pack(
+                        age < aa[0]->inputsWritten ? recent[0][-age] : 0.0,
+                        age < aa[1]->inputsWritten ? recent[1][-age] : 0.0)
+                    : double2Pack(recent[0][-age], recent[1][-age]);
+                const Double2 s23 = useHorizon
+                    ? double2Pack(
+                        age < aa[2]->inputsWritten ? recent[2][-age] : 0.0,
+                        age < aa[3]->inputsWritten ? recent[3][-age] : 0.0)
+                    : double2Pack(recent[2][-age], recent[3][-age]);
                 for (int phase = 0; phase < phases; ++phase)
                 {
                     const Double2 w = double2Splat(
-                        k.interpolation[static_cast<std::size_t>(phase + 1)][static_cast<std::size_t>(tap + lane)]);
+                        k.interpolation[static_cast<std::size_t>(phase + 1)][static_cast<std::size_t>(age)]);
                     partial01[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)]
                         = double2MulAdd(
                             partial01[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)],
@@ -12279,10 +12337,20 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
             reconstructed[3][static_cast<std::size_t>(phase + 1)] = double2High(total23);
         }
     };
-    if (factor == 4)
-        reconstruct(std::integral_constant<int, 3>{});
+    if (allInputsFull)
+    {
+        if (factor == 4)
+            reconstruct(std::integral_constant<int, 3>{}, std::false_type{});
+        else
+            reconstruct(std::integral_constant<int, 1>{}, std::false_type{});
+    }
     else
-        reconstruct(std::integral_constant<int, 1>{});
+    {
+        if (factor == 4)
+            reconstruct(std::integral_constant<int, 3>{}, std::true_type{});
+        else
+            reconstruct(std::integral_constant<int, 1>{}, std::true_type{});
+    }
 
     std::array<VoiceFilterFrame, 4> locals {
         VoiceFilterFrame(VoiceFilterFrame::Uninit{}),
@@ -12447,6 +12515,12 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
                 aaLane.outputs[static_cast<std::size_t>(aaLane.outputWrite)] = 0.0;
                 aaLane.outputs[static_cast<std::size_t>(aaLane.outputWrite + VoiceVcaAntialias::outputRingSize)] = 0.0;
                 ++aaLane.zeroLocalOutputs;
+                if (aaLane.outputsValid < VoiceVcaAntialias::outputRingSize)
+                    ++aaLane.outputsValid;
+            }
+            else
+            {
+                aaLane.outputsValid = 0;
             }
         }
         else
@@ -12454,6 +12528,8 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
             aaLane.outputs[static_cast<std::size_t>(aaLane.outputWrite)] = produced;
             aaLane.outputs[static_cast<std::size_t>(aaLane.outputWrite + VoiceVcaAntialias::outputRingSize)] = produced;
             aaLane.zeroLocalOutputs = 0;
+            if (aaLane.outputsValid < VoiceVcaAntialias::outputRingSize)
+                ++aaLane.outputsValid;
         }
     };
 
@@ -12462,10 +12538,12 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
     for (int phase = 0; phase < factor; ++phase)
     {
         const double fraction = static_cast<double>(phase) * inverseFactor;
-        constexpr int delay = Island::lookBack;
-        const int next = phase == 0 ? 0 : 1;
-        const double begin = (phase == 0 ? factor - 1 : phase - 1) * inverseFactor;
-        const double end = phase == 0 ? 1.0 : phase * inverseFactor;
+        const std::array<Island::Interval, 4> intervals {
+            voices[0]->filterIsland.intervalFor(factor, phase),
+            voices[1]->filterIsland.intervalFor(factor, phase),
+            voices[2]->filterIsland.intervalFor(factor, phase),
+            voices[3]->filterIsland.intervalFor(factor, phase)
+        };
 
         std::array<const Context*, 4> currCtx {};
         std::array<const Context*, 4> prevCtx {};
@@ -12477,24 +12555,20 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
         std::array<float, 4> headrooms {};
         for (std::size_t lane = 0; lane < 4; ++lane)
         {
-            const double drive = phase == 0 ? static_cast<double>(recent[lane][-lookBack])
-                                            : reconstructed[lane][static_cast<std::size_t>(phase)];
+            const double drive = phase == 0
+                ? (aa[lane]->inputsWritten > lookBack ? static_cast<double>(recent[lane][-lookBack]) : 0.0)
+                : reconstructed[lane][static_cast<std::size_t>(phase)];
             gInterp[lane] = g0[lane] + fraction * (g1[lane] - g0[lane]);
-            const int idx = (writes[lane] - delay + next + Island::ringSize) & (Island::ringSize - 1);
-            const int prevIdx = (idx - 1 + Island::ringSize) & (Island::ringSize - 1);
-            currCtx[lane] = &voices[lane]->filterIsland.contexts[static_cast<std::size_t>(idx)];
-            prevCtx[lane] = &voices[lane]->filterIsland.contexts[static_cast<std::size_t>(prevIdx)];
-            const std::int64_t frameIdx = voices[lane]->filterIsland.frames - delay + next;
-            run[lane] = !(frameIdx < 0 && !voices[lane]->islandWarmStart);
+            currCtx[lane] = &intervals[lane].current;
+            prevCtx[lane] = &intervals[lane].previous;
+            run[lane] = !(intervals[lane].frame < 0 && !voices[lane]->islandWarmStart);
             inputs[lane] = static_cast<float>(drive);
             if (run[lane])
             {
-                const Island::Interval interval {
-                    *prevCtx[lane], *currCtx[lane], begin, end, factor, frameIdx, phase };
                 const bool writeCard = phase == 0 || !phase1Written[lane];
                 if (phase >= 1)
                     phase1Written[lane] = true;
-                prepareInterval(*voices[lane], inputs[lane], locals[lane], interval, writeCard);
+                prepareInterval(*voices[lane], inputs[lane], locals[lane], intervals[lane], writeCard);
                 feedbacks[lane] = static_cast<float>(locals[lane].trajectory.uniformFeedback
                     ? locals[lane].trajectory.feedback[0] : locals[lane].trajectory.feedback.back());
                 omegaSteps[lane] = locals[lane].omegaStep;
@@ -12637,9 +12711,7 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
                 const float vcaInput = v.vcaInputCoupling.process(noisy, c.couplingG, 0.0f, 1.0f);
                 v.vcaInputVolts = vcaInput;
                 drives[lane] = static_cast<double>(vcaInput * c.inputScale);
-                const Island::Interval interval {
-                    *prevCtx[lane], c, begin, end, factor,
-                    v.filterIsland.frames - delay + next, phase };
+                const Island::Interval& interval = intervals[lane];
                 gains[lane] = c.vcaControl.valid()
                     ? c.vcaControl.sample(c.gain, interval.end)
                     : interval.interpolate(interval.previous.gain, c.gain);
@@ -12706,9 +12778,7 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
                 float produced = 0.0f;
                 if (run[lane])
                 {
-                    const std::int64_t frameIdx = voices[lane]->filterIsland.frames - delay + next;
-                    const Island::Interval interval {
-                        *prevCtx[lane], *currCtx[lane], begin, end, factor, frameIdx, phase };
+                    const Island::Interval& interval = intervals[lane];
                     const float shaped = finishInterval(*voices[lane], locals[lane], filtered[lane], interval);
                     produced = static_cast<float>(shaped * gInterp[lane]);
                 }
@@ -12724,37 +12794,70 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
             const double* const out1 = aa[1]->outputs.data() + aa[1]->outputWrite + VoiceVcaAntialias::outputRingSize;
             const double* const out2 = aa[2]->outputs.data() + aa[2]->outputWrite + VoiceVcaAntialias::outputRingSize;
             const double* const out3 = aa[3]->outputs.data() + aa[3]->outputWrite + VoiceVcaAntialias::outputRingSize;
+            const bool fullValid = aa[0]->outputsValid >= k.taps && aa[1]->outputsValid >= k.taps
+                && aa[2]->outputsValid >= k.taps && aa[3]->outputsValid >= k.taps;
             std::array<Double2, 4> partial01 {};
             std::array<Double2, 4> partial23 {};
-            const auto accumPairTerm = [&](int index, int lane) noexcept {
-                const auto& pair = k.pairs[static_cast<std::size_t>(index)];
-                const Double2 w = double2Splat(pair.weight);
-                const Double2 a01 = double2Pack(out0[-pair.tap], out1[-pair.tap]);
-                const Double2 b01 = double2Pack(out0[-pair.opposite], out1[-pair.opposite]);
-                partial01[static_cast<std::size_t>(lane)] = double2MulAdd(
-                    partial01[static_cast<std::size_t>(lane)], w, a01 + b01);
-                const Double2 a23 = double2Pack(out2[-pair.tap], out3[-pair.tap]);
-                const Double2 b23 = double2Pack(out2[-pair.opposite], out3[-pair.opposite]);
-                partial23[static_cast<std::size_t>(lane)] = double2MulAdd(
-                    partial23[static_cast<std::size_t>(lane)], w, a23 + b23);
+            const auto decimateQuad = [&](auto horizonCheck) noexcept {
+                constexpr bool useHorizon = decltype(horizonCheck)::value;
+                const auto accumPairTerm = [&](int index, int lane) noexcept {
+                    const auto& pair = k.pairs[static_cast<std::size_t>(index)];
+                    const Double2 w = double2Splat(pair.weight);
+                    const Double2 a01 = useHorizon
+                        ? double2Pack(
+                            pair.tap < aa[0]->outputsValid ? out0[-pair.tap] : 0.0,
+                            pair.tap < aa[1]->outputsValid ? out1[-pair.tap] : 0.0)
+                        : double2Pack(out0[-pair.tap], out1[-pair.tap]);
+                    const Double2 b01 = useHorizon
+                        ? double2Pack(
+                            pair.opposite < aa[0]->outputsValid ? out0[-pair.opposite] : 0.0,
+                            pair.opposite < aa[1]->outputsValid ? out1[-pair.opposite] : 0.0)
+                        : double2Pack(out0[-pair.opposite], out1[-pair.opposite]);
+                    partial01[static_cast<std::size_t>(lane)] = double2MulAdd(
+                        partial01[static_cast<std::size_t>(lane)], w, a01 + b01);
+                    const Double2 a23 = useHorizon
+                        ? double2Pack(
+                            pair.tap < aa[2]->outputsValid ? out2[-pair.tap] : 0.0,
+                            pair.tap < aa[3]->outputsValid ? out3[-pair.tap] : 0.0)
+                        : double2Pack(out2[-pair.tap], out3[-pair.tap]);
+                    const Double2 b23 = useHorizon
+                        ? double2Pack(
+                            pair.opposite < aa[2]->outputsValid ? out2[-pair.opposite] : 0.0,
+                            pair.opposite < aa[3]->outputsValid ? out3[-pair.opposite] : 0.0)
+                        : double2Pack(out2[-pair.opposite], out3[-pair.opposite]);
+                    partial23[static_cast<std::size_t>(lane)] = double2MulAdd(
+                        partial23[static_cast<std::size_t>(lane)], w, a23 + b23);
+                };
+                int index = 0;
+                for (; index + 4 <= k.pairCount; index += 4)
+                    for (int lane = 0; lane < 4; ++lane)
+                        accumPairTerm(index + lane, lane);
+                for (; index < k.pairCount; ++index)
+                    accumPairTerm(index, 0);
+                const Double2 cw = double2Splat(k.decimation[static_cast<std::size_t>(centre)]);
+                const Double2 c01 = useHorizon
+                    ? double2Pack(
+                        centre < aa[0]->outputsValid ? out0[-centre] : 0.0,
+                        centre < aa[1]->outputsValid ? out1[-centre] : 0.0)
+                    : double2Pack(out0[-centre], out1[-centre]);
+                const Double2 c23 = useHorizon
+                    ? double2Pack(
+                        centre < aa[2]->outputsValid ? out2[-centre] : 0.0,
+                        centre < aa[3]->outputsValid ? out3[-centre] : 0.0)
+                    : double2Pack(out2[-centre], out3[-centre]);
+                const Double2 y01 = double2MulAdd(
+                    (partial01[0] + partial01[1]) + (partial01[2] + partial01[3]), cw, c01);
+                const Double2 y23 = double2MulAdd(
+                    (partial23[0] + partial23[1]) + (partial23[2] + partial23[3]), cw, c23);
+                results[0] = static_cast<float>(double2Low(y01));
+                results[1] = static_cast<float>(double2High(y01));
+                results[2] = static_cast<float>(double2Low(y23));
+                results[3] = static_cast<float>(double2High(y23));
             };
-            int index = 0;
-            for (; index + 4 <= k.pairCount; index += 4)
-                for (int lane = 0; lane < 4; ++lane)
-                    accumPairTerm(index + lane, lane);
-            for (; index < k.pairCount; ++index)
-                accumPairTerm(index, 0);
-            const Double2 cw = double2Splat(k.decimation[static_cast<std::size_t>(centre)]);
-            const Double2 y01 = double2MulAdd(
-                (partial01[0] + partial01[1]) + (partial01[2] + partial01[3]),
-                cw, double2Pack(out0[-centre], out1[-centre]));
-            const Double2 y23 = double2MulAdd(
-                (partial23[0] + partial23[1]) + (partial23[2] + partial23[3]),
-                cw, double2Pack(out2[-centre], out3[-centre]));
-            results[0] = static_cast<float>(double2Low(y01));
-            results[1] = static_cast<float>(double2High(y01));
-            results[2] = static_cast<float>(double2Low(y23));
-            results[3] = static_cast<float>(double2High(y23));
+            if (fullValid)
+                decimateQuad(std::false_type{});
+            else
+                decimateQuad(std::true_type{});
         }
 
         for (std::size_t lane = 0; lane < 4; ++lane)
@@ -12764,7 +12867,7 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
     for (std::size_t lane = 0; lane < 4; ++lane)
     {
         aa[lane]->inputWrite = (aa[lane]->inputWrite + 1) & inputMask;
-        ++voices[lane]->filterIsland.frames;
+        voices[lane]->filterIsland.advanceFrame();
         results[lane] = finiteValue(results[lane]) ? results[lane] : 0.0f;
     }
     return results;

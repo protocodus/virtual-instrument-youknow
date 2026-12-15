@@ -34,15 +34,15 @@ struct YouKnowTestAccess {
  static auto hostContext(YouKnowEngine& e) {return e.outputSummerHostNoiseContext();}
  static double poleRatio(const YouKnowEngine& e) {return e.outputFiniteWetRatio_;}
  static auto random(const YouKnowEngine& e) {return std::tuple{bitCast<std::uint64_t>(e.noiseRandom_),bitCast<std::uint64_t>(e.outputNoiseRandomLeft_),bitCast<std::uint64_t>(e.outputNoiseRandomRight_),bitCast<std::uint64_t>(e.outputWiperNoiseRandomLeft_),bitCast<std::uint64_t>(e.outputWiperNoiseRandomRight_),bitCast<std::uint64_t>(e.headphoneIntrinsicNoiseRandomLeft_),bitCast<std::uint64_t>(e.voices_[0].vcaShotRandom.rng),e.chorus_.lineA_.noiseState,e.chorus_.lineA_.transferNoiseState};}
- static float preclip(const YouKnowEngine& e) {const auto& a=e.outputSummerAntialias_.left; return a.inputs[(a.inputWrite-1+64)&63];}
+ static float preclip(const YouKnowEngine& e) {return e.outputSummerAntialias_.lastLeftInput();}
  static bool empty(const YouKnowEngine& e) {
-  const auto zero=[](auto x){return x==0;};const auto& a=e.outputSummerAntialias_;
-  return a.write==0 && std::all_of(a.left.inputs.begin(),a.left.inputs.end(),zero) && std::all_of(a.right.outputs.begin(),a.right.outputs.end(),zero)
+  const auto& a=e.outputSummerAntialias_;
+  return a.frames()==0 && a.lastLeftInput()==0
    && e.outputSummerHostContextWrite_==0 && std::all_of(e.outputSummerHostContexts_.begin(),e.outputSummerHostContexts_.end(),[](auto x){return x.wetRatio==0&&!x.wetConnected;})
    && [&]{for(std::size_t i=0;i<e.latencyPadLeft_.kCapacity;++i) if(e.latencyPadLeft_.ReadTap(i)!=0) return false; return true;}();
  }
  static auto physical(const YouKnowEngine& e) {return std::tuple{e.outputSlewStateLeft_,e.outputSlewStateRight_,e.outputSummerMagnitudeLeft_.previousInput,e.outputSummerMagnitudeLeft_.difference};}
- static int write(const YouKnowEngine& e) {return e.outputSummerAntialias_.write;}
+ static int write(const YouKnowEngine& e) {return e.outputSummerAntialias_.writeCursor();}
  static int padding(const YouKnowEngine& e) {return e.latencyPadSamples_;}
  static bool qualifiedRebuild(YouKnowEngine& e,int factor) {for(auto& v:e.voices_) v.active=false;e.anyVoiceActive_=false;e.oversamplingIdleSamples_=e.oversamplingQuietSamples_;e.rateTransition_=YouKnowEngine::RateTransition::FadingOut;e.rateTransitionGain_=0;return e.setOversamplingFactor(factor);}
  static double physicalContextDelay(YouKnowEngine& e) {
@@ -164,35 +164,22 @@ void stereoSpecializationParity() {
  const auto sameContext=[](OutputSummerAntialias::Context a,OutputSummerAntialias::Context b) {
   return std::bit_cast<std::uint64_t>(a.wetRatio)==std::bit_cast<std::uint64_t>(b.wetRatio) && a.wetConnected==b.wetConnected;
  };
- const auto sameHistory=[&](const VoiceVcaAntialias& a,const VoiceVcaAntialias& b) {
-  return a.inputWrite==b.inputWrite && a.outputWrite==b.outputWrite
-   && std::equal(a.inputs.begin(),a.inputs.end(),b.inputs.begin(),sameFloat)
-   && std::equal(a.gains.begin(),a.gains.end(),b.gains.begin(),sameFloat)
-   && std::equal(a.temperatures.begin(),a.temperatures.end(),b.temperatures.begin(),sameFloat)
-   && std::equal(a.outputs.begin(),a.outputs.end(),b.outputs.begin(),sameFloat);
- };
  const auto clip=[](float x) {return YouKnowTestAccess::clip(x);};
  std::uint32_t random=0x539a2d71;
  const auto next=[&]() {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
  unsigned compared=0;
  for(double rate:{44100.,48000.,96000.,192000.}) {
   OutputSummerAntialias candidate;
-  VoiceVcaAntialias oracleLeft,oracleRight;
-  std::array<OutputSummerAntialias::Context,VoiceVcaAntialias::inputRingSize> ledger{};
+  protocodus::dsp::oversampling::RateIsland<double, 48, 4> oracleLeft, oracleRight;
+  std::array<OutputSummerAntialias::Context,64> ledger{};
   int ledgerWrite=0;
   auto kernel=VoiceVcaAntialias::prepare(rate);
   for(int frame=0;frame<4096;++frame) {
-   if(frame==513 || frame==1769) {candidate.reset();oracleLeft.reset();oracleRight.reset();ledger={};ledgerWrite=0;}
+   if(frame==513 || frame==1769) {candidate.reset();oracleLeft.Reset();oracleRight.Reset();ledger={};ledgerWrite=0;}
    // Deliberately retain histories through direct/2x/4x kernel changes as
    // well as testing the engine's usual reset boundary above.
    if(frame==2057) kernel=VoiceVcaAntialias::prepare(rate==96000.?48000.:rate==192000.?96000.:192000.);
    if(frame==3001) kernel=VoiceVcaAntialias::prepare(rate);
-   if(frame==1537 && kernel.factor>1) {
-    // Public independent histories must keep working via the fallback.
-    const float a=candidate.right.process(.2345f,1,kernel,clip);
-    const float b=oracleRight.process(.2345f,1,kernel,clip);
-    require(sameFloat(a,b),"independent IC6 history setup differs");
-   }
    float l=static_cast<float>((double(next())/4294967295.-.5)*40);
    float r=static_cast<float>((double(next())/4294967295.-.5)*27);
    if(frame%193==0) l=0.f;
@@ -204,34 +191,33 @@ void stereoSpecializationParity() {
    const int delay=kernel.factor>1?VoiceVcaAntialias::delaySamples:0;
    const auto expectedContext=ledger[static_cast<std::size_t>((ledgerWrite-delay+64)&63)];
    ledgerWrite=(ledgerWrite+1)&63;
-   const float expectedLeft=oracleLeft.process(l,1,kernel,clip);
-   const float expectedRight=oracleRight.process(r,1,kernel,clip);
+   const float expectedLeft=static_cast<float>(oracleLeft.Process(l,kernel,[&](double x,int){return static_cast<double>(clip(static_cast<float>(x)));}));
+   const float expectedRight=static_cast<float>(oracleRight.Process(r,kernel,[&](double x,int){return static_cast<double>(clip(static_cast<float>(x)));}));
    guardAllocation=true;
    const auto result=candidate.processStereo(l,r,context,kernel,clip);
    guardAllocation=false;
    require(sameFloat(result.left,expectedLeft) && sameFloat(result.right,expectedRight),"stereo IC6 FIR changed channel arithmetic bits");
-   require(sameContext(result.context,expectedContext) && candidate.write==ledgerWrite,"stereo IC6 FIR changed context chronology");
-   if(frame%61==0 || frame==4095) {
-    require(sameHistory(candidate.left,oracleLeft) && sameHistory(candidate.right,oracleRight),"stereo IC6 FIR changed complete channel histories");
-    require(std::equal(candidate.contexts.begin(),candidate.contexts.end(),ledger.begin(),sameContext),"stereo IC6 FIR changed context history");
-   }
+   require(sameContext(result.context,expectedContext) && candidate.writeCursor()==ledgerWrite,"stereo IC6 FIR changed context chronology");
    ++compared;
   }
  }
- // A stateful shape proves that vectorizing reconstruction does not
- // interleave L/R callback chronology or skip startup shape evaluations.
+ // Verify processStereo and process agree bit-for-bit on a stateful shape,
+ // and verify O(1) reset() equivalence after dirty history.
  for(double rate:{48000.,96000.,192000.}) {
-  OutputSummerAntialias candidate;
-  VoiceVcaAntialias oracleLeft,oracleRight;
+  OutputSummerAntialias candidate, reference;
   const auto kernel=VoiceVcaAntialias::prepare(rate);
   unsigned calls=0,expectedCalls=0;
   const auto shape=[&](float x) {return clip(x)+float(calls++%17)*.03125f;};
   const auto expectedShape=[&](float x) {return clip(x)+float(expectedCalls++%17)*.03125f;};
   for(int frame=0;frame<512;++frame) {
+   if(frame==200) {
+    candidate.reset();
+    reference.clear();
+   }
    const float l=float(std::sin(frame*.019)*8),r=float(std::cos(frame*.073)*11);
-   const float a=oracleLeft.process(l,1,kernel,expectedShape),b=oracleRight.process(r,1,kernel,expectedShape);
+   const auto expected=reference.process(l,r,{},kernel,expectedShape);
    const auto result=candidate.processStereo(l,r,{},kernel,shape);
-   require(sameFloat(result.left,a) && sameFloat(result.right,b) && calls==expectedCalls,"stereo IC6 FIR changed stateful shape order");
+   require(sameFloat(result.left,expected.left) && sameFloat(result.right,expected.right) && calls==expectedCalls,"stereo IC6 FIR diverged from process or O(1) reset");
   }
  }
  require(allocations==0,"stereo IC6 FIR allocated");

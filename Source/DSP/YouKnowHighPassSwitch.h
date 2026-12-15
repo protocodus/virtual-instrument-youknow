@@ -1,9 +1,9 @@
 #pragma once
 
 #include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/LinearAlgebra.h"
 #include "YouKnowFinite.h"
 #include <array>
-#include <utility>
 
 namespace youknow
 {
@@ -143,15 +143,16 @@ private:
         // Midpoint nodes: common, Y0, C11-right, Y1, C10-right, Y2, Y3, N.
         // Each capacitor carries its physical start-of-interval voltage.
         // Midpoint I = 2C/h * (Vmid - Vstart); Vnext = 2Vmid - Vstart.
-        constexpr std::size_t nodes = 8, columns = nodes + stores + 1;
-        std::array<std::array<double, columns>, nodes> a {};
+        constexpr std::size_t nodes = 8, rhsColumns = stores + 1;
+        std::array<std::array<double, nodes>, nodes> matrix {};
+        std::array<std::array<double, rhsColumns>, nodes> rhs {};
         const auto resistor = [&](std::size_t p, int q, double r) {
             const double g = 1.0 / r;
-            a[p][p] += g;
+            matrix[p][p] += g;
             if (q >= 0)
             {
                 const auto qu = static_cast<std::size_t>(q);
-                a[qu][qu] += g; a[p][qu] -= g; a[qu][p] -= g;
+                matrix[qu][qu] += g; matrix[p][qu] -= g; matrix[qu][p] -= g;
             }
         };
         resistor(0, -1, 33000);
@@ -169,52 +170,48 @@ private:
             if (p[c] >= 0)
             {
                 const auto pu = static_cast<std::size_t>(p[c]);
-                a[pu][pu] += g; a[pu][nodes + c] += g;
-                if (q[c] >= 0) a[pu][static_cast<std::size_t>(q[c])] -= g;
+                matrix[pu][pu] += g; rhs[pu][c] += g;
+                if (q[c] >= 0) matrix[pu][static_cast<std::size_t>(q[c])] -= g;
             }
             if (q[c] >= 0)
             {
                 const auto qu = static_cast<std::size_t>(q[c]);
-                a[qu][qu] += g; a[qu][nodes + c] -= g;
-                if (p[c] >= 0) a[qu][static_cast<std::size_t>(p[c])] -= g;
-                else if (p[c] == -2) a[qu][columns - 1] += g;
+                matrix[qu][qu] += g; rhs[qu][c] -= g;
+                if (p[c] >= 0) matrix[qu][static_cast<std::size_t>(p[c])] -= g;
+                else if (p[c] == -2) rhs[qu][stores] += g;
             }
         }
-        // Fixed-size partial-pivot Gauss-Jordan elimination, setup only.
-        for (std::size_t c = 0; c != nodes; ++c)
-        {
-            std::size_t pivot = c;
-            for (std::size_t row = c + 1; row != nodes; ++row)
-                if (protocodus::dsp::math::Abs(a[row][c]) > protocodus::dsp::math::Abs(a[pivot][c])) pivot = row;
-            std::swap(a[c], a[pivot]);
-            const double diagonal = a[c][c];
-            if (!finiteValue(diagonal) || diagonal == 0.0)
-                return {};
-            for (std::size_t col = c; col != columns; ++col) a[c][col] /= diagonal;
-            for (std::size_t row = 0; row != nodes; ++row)
-                if (row != c)
-                {
-                    const double factor = a[row][c];
-                    for (std::size_t col = c; col != columns; ++col) a[row][col] -= factor * a[c][col];
-                }
-        }
+        std::array<std::array<double, nodes>, nodes> inverse {};
+        if (!protocodus::dsp::math::Inverse<double, nodes>(matrix, inverse))
+            return {};
+        std::array<std::array<double, rhsColumns>, nodes> solved {};
+        for (std::size_t row = 0; row != nodes; ++row)
+            for (std::size_t v = 0; v != rhsColumns; ++v)
+            {
+                double sum = 0.0;
+                for (std::size_t col = 0; col != nodes; ++col)
+                    sum += inverse[row][col] * rhs[col][v];
+                if (!finiteValue(sum))
+                    return {};
+                solved[row][v] = sum;
+            }
         Kernel k;
         for (std::size_t c = 0; c != stores; ++c)
             for (std::size_t v = 0; v != stores + 1; ++v)
             {
                 double mid = 0;
-                if (p[c] >= 0) mid += a[static_cast<std::size_t>(p[c])][nodes + v];
+                if (p[c] >= 0) mid += solved[static_cast<std::size_t>(p[c])][v];
                 else if (p[c] == -2 && v == stores) mid += 1;
-                if (q[c] >= 0) mid -= a[static_cast<std::size_t>(q[c])][nodes + v];
+                if (q[c] >= 0) mid -= solved[static_cast<std::size_t>(q[c])][v];
                 if (v == stores) k.input[c] = 2 * mid;
                 else k.transition[c][v] = 2 * mid - (c == v ? 1 : 0);
             }
         for (std::size_t v = 0; v != stores + 1; ++v)
         {
             double direct = 0;
-            for (std::size_t node : {2u, 4u, 5u, 6u}) direct += a[node][nodes + v];
-            if (v == stores) { k.directInput = direct; k.boostInput = a[7][nodes + v]; }
-            else { k.direct[v] = direct; k.boostNode[v] = a[7][nodes + v]; }
+            for (std::size_t node : {2u, 4u, 5u, 6u}) direct += solved[node][v];
+            if (v == stores) { k.directInput = direct; k.boostInput = solved[7][v]; }
+            else { k.direct[v] = direct; k.boostNode[v] = solved[7][v]; }
         }
         k.feedbackLeak = h / (2 * 100e3 * 22e-9);
         k.feedbackDrive = h / (2 * 10e3 * 22e-9);

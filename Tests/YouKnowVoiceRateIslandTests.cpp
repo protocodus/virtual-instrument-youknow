@@ -47,8 +47,7 @@ struct YouKnowTestAccess
             const double y = e.renderVoiceFilterIsland(v, f);
             if (frame >= count) projection += y*std::polar(1.,-angle);
         }
-        const auto& context = v.filterIsland.contexts[static_cast<std::size_t>(
-            (v.filterIsland.frames-1)&31)];
+        const auto& context = v.filterIsland.latestContext();
         const double normalization = context.serviceGain*context.inputScale/2.6;
         return 20*std::log10(2*std::abs(projection)/(normalization*amplitude*count));
     }

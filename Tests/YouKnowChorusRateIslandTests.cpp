@@ -25,7 +25,7 @@ struct YouKnowTestAccess {
  static auto builds(const YouKnowEngine& e){return e.chorus_.supportBuildCount_;}
  static double phase(const YouKnowEngine& e){return e.chorus_.getLfoPhase();}
  static auto directContext(YouKnowEngine& e){e.activeParameters_.enableOutputSummerAntialias=false;e.outputSummerDelayedContext_={.375,true};return e.outputSummerHostNoiseContext();}
- static int cursor(const YouKnowEngine& e){return e.chorusRateIsland_.inputWrite;}
+ static int cursor(const YouKnowEngine& e){return e.chorusRateIsland_.inputCursor();}
  static auto clocks(const YouKnowEngine& e){return std::tuple{e.chorus_.lineA_.clockPhase,e.chorus_.lineB_.clockPhase};}
  static EngineParameters parameters(const YouKnowEngine& e){return e.activeParameters_;}
  static double directGridImpulseCentre(YouKnowEngine& e){

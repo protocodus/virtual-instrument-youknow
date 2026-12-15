@@ -14,6 +14,7 @@
 #include <vector>
 #if !defined(YOUKNOW_VERIFY_FROZEN_TABLES)
 #undef YOUKNOW_EMBEDDED_TARGET
+#define YOUKNOW_BUILD_NATIVE_FROZEN_TABLES 1
 #endif
 #define private public
 #include "../Source/DSP/YouKnowEngine.cpp"

@@ -24,27 +24,18 @@ namespace youknow
 template <class Context>
 struct VoiceRateIsland
 {
-    static constexpr int lookBack = VoiceVcaAntialias::Kernel::kHalfDelay;
+    using Ring = protocodus::dsp::oversampling::ContextRing<Context, VoiceVcaAntialias::delaySamples>;
+    static constexpr int lookBack = Ring::kLookBack;
     // Only the 24-frame interpolation delay plus adjacent endpoints is
     // required for controls. Reusing the audio ring's 64 slots would double
     // every voice's context storage for no chronology benefit.
-    static constexpr int ringSize =
-        protocodus::dsp::oversampling::ContextRing<Context, VoiceVcaAntialias::delaySamples>::kRingSize;
+    static constexpr int ringSize = Ring::kRingSize;
     static_assert(ringSize > lookBack + 1);
 
-    struct Interval
+    struct Interval : Ring::Interval
     {
-        const Context& previous;
-        const Context& current;
-        double begin {};
-        double end {};
-        int factor {1};
-        std::int64_t frame {};
-        // The local-rate phase, 0..factor-1, that produced begin and end.
-        int phase {};
-
         [[nodiscard]] double interpolate(double before, double after) const noexcept
-        { return end == 1.0 ? after : before + end * (after - before); }
+        { return this->Interpolate(before, after); }
     };
 
     // Numerical context history is deliberately separate from physical
@@ -52,8 +43,23 @@ struct VoiceRateIsland
     // FIR, while the caller retains/re-times its actual circuit state.
     void reset(const Context& prehistory = {}) noexcept
     {
-        contexts.fill(prehistory);
-        frames = 0;
+        ring_.Reset(prehistory);
+    }
+
+    void writeContext(const Context& context) noexcept
+    {
+        ring_.Write(context);
+    }
+    void advanceFrame() noexcept { ring_.AdvanceFrame(); }
+    [[nodiscard]] std::int64_t frames() const noexcept { return ring_.Frames(); }
+    [[nodiscard]] Interval intervalFor(int factor, int phase) const noexcept
+    {
+        const auto iv = ring_.IntervalFor(factor, phase);
+        return { iv.previous, iv.current, iv.begin, iv.end, iv.factor, iv.frame, iv.phase };
+    }
+    [[nodiscard]] const Context& latestContext() const noexcept
+    {
+        return ring_.IntervalFor(1, 0).previous;
     }
 
     template <class Process>
@@ -64,24 +70,15 @@ struct VoiceRateIsland
         // Gain is owned by circuit(), so this transport's otherwise delayed
         // gain must be unity even during FIR priming. Zero gain history would
         // apply a second, unrelated startup envelope to the circuit output.
-        if (frames == 0)
-            transport.gains.fill(1.0f);
-        const int write = static_cast<int>(frames & (ringSize - 1));
-        contexts[static_cast<std::size_t>(write)] = context;
+        if (ring_.Frames() == 0)
+            transport.gainPrehistory = 1.0f;
+        writeContext(context);
         int phase = 0;
         const auto shape = [&](float reconstructed) noexcept {
-            const int delay = kernel.factor > 1 ? lookBack : 0;
-            const int next = phase == 0 ? 0 : 1;
-            const int index = (write - delay + next + ringSize) & (ringSize - 1);
-            const int previous = (index - 1 + ringSize) & (ringSize - 1);
-            const double reciprocal = 1.0 / kernel.factor;
-            const double begin = kernel.factor == 1 ? 0.0
-                : (phase == 0 ? kernel.factor - 1 : phase - 1) * reciprocal;
-            const double end = phase == 0 ? 1.0 : phase * reciprocal;
-            const Interval interval {contexts[static_cast<std::size_t>(previous)],
-                contexts[static_cast<std::size_t>(index)], begin, end,
-                kernel.factor, frames - delay + next, phase};
-            ++phase;
+            const auto iv = ring_.IntervalFor(kernel.factor, phase++);
+            const Interval interval {
+                iv.previous, iv.current, iv.begin, iv.end, iv.factor, iv.frame, iv.phase
+            };
             return circuit(reconstructed, interval);
         };
         // Gain and all output-current sources belong in circuit(), after
@@ -89,11 +86,11 @@ struct VoiceRateIsland
         // Keeping the existing transport also retains its exact tap/order
         // conventions; the disabled engine path need not change at all.
         const float output = transport.process(input, 1.0f, kernel, shape);
-        ++frames;
+        ring_.AdvanceFrame();
         return output;
     }
 
-    std::array<Context, ringSize> contexts {};
-    std::int64_t frames {};
+private:
+    Ring ring_ {};
 };
 } // namespace youknow
