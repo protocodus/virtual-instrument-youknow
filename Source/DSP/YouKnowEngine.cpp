@@ -4416,7 +4416,6 @@ float YouKnowEngine::OtaCascade::process(float input, float omegaStep,
 #pragma GCC diagnostic ignored "-Wignored-attributes"
 #endif
 
-#if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
 using SettledPair = Double2;
 [[gnu::always_inline]] inline SettledPair settledPack(double low, double high) noexcept
 {
@@ -4432,39 +4431,6 @@ using SettledPair = Double2;
 #define pairMultiplyAdd(addend, first, second) double2MulAdd((addend), (first), (second))
 #define pairMultiplySubtract(addend, first, second) double2MulSub((addend), (first), (second))
 #define pairMultiplyAddScalar(addend, value, scalar) double2MulAdd((addend), (value), double2Splat(scalar))
-#elif !defined(YOUKNOW_EMBEDDED_TARGET) && defined(__aarch64__) && defined(__ARM_NEON)
-using SettledPair = float64x2_t;
-[[gnu::always_inline]] inline SettledPair settledPack(double low, double high) noexcept
-{
-    return vsetq_lane_f64(high, vdupq_n_f64(low), 1);
-}
-#define pairLow(value) vgetq_lane_f64((value), 0)
-#define pairHigh(value) vgetq_lane_f64((value), 1)
-#define pairSplat(value) vdupq_n_f64(value)
-#define pairAdd(first, second) vaddq_f64((first), (second))
-#define pairSubtract(first, second) vsubq_f64((first), (second))
-#define pairMultiply(first, second) vmulq_f64((first), (second))
-#define pairMultiplyScalar(value, scalar) vmulq_n_f64((value), (scalar))
-#define pairMultiplyAdd(addend, first, second) vfmaq_f64((addend), (first), (second))
-#define pairMultiplySubtract(addend, first, second) vfmsq_f64((addend), (first), (second))
-#define pairMultiplyAddScalar(addend, value, scalar) vfmaq_n_f64((addend), (value), (scalar))
-#elif !defined(YOUKNOW_EMBEDDED_TARGET) && defined(__x86_64__) && defined(__SSE2__)
-using SettledPair = __m128d;
-[[gnu::always_inline]] inline SettledPair settledPack(double low, double high) noexcept
-{
-    return _mm_set_pd(high, low);
-}
-#define pairLow(value) _mm_cvtsd_f64(value)
-#define pairHigh(value) _mm_cvtsd_f64(_mm_unpackhi_pd((value), (value)))
-#define pairSplat(value) _mm_set1_pd(value)
-#define pairAdd(first, second) _mm_add_pd((first), (second))
-#define pairSubtract(first, second) _mm_sub_pd((first), (second))
-#define pairMultiply(first, second) _mm_mul_pd((first), (second))
-#define pairMultiplyScalar(value, scalar) _mm_mul_pd((value), _mm_set1_pd(scalar))
-#define pairMultiplyAdd(addend, first, second) _mm_add_pd((addend), _mm_mul_pd((first), (second)))
-#define pairMultiplySubtract(addend, first, second) _mm_sub_pd((addend), _mm_mul_pd((first), (second)))
-#define pairMultiplyAddScalar(addend, value, scalar) _mm_add_pd((addend), _mm_mul_pd((value), _mm_set1_pd(scalar)))
-#endif
 
 namespace settled_pair
 {

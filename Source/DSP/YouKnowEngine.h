@@ -42,10 +42,7 @@
 
 // Portable Double2 vector types in YouKnowCompatibility.h work on native
 // ARM64, x86_64 and Reason Rack Extension phdsp64 (8-byte alignment cap).
-#if defined(YOUKNOW_HAS_DOUBLE2_SIMD) \
-    || (!defined(YOUKNOW_EMBEDDED_TARGET) \
-        && ((defined(__aarch64__) && defined(__ARM_NEON)) \
-            || (defined(__x86_64__) && defined(__SSE2__))))
+#if defined(YOUKNOW_HAS_DOUBLE2_SIMD)
 #define YOUKNOW_HAS_VCF_PAIR_SIMD 1
 #endif
 
