@@ -929,9 +929,6 @@ public:
             bool cubicResidual { false };
             std::uint8_t topology { 0 }; // 1=input, 2=muted, 3=connected
             bool enabled { false };
-            std::array<double, 2> collectorScale {};
-            std::array<std::array<double, 2>, 2> linearCoupling {};
-            std::array<std::array<double, 2>, 2> cubicCoupling {};
         };
 
         struct NonlinearState

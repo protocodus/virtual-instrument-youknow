@@ -3697,18 +3697,18 @@ private:
         };
         Inputs inputs {};
         SteadyDcoCycle cycle {};
-        bool valid {}, meanValid {}, dutyValid {};
-        float mean {}, threshold {}, duty {};
-        bool resetCacheValid { false };
-        int resetCardIndex { -1 };
-        float resetCalibration {};
         double resetGateSeconds {};
         double resetDischargeOhms {};
         double cachedTau {};
         double cachedLoss {};
-        bool dutyLogCacheValid { false };
         double dutyLogX {};
         double dutyLogVal {};
+        float mean {}, threshold {}, duty {};
+        int resetCardIndex { -1 };
+        float resetCalibration {};
+        bool valid {}, meanValid {}, dutyValid {};
+        bool resetCacheValid { false };
+        bool dutyLogCacheValid { false };
     };
 
     // Physical controls at the INPUT timestamp, delayed with the existing

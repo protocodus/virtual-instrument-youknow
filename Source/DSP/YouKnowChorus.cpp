@@ -883,22 +883,6 @@ Chorus::SupportChain::ExactTransition exactTransition(
     return result;
 }
 
-void refreshFollowerDerivedMaps(
-    Chorus::SupportChain::NonlinearFollowerPorts& ports) noexcept
-{
-    constexpr double thermalScale = Chorus::nodeVoltsPerUnit / followerThermalVolts;
-    ports.collectorScale = {{
-        ports.collectorCurrentAmps[0] / Chorus::nodeVoltsPerUnit,
-        ports.collectorCurrentAmps[1] / Chorus::nodeVoltsPerUnit
-    }};
-    for (std::size_t j = 0; j < 2; ++j)
-        for (std::size_t c = 0; c < 2; ++c)
-        {
-            ports.linearCoupling[j][c] = thermalScale * ports.endpointJunctionByCurrent[j][c];
-            ports.cubicCoupling[j][c] = thermalScale * ports.cubicEndpointJunctionByCurrent[j][c];
-        }
-}
-
 void prepareEndpointCurrentMap(
     Chorus::SupportChain::NonlinearFollowerPorts& ports) noexcept
 {
@@ -909,7 +893,6 @@ void prepareEndpointCurrentMap(
                 ports.endpointJunctionByCurrent[junction][current] +=
                     ports.junctionByState[junction][state]
                     * ports.stateByCurrent[current][state];
-    refreshFollowerDerivedMaps(ports);
 }
 
 Chorus::SupportChain::ExactTransition bilinearTransition(
@@ -1042,7 +1025,6 @@ Chorus::SupportChain::ExactTransition finiteExactTransition(
                             * ports.cubicStateByCurrentSample[0][current][state];
             ports.cubicResidual = true;
         }
-        refreshFollowerDerivedMaps(result.nonlinear);
     }
     return result;
 }
@@ -1996,7 +1978,10 @@ void processOutputSupportPair(
         FollowerPair juncB = histB.junctionThermalVolts;
 
         constexpr double thermalScale = Chorus::nodeVoltsPerUnit / followerThermalVolts;
-        const auto& collectorScale = ports.collectorScale;
+        const FollowerPair collectorScale {{
+            ports.collectorCurrentAmps[0] / Chorus::nodeVoltsPerUnit,
+            ports.collectorCurrentAmps[1] / Chorus::nodeVoltsPerUnit
+        }};
         bool aliveA = true;
         bool aliveB = true;
         if (!matchA)
@@ -2087,15 +2072,21 @@ void processOutputSupportPair(
             return bp;
         };
         const auto bp = makeBaseVec();
-        const auto& cubicCoupling = ports.cubicCoupling;
-        const auto& linearCoupling = ports.linearCoupling;
+        const auto makeCoupling = [&](const std::array<std::array<double, 2>, 2>& raw) noexcept {
+            return std::array<std::array<double, 2>, 2> {{
+                {{ thermalScale * raw[0][0], thermalScale * raw[0][1] }},
+                {{ thermalScale * raw[1][0], thermalScale * raw[1][1] }}
+            }};
+        };
 
         FollowerPair newCurA {};
         FollowerPair newCurB {};
         if (aliveA && aliveB && (cubicA == cubicB))
         {
+            const auto coupling = makeCoupling(
+                cubicA ? ports.cubicEndpointJunctionByCurrent : ports.endpointJunctionByCurrent);
             const auto solved = solveFollowerJunctionsPairPrepared(
-                collectorScale, cubicA ? cubicCoupling : linearCoupling,
+                collectorScale, coupling,
                 bp, juncA, newCurA, histA.maximumIterations,
                 juncB, newCurB, histB.maximumIterations);
             if (!solved[0])
@@ -2114,8 +2105,10 @@ void processOutputSupportPair(
             if (aliveA)
             {
                 const FollowerPair baseA {{ double2Low(bp[0]), double2Low(bp[1]) }};
+                const auto couplingA = makeCoupling(
+                    cubicA ? ports.cubicEndpointJunctionByCurrent : ports.endpointJunctionByCurrent);
                 if (!solveFollowerJunctionsPrepared(
-                        collectorScale, cubicA ? cubicCoupling : linearCoupling,
+                        collectorScale, couplingA,
                         baseA, juncA, newCurA, histA.maximumIterations))
                 {
                     failLane(histA);
@@ -2125,8 +2118,10 @@ void processOutputSupportPair(
             if (aliveB)
             {
                 const FollowerPair baseB {{ double2High(bp[0]), double2High(bp[1]) }};
+                const auto couplingB = makeCoupling(
+                    cubicB ? ports.cubicEndpointJunctionByCurrent : ports.endpointJunctionByCurrent);
                 if (!solveFollowerJunctionsPrepared(
-                        collectorScale, cubicB ? cubicCoupling : linearCoupling,
+                        collectorScale, couplingB,
                         baseB, juncB, newCurB, histB.maximumIterations))
                 {
                     failLane(histB);
@@ -4090,7 +4085,6 @@ const Chorus::SupportChain::ExactTransition& Chorus::finiteWetTransition(
                         * n.cubicStateByCurrentSample[0][current][state];
         n.topology = wetInputConductanceRatio_ == 0.0 ? 2 : 3;
     }
-    refreshFollowerDerivedMaps(n);
     wetTransitionRatio_=integrationRatio;
     wetTransitionReadoutRatio_=wetInputConductanceRatio_;
     return r;
