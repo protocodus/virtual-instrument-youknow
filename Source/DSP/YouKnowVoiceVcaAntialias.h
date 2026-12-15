@@ -86,6 +86,7 @@ struct VoiceVcaAntialias
     {
         inputs.fill(static_cast<double>(fillInput));
         gains.fill(fillGain);
+        temperatures.fill(0.0f);
         inputWrite = 0;
         outputWrite = 0;
         inputsWritten = delaySamples;

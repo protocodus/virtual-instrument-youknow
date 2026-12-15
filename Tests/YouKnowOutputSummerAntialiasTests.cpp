@@ -37,7 +37,8 @@ struct YouKnowTestAccess {
  static float preclip(const YouKnowEngine& e) {return e.outputSummerAntialias_.lastLeftInput();}
  static bool empty(const YouKnowEngine& e) {
   const auto& a=e.outputSummerAntialias_;
-  return a.frames()==0 && a.lastLeftInput()==0
+  return a.frames()==0 && a.oversampledFrames()==0 && a.lastLeftInput()==0
+   && e.outputSummerDelayedContext_.wetRatio==0 && !e.outputSummerDelayedContext_.wetConnected
    && e.outputSummerHostContextWrite_==0 && std::all_of(e.outputSummerHostContexts_.begin(),e.outputSummerHostContexts_.end(),[](auto x){return x.wetRatio==0&&!x.wetConnected;})
    && [&]{for(std::size_t i=0;i<e.latencyPadLeft_.kCapacity;++i) if(e.latencyPadLeft_.ReadTap(i)!=0) return false; return true;}();
  }
@@ -158,8 +159,8 @@ void engineWitnessAndChronology() {
 }
 
 void stereoSpecializationParity() {
- // Independent general-channel routines are the frozen arithmetic oracle;
- // context uses a separate event ledger rather than either stereo method.
+ // Two independent VoiceVcaAntialias instances are the frozen arithmetic oracle;
+ // context uses a separate event ledger rather than the stereo island.
  const auto sameFloat=[](float a,float b) {return std::bit_cast<std::uint32_t>(a)==std::bit_cast<std::uint32_t>(b);};
  const auto sameContext=[](OutputSummerAntialias::Context a,OutputSummerAntialias::Context b) {
   return std::bit_cast<std::uint64_t>(a.wetRatio)==std::bit_cast<std::uint64_t>(b.wetRatio) && a.wetConnected==b.wetConnected;
@@ -170,12 +171,16 @@ void stereoSpecializationParity() {
  unsigned compared=0;
  for(double rate:{44100.,48000.,96000.,192000.}) {
   OutputSummerAntialias candidate;
-  protocodus::dsp::oversampling::RateIsland<double, 48, 4> oracleLeft, oracleRight;
-  std::array<OutputSummerAntialias::Context,64> ledger{};
+  VoiceVcaAntialias oracleLeft,oracleRight;
+  std::array<OutputSummerAntialias::Context,VoiceVcaAntialias::inputRingSize> ledger{};
   int ledgerWrite=0;
+  std::int64_t expectedFrames=0;
   auto kernel=VoiceVcaAntialias::prepare(rate);
   for(int frame=0;frame<4096;++frame) {
-   if(frame==513 || frame==1769) {candidate.reset();oracleLeft.Reset();oracleRight.Reset();ledger={};ledgerWrite=0;}
+   if(frame==513 || frame==1769) {
+    candidate.reset();oracleLeft.reset();oracleRight.reset();ledger={};ledgerWrite=0;expectedFrames=0;
+    require(candidate.frames()==0 && candidate.oversampledFrames()==0 && candidate.lastLeftInput()==0,"O(1) reset did not zero OutputSummerAntialias counters");
+   }
    // Deliberately retain histories through direct/2x/4x kernel changes as
    // well as testing the engine's usual reset boundary above.
    if(frame==2057) kernel=VoiceVcaAntialias::prepare(rate==96000.?48000.:rate==192000.?96000.:192000.);
@@ -191,20 +196,21 @@ void stereoSpecializationParity() {
    const int delay=kernel.factor>1?VoiceVcaAntialias::delaySamples:0;
    const auto expectedContext=ledger[static_cast<std::size_t>((ledgerWrite-delay+64)&63)];
    ledgerWrite=(ledgerWrite+1)&63;
-   const float expectedLeft=static_cast<float>(oracleLeft.Process(l,kernel,[&](double x,int){return static_cast<double>(clip(static_cast<float>(x)));}));
-   const float expectedRight=static_cast<float>(oracleRight.Process(r,kernel,[&](double x,int){return static_cast<double>(clip(static_cast<float>(x)));}));
+   ++expectedFrames;
+   const float expectedLeft=oracleLeft.process(l,1,kernel,clip);
+   const float expectedRight=oracleRight.process(r,1,kernel,clip);
    guardAllocation=true;
    const auto result=candidate.processStereo(l,r,context,kernel,clip);
    guardAllocation=false;
    require(sameFloat(result.left,expectedLeft) && sameFloat(result.right,expectedRight),"stereo IC6 FIR changed channel arithmetic bits");
-   require(sameContext(result.context,expectedContext) && candidate.writeCursor()==ledgerWrite,"stereo IC6 FIR changed context chronology");
+   require(sameContext(result.context,expectedContext) && candidate.writeCursor()==ledgerWrite && candidate.frames()==expectedFrames,"stereo IC6 FIR changed context chronology");
    ++compared;
   }
  }
- // Verify processStereo and process agree bit-for-bit on a stateful shape,
- // and verify O(1) reset() equivalence after dirty history.
+ // processStereo forwards directly to process; verify stateful callback
+ // ordering, frame-counter tracking, and O(1) reset() vs clear() parity.
  for(double rate:{48000.,96000.,192000.}) {
-  OutputSummerAntialias candidate, reference;
+  OutputSummerAntialias candidate,reference;
   const auto kernel=VoiceVcaAntialias::prepare(rate);
   unsigned calls=0,expectedCalls=0;
   const auto shape=[&](float x) {return clip(x)+float(calls++%17)*.03125f;};
@@ -213,11 +219,35 @@ void stereoSpecializationParity() {
    if(frame==200) {
     candidate.reset();
     reference.clear();
+    require(candidate.frames()==0 && reference.frames()==0 && candidate.oversampledFrames()==0 && reference.oversampledFrames()==0,"reset/clear did not zero frame counters");
    }
    const float l=float(std::sin(frame*.019)*8),r=float(std::cos(frame*.073)*11);
    const auto expected=reference.process(l,r,{},kernel,expectedShape);
    const auto result=candidate.processStereo(l,r,{},kernel,shape);
-   require(sameFloat(result.left,expected.left) && sameFloat(result.right,expected.right) && calls==expectedCalls,"stereo IC6 FIR diverged from process or O(1) reset");
+   require(sameFloat(result.left,expected.left) && sameFloat(result.right,expected.right) && calls==expectedCalls
+    && candidate.frames()==reference.frames() && candidate.oversampledFrames()==reference.oversampledFrames(),
+    "processStereo/process forwarding, stateful callback order, or O(1) reset diverged");
+  }
+ }
+ // Verify impulse response after dirty history + O(1) reset() is bit-identical
+ // to a freshly constructed OutputSummerAntialias across all rate factors.
+ for(double rate:{44100.,48000.,96000.,192000.}) {
+  OutputSummerAntialias dirty,fresh;
+  const auto kernel=VoiceVcaAntialias::prepare(rate);
+  for(int frame=0;frame<256;++frame) {
+   const float l=float(std::sin(frame*.13)*14),r=float(std::cos(frame*.29)*12);
+   (void)dirty.processStereo(l,r,{double(frame)/256.,frame%2==0},kernel,clip);
+  }
+  dirty.reset();
+  require(dirty.frames()==0 && dirty.oversampledFrames()==0 && dirty.lastLeftInput()==0,"reset() did not clear counters");
+  for(int frame=0;frame<128;++frame) {
+   const float l=frame==0?5.5f:0.f,r=frame==0?-3.25f:0.f;
+   const OutputSummerAntialias::Context ctx{frame==0?.75:0.,frame==0};
+   const auto got=dirty.processStereo(l,r,ctx,kernel,clip);
+   const auto want=fresh.processStereo(l,r,ctx,kernel,clip);
+   require(sameFloat(got.left,want.left) && sameFloat(got.right,want.right) && sameContext(got.context,want.context)
+    && dirty.frames()==fresh.frames() && dirty.oversampledFrames()==fresh.oversampledFrames(),
+    "dirty reset() impulse response diverged from fresh OutputSummerAntialias");
   }
  }
  require(allocations==0,"stereo IC6 FIR allocated");

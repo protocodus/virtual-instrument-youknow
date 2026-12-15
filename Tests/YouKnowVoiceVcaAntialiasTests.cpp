@@ -190,8 +190,6 @@ struct FrozenVoiceVcaAntialias : VoiceVcaAntialias
         for (int phase = 0; phase < k.factor; ++phase)
         {
             double drive = 0;
-            if (outputsValid < outputRingSize)
-                ++outputsValid;
             if (phase == 0)
                 drive = inputs[static_cast<std::size_t>(
                     (inputWrite - lookBack + inputRingSize) & (inputRingSize - 1))];

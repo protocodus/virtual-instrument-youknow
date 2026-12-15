@@ -3,7 +3,9 @@
 
 Run with the same compiler and libm when checking exact reproduction: platforms
 may differ by a last bit in transcendental functions. Shipping native builds
-continue to use their original builders; embedded builds use the checked-in data.
+continue to use their original builders except for the ZonedHermite VCF tanh
+tables (which use the frozen constexpr tables in all builds); embedded builds
+use all checked-in data.
 
 
 YOUKNOW_EMBEDDED_TARGET selects hexadecimal constants in the canonical engine,

@@ -37,6 +37,7 @@ struct OutputSummerAntialias
     {
         island_.Reset();
         contextRing_.Reset();
+        oversampledFrames_ = 0;
         lastLeftInput_ = 0.0f;
     }
 
@@ -44,11 +45,13 @@ struct OutputSummerAntialias
     {
         island_.Clear();
         contextRing_.Reset();
+        oversampledFrames_ = 0;
         lastLeftInput_ = 0.0f;
     }
 
     [[nodiscard]] float lastLeftInput() const noexcept { return lastLeftInput_; }
     [[nodiscard]] std::int64_t frames() const noexcept { return contextRing_.Frames(); }
+    [[nodiscard]] int oversampledFrames() const noexcept { return oversampledFrames_; }
     [[nodiscard]] int writeCursor() const noexcept
     {
         return static_cast<int>(contextRing_.Frames() & (ContextRing::kRingSize - 1));
@@ -62,12 +65,25 @@ struct OutputSummerAntialias
         contextRing_.Write(context);
         const auto delayed = contextRing_.IntervalFor(kernel.factor, 0).current;
         contextRing_.AdvanceFrame();
+        if (kernel.factor <= 1)
+            return { static_cast<float>(shape(l)), static_cast<float>(shape(r)), delayed };
+
+        // Match VoiceVcaAntialias::process(x, 1.0f, ...) startup gain history:
+        // zero prehistory ramps linearly to unity across lookBack..lookBack+1.
+        if (oversampledFrames_ < VoiceVcaAntialias::inputRingSize)
+            ++oversampledFrames_;
+        constexpr int lookBack = VoiceVcaAntialias::delaySamples / 2;
+        const double g0 = oversampledFrames_ > lookBack ? 1.0 : 0.0;
+        const double g1 = oversampledFrames_ > (lookBack - 1) ? 1.0 : 0.0;
         const auto out = island_.Process(
             protocodus::dsp::math::Double2::Of(static_cast<double>(l), static_cast<double>(r)),
             kernel,
-            [&](protocodus::dsp::math::Double2 sample, int) noexcept {
-                const float sl = shape(static_cast<float>(sample[0]));
-                const float sr = shape(static_cast<float>(sample[1]));
+            [&](protocodus::dsp::math::Double2 sample, int phase) noexcept {
+                const double fraction =
+                    static_cast<double>(phase) / static_cast<double>(kernel.factor);
+                const double g = g0 + fraction * (g1 - g0);
+                const float sl = static_cast<float>(shape(static_cast<float>(sample[0])) * g);
+                const float sr = static_cast<float>(shape(static_cast<float>(sample[1])) * g);
                 return protocodus::dsp::math::Double2::Of(
                     static_cast<double>(sl), static_cast<double>(sr));
             });
@@ -84,6 +100,7 @@ struct OutputSummerAntialias
 private:
     Island island_ {};
     ContextRing contextRing_ {};
+    int oversampledFrames_ {};
     float lastLeftInput_ {};
 };
 }
