@@ -883,6 +883,22 @@ Chorus::SupportChain::ExactTransition exactTransition(
     return result;
 }
 
+void refreshFollowerDerivedMaps(
+    Chorus::SupportChain::NonlinearFollowerPorts& ports) noexcept
+{
+    constexpr double thermalScale = Chorus::nodeVoltsPerUnit / followerThermalVolts;
+    ports.collectorScale = {{
+        ports.collectorCurrentAmps[0] / Chorus::nodeVoltsPerUnit,
+        ports.collectorCurrentAmps[1] / Chorus::nodeVoltsPerUnit
+    }};
+    for (std::size_t j = 0; j < 2; ++j)
+        for (std::size_t c = 0; c < 2; ++c)
+        {
+            ports.linearCoupling[j][c] = thermalScale * ports.endpointJunctionByCurrent[j][c];
+            ports.cubicCoupling[j][c] = thermalScale * ports.cubicEndpointJunctionByCurrent[j][c];
+        }
+}
+
 void prepareEndpointCurrentMap(
     Chorus::SupportChain::NonlinearFollowerPorts& ports) noexcept
 {
@@ -893,6 +909,7 @@ void prepareEndpointCurrentMap(
                 ports.endpointJunctionByCurrent[junction][current] +=
                     ports.junctionByState[junction][state]
                     * ports.stateByCurrent[current][state];
+    refreshFollowerDerivedMaps(ports);
 }
 
 Chorus::SupportChain::ExactTransition bilinearTransition(
@@ -1025,6 +1042,7 @@ Chorus::SupportChain::ExactTransition finiteExactTransition(
                             * ports.cubicStateByCurrentSample[0][current][state];
             ports.cubicResidual = true;
         }
+        refreshFollowerDerivedMaps(result.nonlinear);
     }
     return result;
 }
@@ -1234,6 +1252,19 @@ using FollowerPairMatrix = std::array<FollowerPair, 2>;
     Double2 y, double scaleScalar,
     Double2& currentOut, Double2& derivativeOut) noexcept
 {
+    if (!protocodus::dsp::math::AnyMagBitsExceed(y, 0x3f90000000000000ull))
+    {
+        const Double2 y2 = y * y;
+        const Double2 c01 = Double2::Splat(0.5) + y * Double2::Splat(1.0 / 6.0);
+        const Double2 c23 = Double2::Splat(1.0 / 24.0) + y * Double2::Splat(1.0 / 120.0);
+        const Double2 c4 = Double2::Splat(1.0 / 720.0);
+        const Double2 y4 = y2 * y2;
+        const Double2 remainder = y2 * double2MulAdd(double2MulAdd(c01, y2, c23), y4, c4);
+        const Double2 scale = Double2::Splat(scaleScalar);
+        currentOut = scale * remainder;
+        derivativeOut = scale * (y + remainder);
+        return true;
+    }
     if (!protocodus::dsp::math::AnyMagBitsExceed(y, 0x3fd0000000000000ull))
     {
         const Double2 y2 = y * y;
@@ -1292,6 +1323,19 @@ bool followerResidualCurrent(
 {
 #if defined(YOUKNOW_HAS_DOUBLE2_SIMD) && !defined(YOUKNOW_WORK_AUDIT)
     const Double2 y = double2Pack(thermalJunction[0], thermalJunction[1]);
+    if (!protocodus::dsp::math::AnyMagBitsExceed(y, 0x3f90000000000000ull))
+    {
+        const Double2 y2 = y * y;
+        const Double2 c01 = Double2::Splat(0.5) + y * Double2::Splat(1.0 / 6.0);
+        const Double2 c23 = Double2::Splat(1.0 / 24.0) + y * Double2::Splat(1.0 / 120.0);
+        const Double2 c4 = Double2::Splat(1.0 / 720.0);
+        const Double2 y4 = y2 * y2;
+        const Double2 remainder = y2 * double2MulAdd(double2MulAdd(c01, y2, c23), y4, c4);
+        const Double2 scale = double2Load(collectorScale.data());
+        double2Store(current.data(), scale * remainder);
+        double2Store(derivative.data(), scale * (y + remainder));
+        return true;
+    }
     if (!protocodus::dsp::math::AnyMagBitsExceed(y, 0x3fd0000000000000ull))
     {
         const Double2 y2 = y * y;
@@ -1342,7 +1386,15 @@ bool followerResidualCurrent(
             return false;
         double exponentialMinusOne;
         double remainder;
-        if (inlineAbs(y) <= 0.25)
+        if (inlineAbs(y) <= 0.015625)
+        {
+            const double squared = y * y;
+            remainder = squared * ((0.5 + y * (1.0 / 6.0))
+                + squared * ((1.0 / 24.0 + y * (1.0 / 120.0))
+                + squared * (1.0 / 720.0)));
+            exponentialMinusOne = y + remainder;
+        }
+        else if (inlineAbs(y) <= 0.25)
         {
             // Both Newton terms share exp(y)-1-y. Evaluate that residual
             // directly near the bias point, avoiding cancellation and a
@@ -1430,8 +1482,9 @@ bool solveFollowerJunctions(
         if (!finiteValue(norm) || !finiteValue(determinant)
             || inlineAbs(determinant) < 1.0e-18)
             return false;
-        FollowerPair step {{ (d * error[0] - b * error[1]) / determinant,
-                             (a * error[1] - c * error[0]) / determinant }};
+        const double invDet = 1.0 / determinant;
+        FollowerPair step {{ (d * error[0] - b * error[1]) * invDet,
+                             (a * error[1] - c * error[0]) * invDet }};
         const double largestStep = std::max(inlineAbs(step[0]), inlineAbs(step[1]));
         double damping = largestStep > 8.0 ? 8.0 / largestStep : 1.0;
         bool accepted = false;
@@ -1640,8 +1693,9 @@ bool solveFollowerJunctionsPrepared(
         if (!finiteValue(norm) || !finiteValue(determinant)
             || inlineAbs(determinant) < 1.0e-18)
             return false;
-        const FollowerPair step {{ (d * error[0] - b * error[1]) / determinant,
-                                   (a * error[1] - c * error[0]) / determinant }};
+        const double invDet = 1.0 / determinant;
+        const FollowerPair step {{ (d * error[0] - b * error[1]) * invDet,
+                                   (a * error[1] - c * error[0]) * invDet }};
         const double largestStep = std::max(inlineAbs(step[0]), inlineAbs(step[1]));
         double damping = largestStep > 8.0 ? 8.0 / largestStep : 1.0;
         bool accepted = false;
@@ -1772,8 +1826,9 @@ std::array<bool, 2> solveFollowerJunctionsPairPrepared(
             || (!convB && (!finiteValue(normB) || !finiteValue(detB) || inlineAbs(detB) < 1.0e-18)))
             return finishRemaining();
 
-        const Double2 step0 = (d * e0 - b * e1) / det;
-        const Double2 step1 = (a * e1 - c * e0) / det;
+        const Double2 invDet = Double2::Splat(1.0) / det;
+        const Double2 step0 = (d * e0 - b * e1) * invDet;
+        const Double2 step1 = (a * e1 - c * e0) * invDet;
         const double maxStepA = convA ? 0.0 : std::max(inlineAbs(double2Low(step0)), inlineAbs(double2Low(step1)));
         const double maxStepB = convB ? 0.0 : std::max(inlineAbs(double2High(step0)), inlineAbs(double2High(step1)));
         const double dampA = maxStepA > 8.0 ? 8.0 / maxStepA : 1.0;
@@ -1860,6 +1915,11 @@ std::array<bool, 2> advanceExactSupportPair(
         okA = okA && (inlineAbs(double2Low(nextP[row])) <= maximumState);
         okB = okB && (inlineAbs(double2High(nextP[row])) <= maximumState);
     }
+    if (okA && okB)
+    {
+        stateP = nextP;
+        return { true, true };
+    }
     const Double2 zero = double2Splat(0.0);
     for (std::size_t row = 0; row < 6; ++row)
     {
@@ -1936,10 +1996,7 @@ void processOutputSupportPair(
         FollowerPair juncB = histB.junctionThermalVolts;
 
         constexpr double thermalScale = Chorus::nodeVoltsPerUnit / followerThermalVolts;
-        const FollowerPair collectorScale {{
-            ports.collectorCurrentAmps[0] / Chorus::nodeVoltsPerUnit,
-            ports.collectorCurrentAmps[1] / Chorus::nodeVoltsPerUnit
-        }};
+        const auto& collectorScale = ports.collectorScale;
         bool aliveA = true;
         bool aliveB = true;
         if (!matchA)
@@ -2030,14 +2087,8 @@ void processOutputSupportPair(
             return bp;
         };
         const auto bp = makeBaseVec();
-        const auto makeCoupling = [&](const FollowerPairMatrix& cm) noexcept {
-            return FollowerPairMatrix {{
-                FollowerPair {{ thermalScale * cm[0][0], thermalScale * cm[0][1] }},
-                FollowerPair {{ thermalScale * cm[1][0], thermalScale * cm[1][1] }}
-            }};
-        };
-        const FollowerPairMatrix cubicCoupling = makeCoupling(ports.cubicEndpointJunctionByCurrent);
-        const FollowerPairMatrix linearCoupling = makeCoupling(ports.endpointJunctionByCurrent);
+        const auto& cubicCoupling = ports.cubicCoupling;
+        const auto& linearCoupling = ports.linearCoupling;
 
         FollowerPair newCurA {};
         FollowerPair newCurB {};
@@ -2138,11 +2189,18 @@ void processOutputSupportPair(
             }
         }
 
-        for (std::size_t row = 0; row < 6; ++row)
+        if (aliveA && aliveB)
         {
-            const double valA = aliveA ? double2Low(nextP[row]) : double2Low(stateP[row]);
-            const double valB = aliveB ? double2High(nextP[row]) : double2High(stateP[row]);
-            stateP[row] = double2Pack(valA, valB);
+            stateP = nextP;
+        }
+        else
+        {
+            for (std::size_t row = 0; row < 6; ++row)
+            {
+                const double valA = aliveA ? double2Low(nextP[row]) : double2Low(stateP[row]);
+                const double valB = aliveB ? double2High(nextP[row]) : double2High(stateP[row]);
+                stateP[row] = double2Pack(valA, valB);
+            }
         }
         if (aliveA)
         {
@@ -3106,10 +3164,12 @@ Chorus::ClockTrajectory Chorus::ClockTrajectory::make(
     double sampleRate, double side) noexcept
 {
     ClockTrajectory result;
-    result.cyclesPerDelay = static_cast<double>(cellPairs) / sampleRate;
+    const double invSampleRate = 1.0 / sampleRate;
+    result.cyclesPerDelay = static_cast<double>(cellPairs) * invSampleRate;
+    const double invCyclesPerDelay = 1.0 / result.cyclesPerDelay;
     result.initialDelay = centre + side * sweep * triangle(phase);
     result.delaySlope = side * sweep * (phase < 0.5 ? 4.0 : -4.0)
-                      * rate / sampleRate;
+                      * rate * invSampleRate;
     result.cuspSample = rate > 0.0
         ? ((phase < 0.5 ? 0.5 : 1.0) - phase) * sampleRate / rate
         : std::numeric_limits<double>::infinity();
@@ -3122,9 +3182,9 @@ Chorus::ClockTrajectory Chorus::ClockTrajectory::make(
             * clockLogRatio(result.delaySlope * result.cuspSample / result.initialDelay)
         : std::numeric_limits<double>::infinity();
     result.intervalCycles = result.cyclesAt(1.0);
-    result.initialSamplesPerCycle = result.initialDelay / result.cyclesPerDelay;
-    result.slopePerCycle = result.delaySlope / result.cyclesPerDelay;
-    result.cuspSamplesPerCycle = result.cuspDelay / result.cyclesPerDelay;
+    result.initialSamplesPerCycle = result.initialDelay * invCyclesPerDelay;
+    result.slopePerCycle = result.delaySlope * invCyclesPerDelay;
+    result.cuspSamplesPerCycle = result.cuspDelay * invCyclesPerDelay;
     return result;
 }
 
@@ -3270,6 +3330,8 @@ double Chorus::Line::deterministicBlepCorrection(
     if (trajectory != nullptr)
         distance = trajectory->sampleAt(clockIncrement
             + (outputPendingThisPeriod ? 0.5 : 1.5) - clockPhase) - 1.0;
+    if (!(distance < 2.0))
+        return correction;
     float predictedTransferState = transferState;
     float predictedHeld = held;
     std::uint32_t predictedNoiseState = noiseState;
@@ -3694,6 +3756,7 @@ void Chorus::prepare(double sampleRate, bool preserveState) noexcept
     }
     wetTransitionRatio_ = -1.0;
     wetTransitionReadoutRatio_ = -1.0;
+    wetGateCacheValid_ = false;
     if (preserveState)
     {
         lineA_.resetAudioRateSupport();
@@ -3738,6 +3801,7 @@ void Chorus::reset(bool preserveLfoPhase) noexcept
     wetInputConductanceRatio_ = 0.0;
     wetTransitionRatio_ = -1.0;
     wetTransitionReadoutRatio_ = -1.0;
+    wetGateCacheValid_ = false;
     clockMuteVolts_ = -muteDriveRailVolts;
     clockMuteEnabled_ = false;
     clocksStopped_ = false;
@@ -3925,6 +3989,13 @@ void Chorus::advanceMuteDrive(bool commandMute) noexcept
 
 void Chorus::updateWetGate() noexcept
 {
+    if (wetGateCacheValid_ && wetGateCacheFiniteMute_ == finiteMuteDriveEnabled_
+        && wetGateCacheHoldVolts_ == muteDriveHoldVolts_
+        && signBit(wetGateCacheHoldVolts_) == signBit(muteDriveHoldVolts_))
+        return;
+    wetGateCacheHoldVolts_ = muteDriveHoldVolts_;
+    wetGateCacheFiniteMute_ = finiteMuteDriveEnabled_;
+    wetGateCacheValid_ = true;
     if (finiteMuteDriveEnabled_)
     {
         muteGateDriveVolts_ = ChorusMuteDrive::gateDriveVolts(muteDriveHoldVolts_);
@@ -4019,6 +4090,7 @@ const Chorus::SupportChain::ExactTransition& Chorus::finiteWetTransition(
                         * n.cubicStateByCurrentSample[0][current][state];
         n.topology = wetInputConductanceRatio_ == 0.0 ? 2 : 3;
     }
+    refreshFollowerDerivedMaps(n);
     wetTransitionRatio_=integrationRatio;
     wetTransitionReadoutRatio_=wetInputConductanceRatio_;
     return r;

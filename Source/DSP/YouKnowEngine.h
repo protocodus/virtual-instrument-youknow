@@ -3064,6 +3064,9 @@ private:
             std::array<double, controlNodePositions.size()> omegaStep {};
             std::array<double, controlNodePositions.size()> feedback {};
             std::array<double, controlNodePositions.size()> headroom {};
+            bool uniformOmega { false };
+            bool uniformFeedback { false };
+            bool uniformHeadroom { false };
         };
 
         // Capacitor voltages are the complete physical state. Double precision
@@ -3705,6 +3708,16 @@ private:
         SteadyDcoCycle cycle {};
         bool valid {}, meanValid {}, dutyValid {};
         float mean {}, threshold {}, duty {};
+        bool resetCacheValid { false };
+        int resetCardIndex { -1 };
+        float resetCalibration {};
+        double resetGateSeconds {};
+        double resetDischargeOhms {};
+        double cachedTau {};
+        double cachedLoss {};
+        bool dutyLogCacheValid { false };
+        double dutyLogX {};
+        double dutyLogVal {};
     };
 
     // Physical controls at the INPUT timestamp, delayed with the existing
@@ -4277,6 +4290,9 @@ private:
     void restVoiceFilterIslandPair(
         Voice& first, const VoiceFilterFrame& firstFrame,
         Voice& second, const VoiceFilterFrame& secondFrame) noexcept;
+    void restVoiceFilterIslandQuad(
+        const std::array<Voice*, 4>& voices,
+        const std::array<const VoiceFilterFrame*, 4>& frames) noexcept;
 #endif
     [[nodiscard]] VoiceFilterFrame prepareVoiceFilter(
         Voice& voice, const EngineParameters& parameters,

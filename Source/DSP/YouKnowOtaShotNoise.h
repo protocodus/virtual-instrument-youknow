@@ -185,6 +185,118 @@ struct OtaShotNoise {
         }
         return q;
     }
+    template<int Order,int Terms>
+    static YOUKNOW_OTA_ALWAYS_INLINE void cascadeCovarianceTermsFast(const Vector&diagonal,const Vector&neighbour,
+                                           Matrix&term,Matrix&q) noexcept {
+        constexpr double inv=1.0/(Order+1);
+        Matrix next{};
+        for(std::size_t i=0;i<4;++i)for(std::size_t j=0;j<=i;++j) {
+            const double sum=(diagonal[i]+diagonal[j])*term[i][j]
+                +neighbour[i]*term[(i+3)&3][j]
+                +neighbour[j]*term[i][(j+3)&3];
+            const double value=Order+1==2 ? sum*0.5 : Order+1==4 ? sum*0.25 : sum*inv;
+            next[i][j]=next[j][i]=value;q[i][j]+=value;
+            if(i!=j)q[j][i]+=value;
+        }
+        term=next;
+        if constexpr(Order<Terms)
+            cascadeCovarianceTermsFast<Order+1,Terms>(diagonal,neighbour,term,q);
+    }
+    template<int Order,int Terms>
+    static YOUKNOW_OTA_ALWAYS_INLINE void cascadeExpTermsFast(const Vector&diagonal,const Vector&neighbour,
+                                           Matrix&term,Matrix&f) noexcept {
+        if constexpr(Order==1) {
+            for(std::size_t i=0;i<4;++i) {
+                term[i][i]=diagonal[i];
+                term[i][(i+3)&3]=neighbour[i];
+                f[i][i]+=diagonal[i];
+                f[i][(i+3)&3]+=neighbour[i];
+            }
+        }
+        else {
+            constexpr double inv=1.0/Order;
+            Matrix next{};
+            for(std::size_t i=0;i<4;++i) {
+                const std::size_t prev=(i+3)&3;
+                const Double2 diag=double2Splat(diagonal[i]);
+                const Double2 nbr=double2Splat(neighbour[i]);
+                Double2 s0=diag*double2Load(term[i].data())+nbr*double2Load(term[prev].data());
+                Double2 s1=diag*double2Load(term[i].data()+2)+nbr*double2Load(term[prev].data()+2);
+                const Double2 scale=double2Splat(Order==2 ? 0.5 : Order==4 ? 0.25 : inv);
+                s0=s0*scale; s1=s1*scale;
+                double2Store(next[i].data(),s0);
+                double2Store(next[i].data()+2,s1);
+                double2Store(f[i].data(),double2Load(f[i].data())+s0);
+                double2Store(f[i].data()+2,double2Load(f[i].data()+2)+s1);
+            }
+            term=next;
+        }
+        if constexpr(Order<Terms)
+            cascadeExpTermsFast<Order+1,Terms>(diagonal,neighbour,term,f);
+    }
+    [[nodiscard]] static Matrix cascadeCovarianceFast(const Matrix&a,const Vector&intervalDiffusion) noexcept {
+        const auto [minimum,maximum]=std::minmax_element(intervalDiffusion.begin(),intervalDiffusion.end());
+        if(*minimum<.01 * *maximum)return positiveCovariance(a,intervalDiffusion);
+        Vector diagonal{},neighbour{};
+        double norm=0;
+        for(std::size_t i=0;i<4;++i) {
+            diagonal[i]=a[i][i];neighbour[i]=a[i][(i+3)&3];
+            norm=std::max(norm,inlineAbs(diagonal[i])+inlineAbs(neighbour[i]));
+        }
+        int squares=0;while(norm>.25&&squares<12){norm*=.5;++squares;}
+        const double scale=covarianceScales[static_cast<std::size_t>(squares)];
+        Matrix q{},term{};
+        const int terms=norm<=.125?4:6;
+        for(std::size_t i=0;i<4;++i) {
+            diagonal[i]*=scale;neighbour[i]*=scale;
+            q[i][i]=term[i][i]=intervalDiffusion[i]*scale;
+        }
+        if(terms==4)cascadeCovarianceTermsFast<1,4>(diagonal,neighbour,term,q);
+        else cascadeCovarianceTermsFast<1,6>(diagonal,neighbour,term,q);
+        if(squares>0) {
+            Matrix f{};term={};
+            for(std::size_t i=0;i<4;++i)f[i][i]=term[i][i]=1;
+            if(terms==4)cascadeExpTermsFast<1,4>(diagonal,neighbour,term,f);
+            else cascadeExpTermsFast<1,6>(diagonal,neighbour,term,f);
+            for(int square=0;square<squares;++square) {
+                const auto fq=multiply(f,q);
+                for(std::size_t i=0;i<4;++i) {
+                    const Double2 fq0=double2Splat(fq[i][0]);
+                    const Double2 fq1=double2Splat(fq[i][1]);
+                    const Double2 fq2=double2Splat(fq[i][2]);
+                    const Double2 fq3=double2Splat(fq[i][3]);
+                    if(i>=1) {
+                        Double2 v01=fq0*double2Pack(f[0][0],f[1][0]);
+                        v01=double2MulAdd(v01,fq1,double2Pack(f[0][1],f[1][1]));
+                        v01=double2MulAdd(v01,fq2,double2Pack(f[0][2],f[1][2]));
+                        v01=double2MulAdd(v01,fq3,double2Pack(f[0][3],f[1][3]));
+                        const double l0=double2Low(v01);
+                        const double l1=double2High(v01);
+                        q[i][0]+=l0; q[0][i]=q[i][0];
+                        q[i][1]+=l1; q[1][i]=q[i][1];
+                        if(i==2) {
+                            const double v2=((fq[2][0]*f[2][0]+fq[2][1]*f[2][1])+fq[2][2]*f[2][2])+fq[2][3]*f[2][3];
+                            q[2][2]+=v2;
+                        } else if(i==3) {
+                            Double2 v23=fq0*double2Pack(f[2][0],f[3][0]);
+                            v23=double2MulAdd(v23,fq1,double2Pack(f[2][1],f[3][1]));
+                            v23=double2MulAdd(v23,fq2,double2Pack(f[2][2],f[3][2]));
+                            v23=double2MulAdd(v23,fq3,double2Pack(f[2][3],f[3][3]));
+                            const double l2=double2Low(v23);
+                            const double l3=double2High(v23);
+                            q[3][2]+=l2; q[2][3]=q[3][2];
+                            q[3][3]+=l3;
+                        }
+                    } else {
+                        const double v0=((fq[0][0]*f[0][0]+fq[0][1]*f[0][1])+fq[0][2]*f[0][2])+fq[0][3]*f[0][3];
+                        q[0][0]+=v0;
+                    }
+                }
+                if(square+1<squares)f=multiply(f,f);
+            }
+        }
+        return q;
+    }
     // Positive quadrature of the same four-stage ring (not an arbitrary J).
     [[nodiscard]] static Matrix positiveCovariance(Matrix a,Vector d) noexcept {
         double norm=0;for(const auto&row:a){double sum=0;for(double x:row)sum+=inlineAbs(x);norm=std::max(norm,sum);}
@@ -281,7 +393,7 @@ struct OtaShotNoise {
                     ||inlineAbs(currentD[i]-d[i])>diffusionTolerance*std::max(currentD[i],d[i]);
             }
             if(rebuild) {a=currentA;d=currentD;bool valid;
-                l=factor(cascadeCovariance(a,d),&valid);
+                l=factor(cascadeCovarianceFast(a,d),&valid);
                 if(!valid)l=factor(positiveCovariance(a,d));
                 primed=true;}
             return applyFactor(l,normal);

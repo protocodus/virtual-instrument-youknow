@@ -929,6 +929,9 @@ public:
             bool cubicResidual { false };
             std::uint8_t topology { 0 }; // 1=input, 2=muted, 3=connected
             bool enabled { false };
+            std::array<double, 2> collectorScale {};
+            std::array<std::array<double, 2>, 2> linearCoupling {};
+            std::array<std::array<double, 2>, 2> cubicCoupling {};
         };
 
         struct NonlinearState
@@ -1332,6 +1335,9 @@ private:
     double wetInputConductanceRatio_ { 0.0 };
     double wetTransitionRatio_ { -1.0 };
     double wetTransitionReadoutRatio_ { -1.0 };
+    bool wetGateCacheValid_ { false };
+    double wetGateCacheHoldVolts_ {};
+    bool wetGateCacheFiniteMute_ { false };
     SupportChain::ExactTransition wetTransition_ {};
     double clockMuteVolts_ { -15.0 };
     bool clockMuteEnabled_ { false };
