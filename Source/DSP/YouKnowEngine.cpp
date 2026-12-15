@@ -4475,10 +4475,10 @@ using PairState = std::array<Pair, 4>;
     const Pair factor = pairMultiplyAdd(pairSplat(1.0), scaled, value);
     const Pair poly = pairMultiply(value, factor);
     return protocodus::dsp::math::SelectGreater(
-        pairSplat(1.5),
         protocodus::dsp::math::Abs(value),
-        poly,
-        protocodus::dsp::math::Copysign(pairSplat(1.0), value));
+        pairSplat(1.5),
+        protocodus::dsp::math::Copysign(pairSplat(1.0), value),
+        poly);
 }
 
 [[gnu::always_inline]] inline PairState evalDerivative(
@@ -5620,10 +5620,11 @@ using QuadState = std::array<Quad, 4>;
         - Quad::Splat(2.0f) / (protocodus::dsp::math::Exp2(exp2Arg) + Quad::Splat(1.0f));
     const Quad mag = protocodus::dsp::math::Select(
         a >= Quad::Splat(9.5f), Quad::Splat(1.0f), large);
-    return protocodus::dsp::math::Select(
+    const Quad finiteResult = protocodus::dsp::math::Select(
         a < Quad::Splat(1.0f),
         polyResult,
         protocodus::dsp::math::Copysign(mag, value));
+    return protocodus::dsp::math::Select(value != value, value, finiteResult);
 }
 
 [[gnu::always_inline]] inline Quad cubicEarlyQuad(Quad value) noexcept
@@ -5635,48 +5636,6 @@ using QuadState = std::array<Quad, 4>;
         protocodus::dsp::math::Abs(value) >= Quad::Splat(1.5f),
         protocodus::dsp::math::Copysign(Quad::Splat(1.0f), value),
         poly);
-}
-
-[[gnu::always_inline]] inline QuadState evalDerivative(
-    QuadState value, Quad drive,
-    bool hasFeedback, Quad fbGain,
-    Quad invLoopH, Quad invH, Quad runH,
-    const QuadState& stageOm, const QuadState& stageOff,
-    Quad resonanceCompensation, Quad resonanceOffset,
-    bool applyEarlyEffect, float earlyAmount) noexcept
-{
-    Quad loopReturn = drive;
-    if (hasFeedback)
-    {
-        const Quad feedbackArgument = (protocodus::dsp::math::MulSub(value[3], resonanceCompensation, drive)
-            + resonanceOffset) * invLoopH;
-        loopReturn = protocodus::dsp::math::MulSub(drive, fbGain, polyTanhQuad(feedbackArgument));
-    }
-
-    const QuadState stageArgument {
-        ((loopReturn - value[0]) + stageOff[0]) * invH,
-        ((value[0] - value[1]) + stageOff[1]) * invH,
-        ((value[1] - value[2]) + stageOff[2]) * invH,
-        ((value[2] - value[3]) + stageOff[3]) * invH
-    };
-    QuadState result;
-    if (applyEarlyEffect)
-    {
-        const Quad one = Quad::Splat(1.0f);
-        const Quad earlyAmt = Quad::Splat(earlyAmount);
-        for (std::size_t stage = 0; stage < 4; ++stage)
-        {
-            const Quad earlyTanh = cubicEarlyQuad(value[stage] * invH);
-            const Quad early = protocodus::dsp::math::MulAdd(one, earlyTanh, earlyAmt);
-            result[stage] = (stageOm[stage] * early * runH) * polyTanhQuad(stageArgument[stage]);
-        }
-    }
-    else
-    {
-        for (std::size_t stage = 0; stage < 4; ++stage)
-            result[stage] = (stageOm[stage] * runH) * polyTanhQuad(stageArgument[stage]);
-    }
-    return result;
 }
 
 [[gnu::always_inline]] inline QuadState evalDerivativeBaseGain(
@@ -5809,69 +5768,6 @@ using QuadState = std::array<Quad, 4>;
         result[stage] = protocodus::dsp::math::MulAdd(origin[stage], weighted, step);
     }
     return result;
-}
-
-[[gnu::always_inline]] inline QuadState finishRk4(
-    const QuadState& origin,
-    const QuadState& k1, const QuadState& k2,
-    const QuadState& k3, const QuadState& k4,
-    float stepSize) noexcept
-{
-    const Quad step = Quad::Splat(stepSize);
-    const Quad w14 = Quad::Splat(1.0f / 6.0f);
-    const Quad w23 = Quad::Splat(1.0f / 3.0f);
-    QuadState result;
-    for (std::size_t stage = 0; stage < 4; ++stage)
-    {
-        Quad weighted = k2[stage] * w23;
-        weighted = protocodus::dsp::math::MulAdd(weighted, k1[stage], w14);
-        weighted = protocodus::dsp::math::MulAdd(weighted, k3[stage], w23);
-        weighted = protocodus::dsp::math::MulAdd(weighted, k4[stage], w14);
-        result[stage] = protocodus::dsp::math::MulAdd(origin[stage], weighted, step);
-    }
-    return result;
-}
-[[gnu::always_inline]] inline Quad advanceOne(
-    const Quad& origin, const Quad& slope, float distance) noexcept
-{
-    return protocodus::dsp::math::MulAdd(origin, slope, Quad::Splat(distance));
-}
-
-[[gnu::always_inline]] inline Quad advanceTwo(
-    const Quad& origin, float stepSize,
-    const Quad& firstSlope, float firstWeight,
-    const Quad& secondSlope, float secondWeight) noexcept
-{
-    const Quad weighted = protocodus::dsp::math::MulAdd(
-        secondSlope * Quad::Splat(secondWeight), firstSlope, Quad::Splat(firstWeight));
-    return protocodus::dsp::math::MulAdd(origin, weighted, Quad::Splat(stepSize));
-}
-
-[[gnu::always_inline]] inline Quad advanceThree(
-    const Quad& origin, float stepSize,
-    const Quad& firstSlope, float firstWeight,
-    const Quad& secondSlope, float secondWeight,
-    const Quad& thirdSlope, float thirdWeight) noexcept
-{
-    Quad weighted = secondSlope * Quad::Splat(secondWeight);
-    weighted = protocodus::dsp::math::MulAdd(weighted, firstSlope, Quad::Splat(firstWeight));
-    weighted = protocodus::dsp::math::MulAdd(weighted, thirdSlope, Quad::Splat(thirdWeight));
-    return protocodus::dsp::math::MulAdd(origin, weighted, Quad::Splat(stepSize));
-}
-
-[[gnu::always_inline]] inline Quad finishRk4(
-    const Quad& origin,
-    const Quad& k1, const Quad& k2,
-    const Quad& k3, const Quad& k4,
-    float stepSize) noexcept
-{
-    const Quad w14 = Quad::Splat(1.0f / 6.0f);
-    const Quad w23 = Quad::Splat(1.0f / 3.0f);
-    Quad weighted = k2 * w23;
-    weighted = protocodus::dsp::math::MulAdd(weighted, k1, w14);
-    weighted = protocodus::dsp::math::MulAdd(weighted, k3, w23);
-    weighted = protocodus::dsp::math::MulAdd(weighted, k4, w14);
-    return protocodus::dsp::math::MulAdd(origin, weighted, Quad::Splat(stepSize));
 }
 
 inline constexpr std::array<std::array<float, 4>, 7> stageNoiseCubicWeightsFloat = [] {
@@ -6381,471 +6277,6 @@ bool YouKnowEngine::OtaCascade::runSettledMersonQuad(
     return true;
 }
 
-bool YouKnowEngine::OtaCascade::runSettledRk4Quad(
-    const std::array<OtaCascade*, 4>& cascades,
-    const std::array<SettledLaneMeta, 4>& metas,
-    Tableau sharedTableau,
-    bool applyEarlyEffect, double earlyAmountDouble,
-    std::array<float, 4>& outputs,
-    const std::array<const ControlTrajectory*, 4>* trajectories) noexcept
-{
-    using Ota = OtaCascade;
-    using Tableau = Ota::Tableau;
-    using Quad = settled_quad::Quad;
-    using QuadState = settled_quad::QuadState;
-    const unsigned int nodeMask = Ota::tableauNodeMask(sharedTableau);
-
-    QuadState state, baseOffset, stageScale;
-    Quad resonanceCompensation, resonanceOffset, h0Quad, inQuad, midQuad;
-    unpackSettledQuadStateAndControls(
-        cascades, metas, state, resonanceCompensation, resonanceOffset,
-        baseOffset, stageScale, h0Quad, inQuad, midQuad);
-
-    std::array<QuadState, 7> stageOffsets;
-    const bool hasStageNoise = settled_quad::prepareQuadStageOffsets(
-        cascades, baseOffset, nodeMask, stageOffsets);
-    const auto offsetAtNode = [&](std::size_t pt) noexcept -> const QuadState& {
-        return hasStageNoise ? stageOffsets[pt] : baseOffset;
-    };
-
-    const float earlyAmount = static_cast<float>(earlyAmountDouble);
-    auto isConstH = [&](std::size_t lane) {
-        return metas[lane].constantTrajectoryHeadroom
-            || ((trajectories == nullptr || (*trajectories)[lane] == nullptr) && metas[lane].constantControls);
-    };
-    auto isConstFb = [&](std::size_t lane) {
-        return metas[lane].constantTrajectoryFeedback
-            || ((trajectories == nullptr || (*trajectories)[lane] == nullptr) && metas[lane].constantControls);
-    };
-    auto isConstOm = [&](std::size_t lane) {
-        return metas[lane].constantTrajectoryOmega
-            || ((trajectories == nullptr || (*trajectories)[lane] == nullptr) && metas[lane].constantControls);
-    };
-    const bool allConstantControls = metas[0].constantControls && metas[1].constantControls
-        && metas[2].constantControls && metas[3].constantControls;
-    const bool allConstHeadroom = isConstH(0) && isConstH(1) && isConstH(2) && isConstH(3);
-    const bool allConstFeedback = isConstFb(0) && isConstFb(1) && isConstFb(2) && isConstFb(3);
-    const bool allConstOmega = isConstOm(0) && isConstOm(1) && isConstOm(2) && isConstOm(3);
-    constexpr float resRatioF =
-        VoicedResonanceCompatibilityProfile::loopHeadroomVolts / otaHeadroomVolts;
-    constexpr float invResRatioF =
-        otaHeadroomVolts / VoicedResonanceCompatibilityProfile::loopHeadroomVolts;
-    const bool allFollowHeadroom = cascades[0]->resonanceHeadroomFollowsStage
-        && cascades[1]->resonanceHeadroomFollowsStage
-        && cascades[2]->resonanceHeadroomFollowsStage
-        && cascades[3]->resonanceHeadroomFollowsStage;
-
-    const auto resolveQuadOmegaAt = [&](std::size_t pt) noexcept {
-        const double position = Ota::controlNodePositions[pt];
-        auto laneOm = [&](std::size_t lane) noexcept {
-            const auto* traj = trajectories != nullptr ? (*trajectories)[lane] : nullptr;
-            if (traj != nullptr)
-                return static_cast<float>(metas[lane].constantTrajectoryOmega
-                    ? Ota::clampOmegaStep(traj->omegaStep[0])
-                    : Ota::clampOmegaStep(traj->omegaStep[pt]));
-            if (metas[lane].constantControls)
-                return static_cast<float>(metas[lane].omega);
-            return static_cast<float>(cascades[lane]->previousOmegaStep
-                + position * (metas[lane].omega - cascades[lane]->previousOmegaStep));
-        };
-        return Quad::Of(laneOm(0), laneOm(1), laneOm(2), laneOm(3));
-    };
-    const auto resolveQuadFeedback = [&](std::size_t pt, bool& anyFb) noexcept {
-        const double pos = Ota::controlNodePositions[pt];
-        auto laneFb = [&](std::size_t lane) noexcept {
-            const auto* traj = trajectories != nullptr ? (*trajectories)[lane] : nullptr;
-            double v = 0.0;
-            if (traj != nullptr)
-            {
-                const double raw = metas[lane].constantTrajectoryFeedback
-                    ? traj->feedback[0] : traj->feedback[pt];
-                v = std::clamp(finiteValue(raw) ? raw : 0.0, 0.0, 8.0);
-            }
-            else if (metas[lane].constantControls)
-                v = metas[lane].feedback;
-            else
-                v = cascades[lane]->previousFeedback + pos * (metas[lane].feedback - cascades[lane]->previousFeedback);
-            if (v != 0.0) anyFb = true;
-            return static_cast<float>(v);
-        };
-        anyFb = false;
-        return Quad::Of(laneFb(0), laneFb(1), laneFb(2), laneFb(3));
-    };
-    const auto resolveQuadHeadroom = [&](std::size_t pt) noexcept {
-        const double pos = Ota::controlNodePositions[pt];
-        auto laneH = [&](std::size_t lane) noexcept {
-            const auto* traj = trajectories != nullptr ? (*trajectories)[lane] : nullptr;
-            if (traj != nullptr)
-            {
-                const double raw = metas[lane].constantTrajectoryHeadroom
-                    ? traj->headroom[0] : traj->headroom[pt];
-                return static_cast<float>(std::max(finiteValue(raw) ? raw : 0.0, 1.0e-5));
-            }
-            if (metas[lane].constantControls)
-                return static_cast<float>(metas[lane].headroom);
-            return static_cast<float>(std::max(
-                cascades[lane]->previousHeadroom + pos * (metas[lane].headroom - cascades[lane]->previousHeadroom),
-                1.0e-5));
-        };
-        return Quad::Of(laneH(0), laneH(1), laneH(2), laneH(3));
-    };
-
-    if (sharedTableau == Tableau::Rk4Full)
-    {
-        if (allConstantControls)
-        {
-            std::array<double, 4> om {}, fb {}, h {}, lh {};
-            bool hasFeedback = false;
-            for (std::size_t lane = 0; lane < 4; ++lane)
-            {
-                const auto* traj = trajectories != nullptr ? (*trajectories)[lane] : nullptr;
-                Ota::resolveSettledControlAtNode(*cascades[lane], metas[lane], traj, 0u, om[lane], fb[lane], h[lane], lh[lane]);
-                hasFeedback = hasFeedback || (fb[lane] != 0.0);
-            }
-            const Quad runH = Quad::Of(static_cast<float>(h[0]), static_cast<float>(h[1]), static_cast<float>(h[2]), static_cast<float>(h[3]));
-            const Quad invH = Quad::Splat(1.0f) / runH;
-            const Quad invLoopH = !hasFeedback ? Quad::Splat(0.0f)
-                : allFollowHeadroom ? invH * Quad::Splat(invResRatioF)
-                : Quad::Of(static_cast<float>(1.0 / lh[0]), static_cast<float>(1.0 / lh[1]), static_cast<float>(1.0 / lh[2]), static_cast<float>(1.0 / lh[3]));
-            const Quad fbGain = !hasFeedback ? Quad::Splat(0.0f)
-                : Quad::Of(
-                    fb[0] == 0.0 ? 0.0f : static_cast<float>(fb[0] * lh[0]),
-                    fb[1] == 0.0 ? 0.0f : static_cast<float>(fb[1] * lh[1]),
-                    fb[2] == 0.0 ? 0.0f : static_cast<float>(fb[2] * lh[2]),
-                    fb[3] == 0.0 ? 0.0f : static_cast<float>(fb[3] * lh[3]));
-            const Quad omRunH = Quad::Of(static_cast<float>(om[0]), static_cast<float>(om[1]), static_cast<float>(om[2]), static_cast<float>(om[3])) * runH;
-            const QuadState stageGain {
-                omRunH * stageScale[0],
-                omRunH * stageScale[1],
-                omRunH * stageScale[2],
-                omRunH * stageScale[3]
-            };
-            const QuadState origin = state;
-            const QuadState k1 = settled_quad::evalDerivativePreGain(
-                origin, h0Quad, hasFeedback, fbGain, invLoopH, invH,
-                stageGain, offsetAtNode(0u), resonanceCompensation, resonanceOffset,
-                applyEarlyEffect, earlyAmount);
-            const QuadState& midOff = offsetAtNode(3u);
-            const QuadState k2 = settled_quad::evalDerivativePreGain(
-                settled_quad::advanceOne(origin, k1, 0.5f), midQuad, hasFeedback, fbGain,
-                invLoopH, invH, stageGain, midOff, resonanceCompensation, resonanceOffset,
-                applyEarlyEffect, earlyAmount);
-            const QuadState k3 = settled_quad::evalDerivativePreGain(
-                settled_quad::advanceOne(origin, k2, 0.5f), midQuad, hasFeedback, fbGain,
-                invLoopH, invH, stageGain, midOff, resonanceCompensation, resonanceOffset,
-                applyEarlyEffect, earlyAmount);
-            const QuadState k4 = settled_quad::evalDerivativePreGain(
-                settled_quad::advanceOne(origin, k3, 1.0f), inQuad, hasFeedback, fbGain,
-                invLoopH, invH, stageGain, offsetAtNode(6u), resonanceCompensation, resonanceOffset,
-                applyEarlyEffect, earlyAmount);
-            state = settled_quad::finishRk4(origin, k1, k2, k3, k4, 1.0f);
-        }
-        else if (allConstHeadroom && allConstFeedback)
-        {
-            std::array<double, 4> om {}, fb {}, h {}, lh {};
-            bool cHasFb = false;
-            for (std::size_t lane = 0; lane < 4; ++lane)
-            {
-                const auto* traj = trajectories != nullptr ? (*trajectories)[lane] : nullptr;
-                Ota::resolveSettledControlAtNode(*cascades[lane], metas[lane], traj, 0u, om[lane], fb[lane], h[lane], lh[lane]);
-                cHasFb = cHasFb || (fb[lane] != 0.0);
-            }
-            const Quad cRunH = Quad::Of(static_cast<float>(h[0]), static_cast<float>(h[1]), static_cast<float>(h[2]), static_cast<float>(h[3]));
-            const Quad cInvH = Quad::Splat(1.0f) / cRunH;
-            const Quad cInvLoopH = !cHasFb ? Quad::Splat(0.0f)
-                : allFollowHeadroom ? cInvH * Quad::Splat(invResRatioF)
-                : Quad::Of(static_cast<float>(1.0 / lh[0]), static_cast<float>(1.0 / lh[1]), static_cast<float>(1.0 / lh[2]), static_cast<float>(1.0 / lh[3]));
-            const Quad cFbGain = !cHasFb ? Quad::Splat(0.0f)
-                : Quad::Of(
-                    fb[0] == 0.0 ? 0.0f : static_cast<float>(fb[0] * lh[0]),
-                    fb[1] == 0.0 ? 0.0f : static_cast<float>(fb[1] * lh[1]),
-                    fb[2] == 0.0 ? 0.0f : static_cast<float>(fb[2] * lh[2]),
-                    fb[3] == 0.0 ? 0.0f : static_cast<float>(fb[3] * lh[3]));
-            const QuadState baseGain {
-                stageScale[0] * cRunH, stageScale[1] * cRunH,
-                stageScale[2] * cRunH, stageScale[3] * cRunH
-            };
-            const QuadState origin = state;
-            const QuadState k1 = settled_quad::evalDerivativeBaseGain(
-                origin, h0Quad, cHasFb, cFbGain,
-                cInvLoopH, cInvH, baseGain, resolveQuadOmegaAt(0u), offsetAtNode(0u),
-                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-            const Quad midOm = resolveQuadOmegaAt(3u);
-            const QuadState& midOff = offsetAtNode(3u);
-            const QuadState k2 = settled_quad::evalDerivativeBaseGain(
-                settled_quad::advanceOne(origin, k1, 0.5f), midQuad, cHasFb, cFbGain,
-                cInvLoopH, cInvH, baseGain, midOm, midOff,
-                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-            const QuadState k3 = settled_quad::evalDerivativeBaseGain(
-                settled_quad::advanceOne(origin, k2, 0.5f), midQuad, cHasFb, cFbGain,
-                cInvLoopH, cInvH, baseGain, midOm, midOff,
-                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-            const QuadState k4 = settled_quad::evalDerivativeBaseGain(
-                settled_quad::advanceOne(origin, k3, 1.0f), inQuad, cHasFb, cFbGain,
-                cInvLoopH, cInvH, baseGain, resolveQuadOmegaAt(6u), offsetAtNode(6u),
-                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-            state = settled_quad::finishRk4(origin, k1, k2, k3, k4, 1.0f);
-        }
-        else
-        {
-            static constexpr std::array<std::size_t, 3> fullNodes { 0u, 3u, 6u };
-            std::array<bool, 3> hasFb {};
-            std::array<Quad, 3> fbGain {}, invLoopH {}, invH {};
-            std::array<QuadState, 3> stageGain {};
-            Quad cRunH {}, cInvH {}, cInvLoopH {}, cFbGain {}, cOm {}, cFb {};
-            bool cHasFb = false;
-            if (allConstOmega) cOm = resolveQuadOmegaAt(0u);
-            if (allConstFeedback) cFb = resolveQuadFeedback(0u, cHasFb);
-            if (allConstHeadroom)
-            {
-                cRunH = resolveQuadHeadroom(0u);
-                cInvH = Quad::Splat(1.0f) / cRunH;
-            }
-            if (allConstHeadroom && allConstFeedback && cHasFb)
-            {
-                if (allFollowHeadroom)
-                {
-                    cInvLoopH = cInvH * Quad::Splat(invResRatioF);
-                    cFbGain = cFb * (cRunH * Quad::Splat(resRatioF));
-                }
-                else
-                {
-                    std::array<double, 4> lh {};
-                    for (std::size_t lane = 0; lane < 4; ++lane)
-                        lh[lane] = cascades[lane]->resonanceHeadroomFollowsStage
-                            ? resonanceHeadroomFor(static_cast<double>(cRunH[static_cast<int>(lane)]))
-                            : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
-                    cInvLoopH = Quad::Of(static_cast<float>(1.0 / lh[0]), static_cast<float>(1.0 / lh[1]),
-                        static_cast<float>(1.0 / lh[2]), static_cast<float>(1.0 / lh[3]));
-                    cFbGain = cFb * Quad::Of(static_cast<float>(lh[0]), static_cast<float>(lh[1]),
-                        static_cast<float>(lh[2]), static_cast<float>(lh[3]));
-                }
-            }
-            for (std::size_t slot = 0; slot < 3; ++slot)
-            {
-                const std::size_t pt = fullNodes[slot];
-                const Quad omQuad = allConstOmega ? cOm : resolveQuadOmegaAt(pt);
-                bool anyFb = cHasFb;
-                const Quad fbQuad = allConstFeedback ? cFb : resolveQuadFeedback(pt, anyFb);
-                const Quad runH = allConstHeadroom ? cRunH : resolveQuadHeadroom(pt);
-                const Quad curInvH = allConstHeadroom ? cInvH : (Quad::Splat(1.0f) / runH);
-                hasFb[slot] = anyFb;
-                invH[slot] = curInvH;
-                if (anyFb)
-                {
-                    if (allConstHeadroom && allConstFeedback)
-                    {
-                        invLoopH[slot] = cInvLoopH;
-                        fbGain[slot] = cFbGain;
-                    }
-                    else if (allFollowHeadroom)
-                    {
-                        invLoopH[slot] = curInvH * Quad::Splat(invResRatioF);
-                        fbGain[slot] = fbQuad * (runH * Quad::Splat(resRatioF));
-                    }
-                    else
-                    {
-                        std::array<double, 4> lh {};
-                        for (std::size_t lane = 0; lane < 4; ++lane)
-                            lh[lane] = cascades[lane]->resonanceHeadroomFollowsStage
-                                ? resonanceHeadroomFor(static_cast<double>(runH[static_cast<int>(lane)]))
-                                : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
-                        invLoopH[slot] = Quad::Of(static_cast<float>(1.0 / lh[0]), static_cast<float>(1.0 / lh[1]),
-                            static_cast<float>(1.0 / lh[2]), static_cast<float>(1.0 / lh[3]));
-                        fbGain[slot] = fbQuad * Quad::Of(static_cast<float>(lh[0]), static_cast<float>(lh[1]),
-                            static_cast<float>(lh[2]), static_cast<float>(lh[3]));
-                    }
-                }
-                const Quad omRunH = omQuad * runH;
-                for (std::size_t s = 0; s < 4; ++s)
-                    stageGain[slot][s] = omRunH * stageScale[s];
-            }
-            const QuadState origin = state;
-            const QuadState k1 = settled_quad::evalDerivativePreGain(
-                origin, h0Quad, hasFb[0], fbGain[0],
-                invLoopH[0], invH[0], stageGain[0], offsetAtNode(0u),
-                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-            const QuadState& midOff = offsetAtNode(3u);
-            const QuadState k2 = settled_quad::evalDerivativePreGain(
-                settled_quad::advanceOne(origin, k1, 0.5f), midQuad, hasFb[1], fbGain[1],
-                invLoopH[1], invH[1], stageGain[1], midOff,
-                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-            const QuadState k3 = settled_quad::evalDerivativePreGain(
-                settled_quad::advanceOne(origin, k2, 0.5f), midQuad, hasFb[1], fbGain[1],
-                invLoopH[1], invH[1], stageGain[1], midOff,
-                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-            const QuadState k4 = settled_quad::evalDerivativePreGain(
-                settled_quad::advanceOne(origin, k3, 1.0f), inQuad, hasFb[2], fbGain[2],
-                invLoopH[2], invH[2], stageGain[2], offsetAtNode(6u),
-                resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-            state = settled_quad::finishRk4(origin, k1, k2, k3, k4, 1.0f);
-        }
-    }
-    else
-    {
-        static constexpr std::array<std::size_t, 5> halfNodes { 0u, 2u, 3u, 5u, 6u };
-        const auto reconstructDrive = [&](double w0, double w1, double w2, double w3) noexcept {
-            return Quad::Of(
-                static_cast<float>(w0 * metas[0].input + w1 * cascades[0]->inputHistory[0]
-                    + w2 * cascades[0]->inputHistory[1] + w3 * cascades[0]->inputHistory[2]),
-                static_cast<float>(w0 * metas[1].input + w1 * cascades[1]->inputHistory[0]
-                    + w2 * cascades[1]->inputHistory[1] + w3 * cascades[1]->inputHistory[2]),
-                static_cast<float>(w0 * metas[2].input + w1 * cascades[2]->inputHistory[0]
-                    + w2 * cascades[2]->inputHistory[1] + w3 * cascades[2]->inputHistory[2]),
-                static_cast<float>(w0 * metas[3].input + w1 * cascades[3]->inputHistory[0]
-                    + w2 * cascades[3]->inputHistory[1] + w3 * cascades[3]->inputHistory[2]));
-        };
-        const std::array<Quad, 5> drives {
-            h0Quad,
-            reconstructDrive(0.1171875, 1.0546875, -0.2109375, 0.0390625),
-            midQuad,
-            reconstructDrive(0.6015625, 0.6015625, -0.2578125, 0.0546875),
-            inQuad
-        };
-        Quad cRunH {}, cInvH {}, cInvLoopH {}, cFbGain {}, cOm {}, cFb {};
-        bool cHasFb = false;
-        if (allConstOmega) cOm = resolveQuadOmegaAt(0u);
-        if (allConstFeedback) cFb = resolveQuadFeedback(0u, cHasFb);
-        if (allConstHeadroom)
-        {
-            cRunH = resolveQuadHeadroom(0u);
-            cInvH = Quad::Splat(1.0f) / cRunH;
-        }
-        if (allConstHeadroom && allConstFeedback && cHasFb)
-        {
-            if (allFollowHeadroom)
-            {
-                cInvLoopH = cInvH * Quad::Splat(invResRatioF);
-                cFbGain = cFb * (cRunH * Quad::Splat(resRatioF));
-            }
-            else
-            {
-                std::array<double, 4> lh {};
-                for (std::size_t lane = 0; lane < 4; ++lane)
-                    lh[lane] = cascades[lane]->resonanceHeadroomFollowsStage
-                        ? resonanceHeadroomFor(static_cast<double>(cRunH[static_cast<int>(lane)]))
-                        : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
-                cInvLoopH = Quad::Of(static_cast<float>(1.0 / lh[0]), static_cast<float>(1.0 / lh[1]),
-                    static_cast<float>(1.0 / lh[2]), static_cast<float>(1.0 / lh[3]));
-                cFbGain = cFb * Quad::Of(static_cast<float>(lh[0]), static_cast<float>(lh[1]),
-                    static_cast<float>(lh[2]), static_cast<float>(lh[3]));
-            }
-        }
-        if (allConstHeadroom && allConstFeedback)
-        {
-            const QuadState baseGain {
-                stageScale[0] * cRunH, stageScale[1] * cRunH,
-                stageScale[2] * cRunH, stageScale[3] * cRunH
-            };
-            const auto advanceHalf = [&](std::size_t start, std::size_t middle,
-                                         std::size_t end) noexcept {
-                const QuadState origin = state;
-                const QuadState k1 = settled_quad::evalDerivativeBaseGain(
-                    origin, drives[start], cHasFb, cFbGain,
-                    cInvLoopH, cInvH, baseGain, resolveQuadOmegaAt(halfNodes[start]),
-                    offsetAtNode(halfNodes[start]), resonanceCompensation, resonanceOffset,
-                    applyEarlyEffect, earlyAmount);
-                const Quad midOm = resolveQuadOmegaAt(halfNodes[middle]);
-                const QuadState& midOff = offsetAtNode(halfNodes[middle]);
-                const QuadState k2 = settled_quad::evalDerivativeBaseGain(
-                    settled_quad::advanceOne(origin, k1, 0.25f), drives[middle], cHasFb, cFbGain,
-                    cInvLoopH, cInvH, baseGain, midOm, midOff,
-                    resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-                const QuadState k3 = settled_quad::evalDerivativeBaseGain(
-                    settled_quad::advanceOne(origin, k2, 0.25f), drives[middle], cHasFb, cFbGain,
-                    cInvLoopH, cInvH, baseGain, midOm, midOff,
-                    resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-                const QuadState k4 = settled_quad::evalDerivativeBaseGain(
-                    settled_quad::advanceOne(origin, k3, 0.5f), drives[end], cHasFb, cFbGain,
-                    cInvLoopH, cInvH, baseGain, resolveQuadOmegaAt(halfNodes[end]),
-                    offsetAtNode(halfNodes[end]), resonanceCompensation, resonanceOffset,
-                    applyEarlyEffect, earlyAmount);
-                state = settled_quad::finishRk4(origin, k1, k2, k3, k4, 0.5f);
-            };
-            advanceHalf(0u, 1u, 2u);
-            advanceHalf(2u, 3u, 4u);
-        }
-        else
-        {
-            std::array<bool, 5> hasFb {};
-            std::array<Quad, 5> fbGain {}, invLoopH {}, invH {};
-            std::array<QuadState, 5> stageGain {};
-            for (std::size_t slot = 0; slot < 5; ++slot)
-            {
-                const std::size_t pt = halfNodes[slot];
-                const Quad omQuad = allConstOmega ? cOm : resolveQuadOmegaAt(pt);
-                bool anyFb = cHasFb;
-                const Quad fbQuad = allConstFeedback ? cFb : resolveQuadFeedback(pt, anyFb);
-                const Quad runH = allConstHeadroom ? cRunH : resolveQuadHeadroom(pt);
-                const Quad curInvH = allConstHeadroom ? cInvH : (Quad::Splat(1.0f) / runH);
-                hasFb[slot] = anyFb;
-                invH[slot] = curInvH;
-                if (anyFb)
-                {
-                    if (allConstHeadroom && allConstFeedback)
-                    {
-                        invLoopH[slot] = cInvLoopH;
-                        fbGain[slot] = cFbGain;
-                    }
-                    else if (allFollowHeadroom)
-                    {
-                        invLoopH[slot] = curInvH * Quad::Splat(invResRatioF);
-                        fbGain[slot] = fbQuad * (runH * Quad::Splat(resRatioF));
-                    }
-                    else
-                    {
-                        std::array<double, 4> lh {};
-                        for (std::size_t lane = 0; lane < 4; ++lane)
-                            lh[lane] = cascades[lane]->resonanceHeadroomFollowsStage
-                                ? resonanceHeadroomFor(static_cast<double>(runH[static_cast<int>(lane)]))
-                                : static_cast<double>(VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
-                        invLoopH[slot] = Quad::Of(static_cast<float>(1.0 / lh[0]), static_cast<float>(1.0 / lh[1]),
-                            static_cast<float>(1.0 / lh[2]), static_cast<float>(1.0 / lh[3]));
-                        fbGain[slot] = fbQuad * Quad::Of(static_cast<float>(lh[0]), static_cast<float>(lh[1]),
-                            static_cast<float>(lh[2]), static_cast<float>(lh[3]));
-                    }
-                }
-                const Quad omRunH = omQuad * runH;
-                for (std::size_t s = 0; s < 4; ++s)
-                    stageGain[slot][s] = omRunH * stageScale[s];
-            }
-            const auto advanceHalf = [&](std::size_t start, std::size_t middle,
-                                         std::size_t end) noexcept {
-                const QuadState origin = state;
-                const QuadState k1 = settled_quad::evalDerivativePreGain(
-                    origin, drives[start], hasFb[start], fbGain[start],
-                    invLoopH[start], invH[start], stageGain[start],
-                    offsetAtNode(halfNodes[start]), resonanceCompensation, resonanceOffset,
-                    applyEarlyEffect, earlyAmount);
-                const QuadState& midOff = offsetAtNode(halfNodes[middle]);
-                const QuadState k2 = settled_quad::evalDerivativePreGain(
-                    settled_quad::advanceOne(origin, k1, 0.25f), drives[middle], hasFb[middle], fbGain[middle],
-                    invLoopH[middle], invH[middle], stageGain[middle], midOff,
-                    resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-                const QuadState k3 = settled_quad::evalDerivativePreGain(
-                    settled_quad::advanceOne(origin, k2, 0.25f), drives[middle], hasFb[middle], fbGain[middle],
-                    invLoopH[middle], invH[middle], stageGain[middle], midOff,
-                    resonanceCompensation, resonanceOffset, applyEarlyEffect, earlyAmount);
-                const QuadState k4 = settled_quad::evalDerivativePreGain(
-                    settled_quad::advanceOne(origin, k3, 0.5f), drives[end], hasFb[end], fbGain[end],
-                    invLoopH[end], invH[end], stageGain[end],
-                    offsetAtNode(halfNodes[end]), resonanceCompensation, resonanceOffset,
-                    applyEarlyEffect, earlyAmount);
-                state = settled_quad::finishRk4(origin, k1, k2, k3, k4, 0.5f);
-            };
-            advanceHalf(0u, 1u, 2u);
-            advanceHalf(2u, 3u, 4u);
-        }
-    }
-
-    for (std::size_t stage = 0; stage < 4; ++stage)
-        for (std::size_t lane = 0; lane < 4; ++lane)
-            cascades[lane]->state[stage] = static_cast<double>(state[stage][static_cast<int>(lane)]);
-    for (std::size_t lane = 0; lane < 4; ++lane)
-        Ota::finishSettledLane(*cascades[lane], metas[lane], outputs[lane]);
-    return true;
-}
-
 bool YouKnowEngine::OtaCascade::tryProcessSettledQuad(
     const std::array<OtaCascade*, 4>& cascades,
     const std::array<float, 4>& inputs,
@@ -6874,17 +6305,14 @@ bool YouKnowEngine::OtaCascade::tryProcessSettledQuad(
                 feedbacks[lane], headrooms[lane], traj, earlyCeiling, metas[lane]))
             return false;
     }
-    const Tableau sharedTableau = metas[0].tableau;
-    if (metas[1].tableau != sharedTableau
-        || metas[2].tableau != sharedTableau
-        || metas[3].tableau != sharedTableau)
+    if (metas[0].tableau != Tableau::MersonHalf
+        || metas[1].tableau != Tableau::MersonHalf
+        || metas[2].tableau != Tableau::MersonHalf
+        || metas[3].tableau != Tableau::MersonHalf)
         return false;
 
-    if (sharedTableau == Tableau::MersonHalf)
-        return runSettledMersonQuad(
-            cascades, metas, applyEarlyEffect, earlyAmount, outputs, trajectories);
-    return runSettledRk4Quad(
-        cascades, metas, sharedTableau, applyEarlyEffect, earlyAmount, outputs, trajectories);
+    return runSettledMersonQuad(
+        cascades, metas, applyEarlyEffect, earlyAmount, outputs, trajectories);
 }
 
 YOUKNOW_MERSON_NOINLINE
@@ -13893,8 +13321,10 @@ float YouKnowEngine::applyVoiceFilterShotNoise(
                 const Double2 scaled = v * double2Splat(-(4.0 / 27.0));
                 const Double2 poly = v * double2MulAdd(double2Splat(1.0), scaled, v);
                 return protocodus::dsp::math::SelectGreater(
-                    double2Splat(1.5), protocodus::dsp::math::Abs(v),
-                    poly, protocodus::dsp::math::Copysign(double2Splat(1.0), v));
+                    protocodus::dsp::math::Abs(v),
+                    double2Splat(1.5),
+                    protocodus::dsp::math::Copysign(double2Splat(1.0), v),
+                    poly);
             };
             double2Store(earlyYs.data(), cubicEarly2(double2Load(earlyArgs.data())));
             double2Store(earlyYs.data() + 2, cubicEarly2(double2Load(earlyArgs.data() + 2)));
@@ -14654,146 +14084,6 @@ void YouKnowEngine::restVoiceFilterIslandPair(
     finishRest(second, secondFrame, filtered1);
 }
 
-void YouKnowEngine::restVoiceFilterIslandQuad(
-    const std::array<Voice*, 4>& voices,
-    const std::array<const VoiceFilterFrame*, 4>& frames) noexcept
-{
-    const auto& parameters = activeParameters_;
-    const int factor = voiceVcaAntialiasKernel_.factor;
-    const bool johnson = parameters.enableCardJohnsonFloor;
-
-    const auto prepareRest = [&](Voice& voice, const VoiceFilterFrame& frame) noexcept -> float {
-        const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
-        if (!voice.islandResting)
-        {
-            voice.filter.retime(1.0f, static_cast<float>(factor));
-            const float amount = parameters.enableVcfStageOffsets
-                               ? parameters.calibration : 0.0f;
-            const float resonanceAmount = parameters.enableResonanceOtaOffset
-                                        ? parameters.calibration : 0.0f;
-            const float resonanceOffsetScale =
-                parameters.useBa662AResonanceOffsetEstimate
-                    ? 0.000250f / 0.0015f : 1.0f;
-            voice.filter.resonanceOffsetVolts = card.resonanceOtaOffset
-                * VoicedResonanceCompatibilityProfile::loopDividerRatio
-                * resonanceAmount * resonanceOffsetScale;
-            for (std::size_t stage = 0; stage < 4; ++stage)
-            {
-                voice.filter.offsetVoltage[stage] =
-                    card.vcfStageOffsets[stage] / stageAttenuation * amount;
-                voice.filter.gScale[stage] =
-                    1.0f + card.vcfStageGErrors[stage] * vcfStageCapacitorTolerance
-                               * amount;
-            }
-            voice.islandResting = true;
-        }
-        std::array<double, 4> stageNoise {};
-        float input = frame.input;
-        const std::size_t draws = johnson ? 4u : 1u;
-        for (std::size_t stage = 0; stage < draws; ++stage)
-        {
-            const double white = voice.noiseRandom.Bipolar() * noiseRateScale_;
-            if (johnson) stageNoise[stage] = white * filterNoiseVoltsDerived * card.johnsonTemperatureScale;
-            else input += static_cast<float>(white * filterNoiseVoltsVoiced);
-        }
-        if (factor > 1)
-            voice.noiseRandom.Skip(static_cast<std::uint64_t>(factor - 1) * draws);
-        if (parameters.enableOtaShotNoise)
-        {
-            voice.filterShotRandom.skip(static_cast<std::uint64_t>(4 * factor));
-            voice.vcaShotRandom.skip(static_cast<std::uint64_t>(factor));
-        }
-        if (voice.energy != 0.0f)
-        {
-            for (int phase = 0; phase < factor; ++phase)
-            {
-                voice.energy += voiceIslandEnergyFollower_ * (0.0f - voice.energy);
-                voice.energy = protocodus::dsp::math::FlushDenormal(voice.energy);
-            }
-        }
-        voice.filter.setStageNoise(stageNoise);
-        return input;
-    };
-
-    std::array<OtaCascade*, 4> cascades {};
-    std::array<float, 4> inputs {};
-    std::array<float, 4> omegaSteps {};
-    std::array<float, 4> feedbacks {};
-    std::array<float, 4> headrooms {};
-    std::array<const OtaCascade::ControlTrajectory*, 4> trajectories {};
-    for (std::size_t lane = 0; lane < 4; ++lane)
-    {
-        cascades[lane] = &voices[lane]->filter;
-        inputs[lane] = prepareRest(*voices[lane], *frames[lane]);
-        omegaSteps[lane] = frames[lane]->omegaStep;
-        feedbacks[lane] = voices[lane]->feedback;
-        headrooms[lane] = frames[lane]->headroom;
-        trajectories[lane] = frames[lane]->hasTrajectory ? &frames[lane]->trajectory : nullptr;
-    }
-
-    std::array<float, 4> filtered {};
-    bool processed = false;
-#if !defined(YOUKNOW_WORK_AUDIT)
-    if (useCubicEarly_
-        && parameters.enableVcfEarlyEffect
-        && parameters.vcfTanhMode == VcfTanhMode::PolyZoned
-        && parameters.vcfSolverMode == VcfSolverMode::Rk4Single)
-    {
-        processed = OtaCascade::tryProcessSettledQuad(
-            cascades, inputs, omegaSteps, feedbacks, headrooms,
-            parameters.enableVcfEarlyEffect, parameters.calibration,
-            filtered, &trajectories);
-    }
-#endif
-    if (!processed)
-    {
-        const auto finishFallbackPair = [&](std::size_t a, std::size_t b) noexcept {
-            bool pairOk = false;
-#if !defined(YOUKNOW_WORK_AUDIT)
-            if (useCubicEarly_
-                && parameters.vcfTanhMode == VcfTanhMode::PolyZoned
-                && parameters.vcfSolverMode == VcfSolverMode::Rk4Single)
-            {
-                pairOk = OtaCascade::tryProcessSettledPair(
-                    *cascades[a], inputs[a], omegaSteps[a], feedbacks[a], headrooms[a],
-                    *cascades[b], inputs[b], omegaSteps[b], feedbacks[b], headrooms[b],
-                    parameters.enableVcfEarlyEffect, parameters.calibration,
-                    filtered[a], filtered[b], trajectories[a], trajectories[b]);
-            }
-#endif
-            if (!pairOk)
-            {
-                for (const std::size_t lane : { a, b })
-                {
-                    filtered[lane] = useCubicEarly_
-                        ? cascades[lane]->process<true>(inputs[lane], omegaSteps[lane], feedbacks[lane],
-                            headrooms[lane], parameters.enableVcfEarlyEffect, parameters.calibration,
-                            trajectories[lane], parameters.vcfTanhMode, parameters.vcfSolverMode)
-                        : cascades[lane]->process<false>(inputs[lane], omegaSteps[lane], feedbacks[lane],
-                            headrooms[lane], parameters.enableVcfEarlyEffect, parameters.calibration,
-                            trajectories[lane], parameters.vcfTanhMode, parameters.vcfSolverMode);
-                }
-            }
-        };
-        finishFallbackPair(0u, 1u);
-        finishFallbackPair(2u, 3u);
-    }
-
-    for (std::size_t lane = 0; lane < 4; ++lane)
-    {
-        auto& voice = *voices[lane];
-        const auto& frame = *frames[lane];
-        const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
-        voice.vcaInputVolts = voice.vcaInputCoupling.process(
-            filtered[lane], card.vcaInputCouplingG, 0.0f, 1.0f);
-        voice.islandLastInput = frame.input;
-        voice.islandPreviousOmega = frame.omegaStep;
-        voice.islandPreviousFeedback = voice.feedback;
-        voice.islandPreviousHeadroom = frame.headroom;
-        voice.islandBaseRate = oversampledRate_;
-    }
-}
-
 std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
     Voice& first, const VoiceFilterFrame& firstFrame,
     Voice& second, const VoiceFilterFrame& secondFrame) noexcept
@@ -15275,38 +14565,41 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
         g1[lane] = aaLane.gains[static_cast<std::size_t>((aaLane.inputWrite - lookBack + 1 + VoiceVcaAntialias::inputRingSize) & inputMask)];
     }
 
-    std::array<std::array<float, VoiceVcaAntialias::maximumFactor>, 4> reconstructed {};
+    std::array<std::array<double, VoiceVcaAntialias::maximumFactor>, 4> reconstructed {};
     const auto reconstruct = [&](auto phaseCount) noexcept {
-        using QuadF = protocodus::dsp::math::Float4;
         constexpr int phases = decltype(phaseCount)::value;
-        std::array<std::array<QuadF, 4>, phases> partial {};
+        std::array<std::array<Double2, 4>, phases> partial01 {};
+        std::array<std::array<Double2, 4>, phases> partial23 {};
         for (int tap = 0; tap < VoiceVcaAntialias::delaySamples; tap += 4)
             for (int lane = 0; lane < 4; ++lane)
             {
                 const int offset = -(tap + lane);
-                const QuadF sample = QuadF::Of(
-                    static_cast<float>(recent[0][offset]),
-                    static_cast<float>(recent[1][offset]),
-                    static_cast<float>(recent[2][offset]),
-                    static_cast<float>(recent[3][offset]));
+                const Double2 s01 = double2Pack(recent[0][offset], recent[1][offset]);
+                const Double2 s23 = double2Pack(recent[2][offset], recent[3][offset]);
                 for (int phase = 0; phase < phases; ++phase)
                 {
-                    const QuadF w = QuadF::Splat(static_cast<float>(
-                        k.interpolation[static_cast<std::size_t>(phase + 1)][static_cast<std::size_t>(tap + lane)]));
-                    partial[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)]
-                        = protocodus::dsp::math::MulAdd(
-                            partial[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)],
-                            w, sample);
+                    const Double2 w = double2Splat(
+                        k.interpolation[static_cast<std::size_t>(phase + 1)][static_cast<std::size_t>(tap + lane)]);
+                    partial01[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)]
+                        = double2MulAdd(
+                            partial01[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)],
+                            w, s01);
+                    partial23[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)]
+                        = double2MulAdd(
+                            partial23[static_cast<std::size_t>(phase)][static_cast<std::size_t>(lane)],
+                            w, s23);
                 }
             }
         for (int phase = 0; phase < phases; ++phase)
         {
-            const auto& sum = partial[static_cast<std::size_t>(phase)];
-            const QuadF total = (sum[0] + sum[1]) + (sum[2] + sum[3]);
-            reconstructed[0][static_cast<std::size_t>(phase + 1)] = total[0];
-            reconstructed[1][static_cast<std::size_t>(phase + 1)] = total[1];
-            reconstructed[2][static_cast<std::size_t>(phase + 1)] = total[2];
-            reconstructed[3][static_cast<std::size_t>(phase + 1)] = total[3];
+            const auto& sum01 = partial01[static_cast<std::size_t>(phase)];
+            const auto& sum23 = partial23[static_cast<std::size_t>(phase)];
+            const Double2 total01 = (sum01[0] + sum01[1]) + (sum01[2] + sum01[3]);
+            const Double2 total23 = (sum23[0] + sum23[1]) + (sum23[2] + sum23[3]);
+            reconstructed[0][static_cast<std::size_t>(phase + 1)] = double2Low(total01);
+            reconstructed[1][static_cast<std::size_t>(phase + 1)] = double2High(total01);
+            reconstructed[2][static_cast<std::size_t>(phase + 1)] = double2Low(total23);
+            reconstructed[3][static_cast<std::size_t>(phase + 1)] = double2High(total23);
         }
     };
     if (factor == 4)
@@ -15749,24 +15042,24 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
         if (phase == 0 && (aa[0]->zeroLocalOutputs < k.taps || aa[1]->zeroLocalOutputs < k.taps
                            || aa[2]->zeroLocalOutputs < k.taps || aa[3]->zeroLocalOutputs < k.taps))
         {
-            using QuadF = protocodus::dsp::math::Float4;
             const int centre = (k.taps - 1) / 2;
             const double* const out0 = aa[0]->outputs.data() + aa[0]->outputWrite + VoiceVcaAntialias::outputRingSize;
             const double* const out1 = aa[1]->outputs.data() + aa[1]->outputWrite + VoiceVcaAntialias::outputRingSize;
             const double* const out2 = aa[2]->outputs.data() + aa[2]->outputWrite + VoiceVcaAntialias::outputRingSize;
             const double* const out3 = aa[3]->outputs.data() + aa[3]->outputWrite + VoiceVcaAntialias::outputRingSize;
-            std::array<QuadF, 4> partial {};
+            std::array<Double2, 4> partial01 {};
+            std::array<Double2, 4> partial23 {};
             const auto accumPairTerm = [&](int index, int lane) noexcept {
                 const auto& pair = k.pairs[static_cast<std::size_t>(index)];
-                const QuadF w = QuadF::Splat(static_cast<float>(pair.weight));
-                const QuadF a = QuadF::Of(
-                    static_cast<float>(out0[-pair.tap]), static_cast<float>(out1[-pair.tap]),
-                    static_cast<float>(out2[-pair.tap]), static_cast<float>(out3[-pair.tap]));
-                const QuadF b = QuadF::Of(
-                    static_cast<float>(out0[-pair.opposite]), static_cast<float>(out1[-pair.opposite]),
-                    static_cast<float>(out2[-pair.opposite]), static_cast<float>(out3[-pair.opposite]));
-                partial[static_cast<std::size_t>(lane)] = protocodus::dsp::math::MulAdd(
-                    partial[static_cast<std::size_t>(lane)], w, a + b);
+                const Double2 w = double2Splat(pair.weight);
+                const Double2 a01 = double2Pack(out0[-pair.tap], out1[-pair.tap]);
+                const Double2 b01 = double2Pack(out0[-pair.opposite], out1[-pair.opposite]);
+                partial01[static_cast<std::size_t>(lane)] = double2MulAdd(
+                    partial01[static_cast<std::size_t>(lane)], w, a01 + b01);
+                const Double2 a23 = double2Pack(out2[-pair.tap], out3[-pair.tap]);
+                const Double2 b23 = double2Pack(out2[-pair.opposite], out3[-pair.opposite]);
+                partial23[static_cast<std::size_t>(lane)] = double2MulAdd(
+                    partial23[static_cast<std::size_t>(lane)], w, a23 + b23);
             };
             int index = 0;
             for (; index + 4 <= k.pairCount; index += 4)
@@ -15774,16 +15067,17 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
                     accumPairTerm(index + lane, lane);
             for (; index < k.pairCount; ++index)
                 accumPairTerm(index, 0);
-            const QuadF cw = QuadF::Splat(static_cast<float>(k.decimation[static_cast<std::size_t>(centre)]));
-            const QuadF centreVec = QuadF::Of(
-                static_cast<float>(out0[-centre]), static_cast<float>(out1[-centre]),
-                static_cast<float>(out2[-centre]), static_cast<float>(out3[-centre]));
-            const QuadF y = protocodus::dsp::math::MulAdd(
-                (partial[0] + partial[1]) + (partial[2] + partial[3]), cw, centreVec);
-            results[0] = y[0];
-            results[1] = y[1];
-            results[2] = y[2];
-            results[3] = y[3];
+            const Double2 cw = double2Splat(k.decimation[static_cast<std::size_t>(centre)]);
+            const Double2 y01 = double2MulAdd(
+                (partial01[0] + partial01[1]) + (partial01[2] + partial01[3]),
+                cw, double2Pack(out0[-centre], out1[-centre]));
+            const Double2 y23 = double2MulAdd(
+                (partial23[0] + partial23[1]) + (partial23[2] + partial23[3]),
+                cw, double2Pack(out2[-centre], out3[-centre]));
+            results[0] = static_cast<float>(double2Low(y01));
+            results[1] = static_cast<float>(double2High(y01));
+            results[2] = static_cast<float>(double2Low(y23));
+            results[3] = static_cast<float>(double2High(y23));
         }
 
         for (std::size_t lane = 0; lane < 4; ++lane)
@@ -15956,14 +15250,6 @@ std::array<float, 4> YouKnowEngine::renderVoiceQuad(
             anyResting = anyResting || rest;
         }
 #if !defined(YOUKNOW_WORK_AUDIT)
-        if (allNeedFilter && resting[0] && resting[1] && resting[2] && resting[3])
-        {
-            const std::array<const VoiceFilterFrame*, 4> framePtrs {
-                &frames[0], &frames[1], &frames[2], &frames[3]
-            };
-            restVoiceFilterIslandQuad(voices, framePtrs);
-            return { 0.0f, 0.0f, 0.0f, 0.0f };
-        }
         if (allNeedFilter && !anyResting && parameters.enableVcfEarlyEffect)
         {
             for (std::size_t lane = 0; lane < 4; ++lane)
@@ -16851,6 +16137,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     programDcoCount(voice, count, voice.dcoResetPending);
                     voice.dcoResetPending = false;
                 }
+                liveSlots = computeLiveSlots();
             }
 
             const auto& writes = converterWriteOrder();
@@ -17377,20 +16664,6 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                         int inactiveIndex = 0;
                         if (coupledMixerEnabled_ || voiceFilterRateIslandEnabled())
                         {
-                            if (parameters.enableVcfEarlyEffect)
-                            {
-                                while (inactiveIndex + 4 <= inactiveCount)
-                                {
-                                    const std::array<Voice*, 4> group {
-                                        inactiveCards[static_cast<std::size_t>(inactiveIndex)],
-                                        inactiveCards[static_cast<std::size_t>(inactiveIndex + 1)],
-                                        inactiveCards[static_cast<std::size_t>(inactiveIndex + 2)],
-                                        inactiveCards[static_cast<std::size_t>(inactiveIndex + 3)]
-                                    };
-                                    (void) renderVoiceQuad(group, parameters, noiseSample);
-                                    inactiveIndex += 4;
-                                }
-                            }
                             while (inactiveIndex + 2 <= inactiveCount)
                             {
                                 (void) renderVoicePair(
@@ -17499,6 +16772,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     programDcoCount(voice, count, voice.dcoResetPending);
                     voice.dcoResetPending = false;
                 }
+                liveSlots = computeLiveSlots();
             }
 
             // One high-pass, on the summed voices. The schematic carries a

@@ -4343,6 +4343,7 @@ void Chorus::processImpl(float input, ChorusMode mode, float noiseScale,
                                           : muteDriveConductingNodeRestVolts();
         muteDriveHoldVolts_ = muteDriveHoldRestVolts(muteDriveNodeVolts_);
         muteDriveMuted_ = commandMute;
+        wetGateCacheValid_ = false;
         if (nextClockMuteEnabled)
         {
             // D3 is reverse biased at both settled command states.
@@ -4381,6 +4382,7 @@ void Chorus::processImpl(float input, ChorusMode mode, float noiseScale,
     else
     {
         muteDriveMuted_ = commandMute;
+        wetGateCacheValid_ = false;
     }
     if (finiteMuteDriveEnabled_)
         wetGain_ = wetTarget; // physical channel trajectory already continuous

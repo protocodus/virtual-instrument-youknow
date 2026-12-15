@@ -656,4 +656,25 @@ void costs(){for(int voices:{6,16})for(int q:{1,4}){
         <<" s / .4 s audio (ratio "<<after/before<<")\n";
 }}
 }
-int main(){try{randomChecks();sparseCovarianceExactParity();sharedPositiveCovarianceParity();currentAndCovariance();sparseDiffusion();filterPsd();highCutoffVariance();vcaChecks();lifecycle();frameFactorReuse();costs();}catch(const std::exception&e){guardAllocation=false;std::cerr<<e.what()<<'\n';return 1;}return 0;}
+void fastCovarianceMatchesReference() {
+    double worst=0;
+    for(double scale:{.0001,.0625,.125,.5,1.,3.})for(double k:{0.,2.5,4.504,8.})for(double floor:{1.,1e-2,1e-4}) {
+        Matrix a{};Vector d{};
+        for(int i=0;i<4;++i){
+            const double spread=std::array<double,4>{.95,1.05,.8,1.2}[i];
+            a[i][i]=-scale*spread;
+            a[i][(i+3)&3]=scale*spread*(i==0?-k:1);
+            d[i]=i==0?1:floor;
+        }
+        const auto expected=OtaShotNoise::cascadeCovariance(a,d);
+        const auto actual=OtaShotNoise::cascadeCovarianceFast(a,d);
+        const double rel=error(actual,expected);
+        worst=std::max(worst,rel);
+        require(rel<1e-11,"cascadeCovarianceFast diverged from cascadeCovariance");
+    }
+    Matrix zeroA{};for(int i=0;i<4;++i)zeroA[i][i]=-.1;
+    const auto zeroQ=OtaShotNoise::cascadeCovarianceFast(zeroA,{});
+    for(int i=0;i<4;++i)for(int j=0;j<4;++j)require(zeroQ[i][j]==0,"zero diffusion yielded non-zero covariance");
+    std::cout<<"cascadeCovarianceFast relative diff="<<worst<<'\n';
+}
+int main(){try{randomChecks();sparseCovarianceExactParity();sharedPositiveCovarianceParity();fastCovarianceMatchesReference();currentAndCovariance();sparseDiffusion();filterPsd();highCutoffVariance();vcaChecks();lifecycle();frameFactorReuse();costs();}catch(const std::exception&e){guardAllocation=false;std::cerr<<e.what()<<'\n';return 1;}return 0;}

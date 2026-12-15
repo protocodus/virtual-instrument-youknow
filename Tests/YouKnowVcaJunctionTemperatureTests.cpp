@@ -425,6 +425,56 @@ void checkChargeAndLifecycle()
         }
 }
 }
+void checkPairAndSixParity()
+{
+    using Circuit = youknow::VcaJunctionTemperatureCircuit;
+    const auto& circuit = Probe::circuit();
+    const std::array<double, 6> targets { 0.0, 0.15, 0.45, 0.80, 1.0, 0.0 };
+    const std::array<double, 6> celsius { 25.0, 31.5, 42.0, 50.25, 61.0, 27.3 };
+    std::array<double, 6> scalarCharges { 0.0, 0.4, 0.1, 0.9, 0.5, 0.8 };
+    auto pairCharges = scalarCharges;
+    auto sixCharges = scalarCharges;
+    std::array<Circuit::CurrentCache, 6> scalarCaches {}, pairCaches {}, sixCaches {};
+    const std::array<double, 4> stepSeconds { 1.0 / 48000.0, 1.0 / 96000.0, 0.0, 1.0 / 12000.0 };
+
+    for (double dt : stepSeconds)
+    {
+        for (int iter = 0; iter < 12; ++iter)
+        {
+            std::array<double, 6> scCtrl {}, scEmit {};
+            std::array<double, 6> prCtrl {}, prEmit {};
+            std::array<double, 6> sxCtrl {}, sxEmit {};
+            for (std::size_t i = 0; i < 6; ++i)
+                circuit.advanceAndSample(
+                    scalarCharges[i], targets[i], dt, celsius[i],
+                    scalarCaches[i], scCtrl[i], scEmit[i]);
+            for (std::size_t p = 0; p < 3; ++p)
+            {
+                const std::size_t i0 = 2 * p, i1 = i0 + 1;
+                circuit.advanceAndSamplePair(
+                    pairCharges[i0], targets[i0], celsius[i0], pairCaches[i0], prCtrl[i0], prEmit[i0],
+                    pairCharges[i1], targets[i1], celsius[i1], pairCaches[i1], prCtrl[i1], prEmit[i1],
+                    dt);
+            }
+            circuit.advanceAndSampleSix(
+                { &sixCharges[0], &sixCharges[1], &sixCharges[2], &sixCharges[3], &sixCharges[4], &sixCharges[5] },
+                targets, celsius,
+                { &sixCaches[0], &sixCaches[1], &sixCaches[2], &sixCaches[3], &sixCaches[4], &sixCaches[5] },
+                { &sxCtrl[0], &sxCtrl[1], &sxCtrl[2], &sxCtrl[3], &sxCtrl[4], &sxCtrl[5] },
+                { &sxEmit[0], &sxEmit[1], &sxEmit[2], &sxEmit[3], &sxEmit[4], &sxEmit[5] },
+                dt);
+            for (std::size_t i = 0; i < 6; ++i)
+            {
+                near(pairCharges[i], scalarCharges[i], 1e-12, "advanceAndSamplePair charge diverged");
+                near(prCtrl[i], scCtrl[i], 1e-12, "advanceAndSamplePair control diverged");
+                near(prEmit[i], scEmit[i], 1e-12, "advanceAndSamplePair emitter diverged");
+                near(sixCharges[i], scalarCharges[i], 1e-12, "advanceAndSampleSix charge diverged");
+                near(sxCtrl[i], scCtrl[i], 1e-12, "advanceAndSampleSix control diverged");
+                near(sxEmit[i], scEmit[i], 1e-12, "advanceAndSampleSix emitter diverged");
+            }
+        }
+    }
+}
 int main()
 {
     try
@@ -435,6 +485,7 @@ int main()
         checkPhysicalCapacitorTrajectory();
         checkFixedServiceAndPhysicalPair();
         checkChargeAndLifecycle();
+        checkPairAndSixParity();
         std::cout << "Voice VCA junction temperature checks passed\n";
         return 0;
     }

@@ -2646,6 +2646,155 @@ struct YouKnowTestAccess
         };
     }
 
+    static bool checkSettledQuadTrajectoryAndNan() noexcept
+    {
+        auto makeSettled = [](double stateVal, float omega) {
+            YouKnowEngine::OtaCascade c;
+            c.state = { stateVal, -0.5 * stateVal, 0.25 * stateVal, -0.1 * stateVal };
+            c.offsetVoltage = { 0.001f, -0.001f, 0.0005f, -0.0005f };
+            c.inputHistory = { 0.05, -0.02, 0.01 };
+            c.inputHistoryCount = 2;
+            c.gScale = { 1.02f, 0.98f, 1.01f, 0.99f };
+            c.previousOmegaStep = YouKnowEngine::OtaCascade::clampOmegaStep(omega);
+            c.previousFeedback = 5.5;
+            c.previousHeadroom = 0.36;
+            c.parameterHistoryPrimed = true;
+            return c;
+        };
+        const auto ptrs = [](auto& arr) {
+            return std::array<YouKnowEngine::OtaCascade*, 4> { &arr[0], &arr[1], &arr[2], &arr[3] };
+        };
+
+        // 1. MersonHalf with ControlTrajectory (mix of uniform and ramping nodes)
+        std::array<YouKnowEngine::OtaCascade::ControlTrajectory, 4> trajs {};
+        for (std::size_t lane = 0; lane < 4; ++lane)
+        {
+            const bool ramp = (lane % 2u) != 0u;
+            trajs[lane].uniformOmega = !ramp;
+            trajs[lane].uniformFeedback = !ramp;
+            trajs[lane].uniformHeadroom = (lane < 2u);
+            for (std::size_t pt = 0; pt < 7; ++pt)
+            {
+                const double t = YouKnowEngine::OtaCascade::controlNodePositions[pt];
+                trajs[lane].omegaStep[pt] = (2.05 + 0.05 * static_cast<double>(lane))
+                    + (ramp ? 0.12 * t : 0.0);
+                trajs[lane].feedback[pt] = 5.0 + 0.4 * static_cast<double>(lane)
+                    + (ramp ? 0.8 * t : 0.0);
+                trajs[lane].headroom[pt] = 0.32 + 0.02 * static_cast<double>(lane)
+                    + (!trajs[lane].uniformHeadroom ? 0.04 * t : 0.0);
+            }
+        }
+        std::array<YouKnowEngine::OtaCascade, 4> quad {
+            makeSettled(0.03, 2.05f), makeSettled(-0.04, 2.10f),
+            makeSettled(0.02, 2.15f), makeSettled(-0.01, 2.20f)
+        };
+        auto scalar = quad;
+        const std::array<float, 4> inputs { 0.04f, -0.05f, 0.03f, -0.02f };
+        const std::array<float, 4> omegaSteps {
+            static_cast<float>(trajs[0].omegaStep.back()),
+            static_cast<float>(trajs[1].omegaStep.back()),
+            static_cast<float>(trajs[2].omegaStep.back()),
+            static_cast<float>(trajs[3].omegaStep.back())
+        };
+        const std::array<float, 4> feedbacks {
+            static_cast<float>(trajs[0].feedback.back()),
+            static_cast<float>(trajs[1].feedback.back()),
+            static_cast<float>(trajs[2].feedback.back()),
+            static_cast<float>(trajs[3].feedback.back())
+        };
+        const std::array<float, 4> headrooms {
+            static_cast<float>(trajs[0].headroom.back()),
+            static_cast<float>(trajs[1].headroom.back()),
+            static_cast<float>(trajs[2].headroom.back()),
+            static_cast<float>(trajs[3].headroom.back())
+        };
+        const std::array<const YouKnowEngine::OtaCascade::ControlTrajectory*, 4> trajPtrs {
+            &trajs[0], &trajs[1], &trajs[2], &trajs[3]
+        };
+        std::array<float, 4> scalarOut {};
+        std::array<float, 4> quadOut {};
+        for (std::size_t lane = 0; lane < 4; ++lane)
+            scalarOut[lane] = scalar[lane].process<true>(
+                inputs[lane], omegaSteps[lane], feedbacks[lane], headrooms[lane],
+                true, 0.70f, trajPtrs[lane], VcfTanhMode::PolyZoned, VcfSolverMode::Rk4Single);
+        if (!YouKnowEngine::OtaCascade::tryProcessSettledQuad(
+                ptrs(quad), inputs, omegaSteps, feedbacks, headrooms,
+                true, 0.70f, quadOut, &trajPtrs))
+            return false;
+        for (std::size_t lane = 0; lane < 4; ++lane)
+        {
+            if (std::abs(quadOut[lane] - scalarOut[lane]) > 1.0e-5f)
+                return false;
+            for (std::size_t stage = 0; stage < 4; ++stage)
+                if (std::abs(quad[lane].state[stage] - scalar[lane].state[stage]) > 1.0e-5)
+                    return false;
+        }
+
+        // 2. Rk4Full and Rk4Half must be rejected atomically so RK4 stays FP64.
+        for (const float rk4Omega : { 0.35f, 1.35f })
+        {
+            std::array<YouKnowEngine::OtaCascade, 4> rk4 {
+                makeSettled(0.02, rk4Omega), makeSettled(-0.02, rk4Omega),
+                makeSettled(0.01, rk4Omega), makeSettled(-0.01, rk4Omega)
+            };
+            const auto rk4Before = rk4;
+            std::array<float, 4> rk4Out { 1.0f, 2.0f, 3.0f, 4.0f };
+            const auto rk4OutBefore = rk4Out;
+            if (YouKnowEngine::OtaCascade::tryProcessSettledQuad(
+                    ptrs(rk4), inputs, { rk4Omega, rk4Omega, rk4Omega, rk4Omega },
+                    { 2.0f, 2.0f, 2.0f, 2.0f }, headrooms, true, 0.70f, rk4Out, nullptr))
+                return false;
+            if (std::memcmp(rk4Out.data(), rk4OutBefore.data(), sizeof(rk4Out)) != 0)
+                return false;
+            for (std::size_t lane = 0; lane < 4; ++lane)
+                if (!sameOtaCascadeBits(rk4[lane], rk4Before[lane]))
+                    return false;
+        }
+
+        // 3. NaN propagation & reset in tryProcessSettledQuad and tryProcessSettledPair
+        // (via NaN stage/resonance offset so polyTanhQuad / cubicEarlyPair observe NaN).
+        const float quietNan = std::numeric_limits<float>::quiet_NaN();
+        std::array<YouKnowEngine::OtaCascade, 4> nanQuad {
+            makeSettled(0.02, 2.10f), makeSettled(-0.02, 2.10f),
+            makeSettled(0.03, 2.10f), makeSettled(-0.01, 2.10f)
+        };
+        nanQuad[1].offsetVoltage[0] = quietNan;
+        auto refClean = nanQuad[0];
+        const float cleanScalarOut = refClean.process<true>(
+            inputs[0], 2.10f, feedbacks[0], headrooms[0], true, 0.70f,
+            trajPtrs[0], VcfTanhMode::PolyZoned, VcfSolverMode::Rk4Single);
+        std::array<float, 4> nanQuadOut {};
+        if (!YouKnowEngine::OtaCascade::tryProcessSettledQuad(
+                ptrs(nanQuad), inputs,
+                { 2.10f, 2.10f, 2.10f, 2.10f }, feedbacks, headrooms,
+                true, 0.70f, nanQuadOut, &trajPtrs))
+            return false;
+        if (nanQuadOut[1] != 0.0f || nanQuad[1].state != std::array<double, 4> {})
+            return false;
+        if (!std::isfinite(nanQuadOut[0]) || std::abs(nanQuadOut[0] - cleanScalarOut) > 1.0e-5f)
+            return false;
+
+        auto pairA = makeSettled(0.02, 1.35f);
+        auto pairB = makeSettled(-0.03, 1.35f);
+        pairB.resonanceOffsetVolts = quietNan;
+        auto pairARef = pairA;
+        const float pairARefOut = pairARef.process<true>(
+            0.04f, 1.35f, 5.0f, 0.35f, true, 0.70f, nullptr,
+            VcfTanhMode::PolyZoned, VcfSolverMode::Rk4Single);
+        float outA = -1.0f, outB = -1.0f;
+        if (!YouKnowEngine::OtaCascade::tryProcessSettledPair(
+                pairA, 0.04f, 1.35f, 5.0f, 0.35f,
+                pairB, -0.02f, 1.35f, 5.0f, 0.35f,
+                true, 0.70f, outA, outB))
+            return false;
+        if (outB != 0.0f || pairB.state != std::array<double, 4> {})
+            return false;
+        if (std::memcmp(&outA, &pairARefOut, sizeof(outA)) != 0 || !sameOtaCascadeBits(pairA, pairARef))
+            return false;
+
+        return true;
+    }
+
     static OtaPairGuardComparison compareRejectedOtaPair(
         bool mixedTableaux) noexcept
     {
@@ -17222,6 +17371,8 @@ void testSettledRk4PairMatchesScalar()
            "leaving a Merson quad exceeded the 10 uV state fence");
     expect(quad.rejectionIsAtomic,
            "a rejected Merson quad changed a cascade or output sentinel");
+    expect(YouKnowTestAccess::checkSettledQuadTrajectoryAndNan(),
+           "tryProcessSettledQuad failed trajectory parity, RK4 rejection, or NaN propagation");
 
     for (const bool mixedTableaux : { false, true })
     {
