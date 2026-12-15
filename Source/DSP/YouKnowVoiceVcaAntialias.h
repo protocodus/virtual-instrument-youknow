@@ -2,6 +2,7 @@
 
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Oversampling/RateIsland.h"
 
 #include <array>
 #include <cstdint>
@@ -33,87 +34,28 @@ struct VoiceVcaAntialias
     static constexpr int maximumTaps = delaySamples * maximumFactor + 1;
     static constexpr int inputRingSize = 64;
     static constexpr int outputRingSize = 256;
-    struct Kernel
-    {
-        // opposite = taps-1-tap, stored so the decimation loops need not form it.
-        struct Pair {double weight {}; int tap {}; int opposite {};};
-        int factor {1};
-        int taps {1};
-        int pairCount {};
-        std::array<std::array<double, delaySamples + 1>, maximumFactor> interpolation {};
-        std::array<double, maximumTaps> decimation {};
-        std::array<Pair, maximumTaps / 2> pairs {};
-    };
+    using Kernel = protocodus::dsp::oversampling::RateIslandKernel<delaySamples, maximumFactor>;
 
     [[nodiscard]] static int factorForRate(double rate) noexcept
-    { return rate < 88200.0 ? 4 : rate < 176400.0 ? 2 : 1; }
+    {
+        return Kernel::FactorForRate(rate);
+    }
     // The halved law keeps a local grid of at least 88.2 kHz instead.
     [[nodiscard]] static int factorForRate(double rate, bool halved) noexcept
     {
-        const int full = factorForRate(rate);
-        return halved && full > 1 ? full / 2 : full;
+        return Kernel::FactorForRate(rate, halved);
     }
 
     [[nodiscard]] static Kernel prepare(double rate) noexcept
     {
-        return prepareFactor(factorForRate(rate));
+        return Kernel::Prepare(rate);
     }
 
     // The kernel depends only on its integer factor (1, 2 or 4); a caller
     // that selects a lower local rate than factorForRate prepares that one.
     [[nodiscard]] static Kernel prepareFactor(int factor) noexcept
     {
-        Kernel k;
-        k.factor = factor >= 4 ? 4 : factor >= 2 ? 2 : 1;
-        if (k.factor == 1) return k;
-        k.taps = delaySamples * k.factor + 1;
-        const int centre = (k.taps - 1) / 2;
-        constexpr double beta = 7.85726;
-        const double denominator = protocodus::dsp::math::BesselI0(beta);
-        std::array<double, maximumTaps> h {};
-        for (int tap = 0; tap <= centre; ++tap)
-        {
-            const int offset = tap - centre;
-            const double x = numbers::pi * offset / k.factor;
-            const double ideal = offset == 0 ? 1.0
-                : offset % k.factor == 0 ? 0.0 : protocodus::dsp::math::Sin(x) / x;
-            const double t = static_cast<double>(offset) / centre;
-            const double window = protocodus::dsp::math::BesselI0(
-                    beta * protocodus::dsp::math::Sqrt(
-                        protocodus::dsp::math::Max(0.0, 1.0 - t * t)))
-                / denominator;
-            h[static_cast<std::size_t>(tap)] = ideal * window;
-            h[static_cast<std::size_t>(k.taps - 1 - tap)] = ideal * window;
-        }
-        // Every reconstructed phase passes DC exactly. The phase-zero sinc
-        // is the unchanged delayed input. Decimation uses the same prototype
-        // divided by M, so interpolation images and new harmonics are removed.
-        for (int phase = 0; phase < k.factor; ++phase)
-        {
-            double sum = 0;
-            for (int tap = phase; tap < k.taps; tap += k.factor)
-                sum += h[static_cast<std::size_t>(tap)];
-            for (int tap = phase; tap < k.taps; tap += k.factor)
-            {
-                const double value = h[static_cast<std::size_t>(tap)] / sum;
-                k.interpolation[static_cast<std::size_t>(phase)]
-                    [static_cast<std::size_t>(tap / k.factor)] = value;
-                k.decimation[static_cast<std::size_t>(tap)] = value / k.factor;
-            }
-        }
-        // Keep the symmetric accumulation exact and skip analytic zeros
-        // without divisions/branches in the hot decimation loop.
-        for (int tap = 0; tap < centre; ++tap)
-        {
-            const int opposite = k.taps - 1 - tap;
-            const double weight = .5 * (k.decimation[static_cast<std::size_t>(tap)]
-                + k.decimation[static_cast<std::size_t>(opposite)]);
-            k.decimation[static_cast<std::size_t>(tap)] = weight;
-            k.decimation[static_cast<std::size_t>(opposite)] = weight;
-            if (weight != 0)
-                k.pairs[static_cast<std::size_t>(k.pairCount++)] = {weight, tap, opposite};
-        }
-        return k;
+        return Kernel::PrepareFactor(factor);
     }
 
     void reset() noexcept { *this = {}; }

@@ -49,10 +49,9 @@ struct ChorusRateIsland
     [[nodiscard]] static Kernel prepare(double parentRate, int globalFactor,
                                         bool halved = false, int minimumFactor = 1) noexcept
     {
-        // The qualified FIR depends only on its integer factor; these rates
-        // select the same normalized prototype without changing its cutoff.
-        const int factor=factorForRate(parentRate,globalFactor,halved,minimumFactor);
-        return VoiceVcaAntialias::prepare(factor==4?48000.0:factor==2?96000.0:192000.0);
+        // The qualified FIR depends only on its integer factor.
+        const int factor = factorForRate(parentRate, globalFactor, halved, minimumFactor);
+        return Kernel::PrepareFactor(factor);
     }
     struct Controls
     {

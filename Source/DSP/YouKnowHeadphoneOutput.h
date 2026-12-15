@@ -130,26 +130,28 @@ public:
         const double oun1 = finiteValue(rightOutputUnitNoise) ? rightOutputUnitNoise : 0.0;
         const double iun0 = finiteValue(leftIntrinsicUnitNoise) ? leftIntrinsicUnitNoise : 0.0;
         const double iun1 = finiteValue(rightIntrinsicUnitNoise) ? rightIntrinsicUnitNoise : 0.0;
-        const auto lowPass2 = [](Double2 x, Double2& s, Double2 g, Double2 denom) noexcept -> Double2 {
-            const Double2 delta = (x - s) * g / denom;
-            const Double2 out = s + delta;
-            s = out + delta;
-            return out;
-        };
         const Double2 input = double2Pack(in0, in1);
         const Double2 unitNoise = double2Pack(un0, un1);
-        const Double2 inG = double2Splat(inputG_);
-        const Double2 inDenom = double2Splat(1.0 + inputG_);
-        Double2 inputLow = double2Pack(channels_[0].inputLow, channels_[1].inputLow);
-        Double2 noiseLow = double2Pack(channels_[0].noiseLow, channels_[1].noiseLow);
-        Double2 ampNoiseLow = double2Pack(channels_[0].amplifierNoiseLow, channels_[1].amplifierNoiseLow);
-        Double2 headphoneLow = double2Pack(channels_[0].headphoneLow, channels_[1].headphoneLow);
-        const Double2 coupled = (input - lowPass2(input, inputLow, inG, inDenom))
+        const Double2 inStep = double2Splat(inputStep_);
+        protocodus::dsp::filters::OnePolePair inputFilter {
+            inStep, double2Pack(channels_[0].inputLow, channels_[1].inputLow)
+        };
+        protocodus::dsp::filters::OnePolePair noiseFilter {
+            inStep, double2Pack(channels_[0].noiseLow, channels_[1].noiseLow)
+        };
+        protocodus::dsp::filters::OnePolePair ampNoiseFilter {
+            inStep, double2Pack(channels_[0].amplifierNoiseLow, channels_[1].amplifierNoiseLow)
+        };
+        protocodus::dsp::filters::OnePolePair headphoneFilter {
+            double2Splat(headphoneStep_),
+            double2Pack(channels_[0].headphoneLow, channels_[1].headphoneLow)
+        };
+        const Double2 coupled = (input - inputFilter.Low(input))
             * double2Splat(coefficients_.passbandGain);
         const Double2 white = unitNoise * double2Splat(noiseScale_);
         const Double2 noise = double2MulAdd(
             white, double2Splat(coefficients_.noiseLowGain - 1.0),
-            lowPass2(white, noiseLow, inG, inDenom));
+            noiseFilter.Low(white));
         const Double2 deviceNoise = intrinsicNoise_
             ? double2Pack(iun0, iun1) * double2Splat(intrinsicNoiseScale_)
             : double2Splat(0.0);
@@ -158,7 +160,7 @@ public:
         const Double2 amplifierWhite = unitNoise * double2Splat(amplifierNoiseScale_);
         const Double2 amplifierNoise = double2MulAdd(
             amplifierWhite, double2Splat(amplifierNoiseLowGain_ - 1.0),
-            lowPass2(amplifierWhite, ampNoiseLow, inG, inDenom));
+            ampNoiseFilter.Low(amplifierWhite));
         const Double2 idealAmplifier = coupled / outDiv + amplifierNoise + deviceNoise;
         Double2 ampPrevNext = idealAmplifier;
         Double2 ampDiffNext = double2Splat(0.0);
@@ -178,28 +180,25 @@ public:
             const Double2 ampOutPrev = double2Pack(channels_[0].amplifierOutput,
                                                    channels_[1].amplifierOutput);
             const Double2 stepDelta = target - ampOutPrev;
-            const Double2 clampedStep = double2Pack(
-                protocodus::dsp::math::Clamp(double2Low(stepDelta), -maximumStep, maximumStep),
-                protocodus::dsp::math::Clamp(double2High(stepDelta), -maximumStep, maximumStep));
+            const Double2 clampedStep = protocodus::dsp::math::Clamp(
+                stepDelta, -maximumStep, maximumStep);
             ampOutNext = ampOutPrev + clampedStep;
             mixed = double2MulAdd(
                 ampOutNext, double2Pack(oun0, oun1), double2Splat(outputNoiseScale_)) * outDiv;
         }
-        const Double2 hpG = double2Splat(headphoneG_);
-        const Double2 hpDenom = double2Splat(1.0 + headphoneG_);
-        const Double2 output = mixed - lowPass2(mixed, headphoneLow, hpG, hpDenom);
+        const Double2 output = mixed - headphoneFilter.Low(mixed);
         const double out0 = double2Low(output);
         const double out1 = double2High(output);
         if (finiteValue(out0) && finiteValue(out1))
         {
-            channels_[0].inputLow = double2Low(inputLow);
-            channels_[1].inputLow = double2High(inputLow);
-            channels_[0].headphoneLow = double2Low(headphoneLow);
-            channels_[1].headphoneLow = double2High(headphoneLow);
-            channels_[0].noiseLow = double2Low(noiseLow);
-            channels_[1].noiseLow = double2High(noiseLow);
-            channels_[0].amplifierNoiseLow = double2Low(ampNoiseLow);
-            channels_[1].amplifierNoiseLow = double2High(ampNoiseLow);
+            channels_[0].inputLow = double2Low(inputFilter.s);
+            channels_[1].inputLow = double2High(inputFilter.s);
+            channels_[0].headphoneLow = double2Low(headphoneFilter.s);
+            channels_[1].headphoneLow = double2High(headphoneFilter.s);
+            channels_[0].noiseLow = double2Low(noiseFilter.s);
+            channels_[1].noiseLow = double2High(noiseFilter.s);
+            channels_[0].amplifierNoiseLow = double2Low(ampNoiseFilter.s);
+            channels_[1].amplifierNoiseLow = double2High(ampNoiseFilter.s);
             channels_[0].amplifierPreviousInput = double2Low(ampPrevNext);
             channels_[1].amplifierPreviousInput = double2High(ampPrevNext);
             channels_[0].amplifierDifference = double2Low(ampDiffNext);
@@ -257,7 +256,7 @@ private:
     std::array<Channel,2> channels_ {};
     Coefficients coefficients_ {};
     double sampleRate_ {48000}, loadOhms_ {32}, volume_ {1};
-    double inputG_ {}, headphoneG_ {}, temperature_ {}, noiseAmount_ {}, noiseScale_ {};
+    double inputStep_ {}, headphoneStep_ {}, temperature_ {}, noiseAmount_ {}, noiseScale_ {};
     bool amplifierDynamics_ {}, intrinsicNoise_ {};
     OutputJackLowPass::Coefficients amplifierPole_ {};
     double outputDivider_ {}, amplifierNoiseLowGain_ {}, amplifierNoiseScale_ {}, outputNoiseScale_ {};
@@ -265,12 +264,9 @@ private:
     static bool validLoad(double load) noexcept
     { return finiteValue(load) && load >= 1 && load <= 1e9; }
     static double parallel(double a, double b) noexcept { return a*b/(a+b); }
-    static double lowPass(double input, double& state, double g) noexcept
+    static double lowPass(double input, double& state, double stepGain) noexcept
     {
-        const double delta = (input-state)*g/(1+g);
-        const double output = state+delta;
-        state = output+delta;
-        return output;
+        return protocodus::dsp::filters::OnePole::StepLow(input, stepGain, state);
     }
     void rebuild() noexcept
     {
@@ -290,8 +286,10 @@ private:
             lower/(upper+lower)*(100000.0/101000.0)*amplifierGain*outputDivider,
             inlineSqrt(noiseDc/noiseHf),
             inlineSqrt(4*1.380649e-23*noiseHf)*outputDivider};
-        inputG_ = protocodus::dsp::math::Tan(numbers::pi*inputPole/sampleRate_);
-        headphoneG_ = protocodus::dsp::math::Tan(numbers::pi*headphonePole/sampleRate_);
+        inputStep_ = protocodus::dsp::filters::OnePole::ComputeGain(
+            inputPole, sampleRate_, 0.0, 0.499);
+        headphoneStep_ = protocodus::dsp::filters::OnePole::ComputeGain(
+            headphonePole, sampleRate_, 0.0, 0.499);
         amplifierNoiseLowGain_ = inlineSqrt((noiseDc-220)/(noiseHf-220));
         noiseScale_ = coefficients_.noiseDensityPerRootKelvin
                     * inlineSqrt(0.5*sampleRate_*temperature_)*noiseAmount_;
@@ -314,16 +312,16 @@ private:
         if (!finiteValue(unitNoise)) unitNoise = 0;
         if (!finiteValue(outputUnitNoise)) outputUnitNoise = 0;
         if (!finiteValue(intrinsicUnitNoise)) intrinsicUnitNoise = 0;
-        const double coupled = (input-lowPass(input,state.inputLow,inputG_))
+        const double coupled = (input-lowPass(input,state.inputLow,inputStep_))
                              * coefficients_.passbandGain;
         const double white = unitNoise*noiseScale_;
         const double noise = white+(coefficients_.noiseLowGain-1)
-                           * lowPass(white,state.noiseLow,inputG_);
+                           * lowPass(white,state.noiseLow,inputStep_);
         const double deviceNoise = intrinsicNoise_ ? intrinsicUnitNoise*intrinsicNoiseScale_ : 0;
         double mixed = coupled+noise+deviceNoise*outputDivider_;
         const double amplifierWhite = unitNoise*amplifierNoiseScale_;
         const double amplifierNoise = amplifierWhite+(amplifierNoiseLowGain_-1)
-            *lowPass(amplifierWhite,state.amplifierNoiseLow,inputG_);
+            *lowPass(amplifierWhite,state.amplifierNoiseLow,inputStep_);
         const double idealAmplifier = coupled/outputDivider_+amplifierNoise+deviceNoise;
         if (amplifierDynamics_)
         {
@@ -350,7 +348,7 @@ private:
             state.amplifierDifference = 0;
             state.amplifierOutput = idealAmplifier;
         }
-        const double output = mixed-lowPass(mixed,state.headphoneLow,headphoneG_);
+        const double output = mixed-lowPass(mixed,state.headphoneLow,headphoneStep_);
         if (!finiteValue(output)) { state = {}; return 0; }
         return output;
     }

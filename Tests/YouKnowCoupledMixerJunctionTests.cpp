@@ -217,15 +217,18 @@ bool matchesRecord(double actual, double recorded)
 #endif
 }
 
-// y + ln y = v by the Newton iteration the engine's junction solves used
-// before e^v's underflow was handled.
+// y + ln y = v by the Newton iteration used by ProtocodusDSP::math::WrightOmega
+// (overflow-safe factor = y > 1 ? 1 / (1 + 1 / y) : y / (y + 1)) without the
+// underflow / non-finite guards, so testWrightOmegaUnderflow verifies those
+// guards leave every finite point bit-identical.
 double unguardedWrightOmega(double v)
 {
     using namespace protocodus::dsp::math;
     double y = v > 1.0 ? v - Log(v) : Exp(v);
     for (int iteration = 0; iteration < 12; ++iteration)
     {
-        const double delta = (y + Log(y) - v) * y / (y + 1.0);
+        const double factor = y > 1.0 ? 1.0 / (1.0 + 1.0 / y) : y / (y + 1.0);
+        const double delta = (y + Log(y) - v) * factor;
         y -= delta;
         if (Abs(delta) <= 1.0e-15 * y)
             break;

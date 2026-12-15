@@ -29,20 +29,6 @@ namespace youknow
 
 [[nodiscard]] inline float inlineAbs(float value) noexcept { return protocodus::dsp::math::Abs(value); }
 
-[[nodiscard]] inline double inlineFloor(double value) noexcept { return protocodus::dsp::math::Floor(value); }
-
-[[nodiscard]] inline float inlineFloor(float value) noexcept { return static_cast<float>(protocodus::dsp::math::Floor(static_cast<double>(value))); }
-
-[[nodiscard]] inline double inlineCopysign(double magnitude, double sign) noexcept
-{
-    return protocodus::dsp::math::Copysign(magnitude, sign);
-}
-
-[[nodiscard]] inline float inlineCopysign(float magnitude, float sign) noexcept
-{
-    return protocodus::dsp::math::Copysign(magnitude, sign);
-}
-
 // Portable two-lane IEEE-754 double vector compatible with native ARM64,
 // x86_64 and Reason Rack Extension phdsp64/phdsp32 (__BIGGEST_ALIGNMENT__ == 8).
 // ProtocodusDSP's Double2 wraps the vector in a packed struct aligned to 8
@@ -95,10 +81,6 @@ inline void double2Store(double* ptr, Double2 value) noexcept
 [[nodiscard]] inline Double2 double2MulAdd(Double2 addend, Double2 a, Double2 b) noexcept
 {
     return protocodus::dsp::math::MulAdd(addend, a, b);
-}
-[[nodiscard]] inline Double2 double2MulSub(Double2 minuend, Double2 a, Double2 b) noexcept
-{
-    return protocodus::dsp::math::MulSub(minuend, a, b);
 }
 
 // Shared DSP is also consumed by C++17 hosts. Keep C++20 clients' span API,

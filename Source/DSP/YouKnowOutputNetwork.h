@@ -141,18 +141,18 @@ public:
         const double un1 = finiteOrZero(rightUnitNoise);
         const Double2 input = double2Pack(in0, in1);
         const Double2 unitNoise = double2Pack(un0, un1);
-        const Double2 g = double2Splat(lowG_);
-        const Double2 denom = double2Splat(1.0 + lowG_);
-        const Double2 sLowPrev = double2Pack(channels_[0].signalLow, channels_[1].signalLow);
-        const Double2 signalV = (input - sLowPrev) * g / denom;
-        const Double2 signalLow = sLowPrev + signalV;
-        const Double2 sLowNext = signalLow + signalV;
+        protocodus::dsp::filters::OnePolePair signalFilter {
+            double2Splat(lowStep_),
+            double2Pack(channels_[0].signalLow, channels_[1].signalLow)
+        };
+        const Double2 signalLow = signalFilter.Low(input);
         const Double2 signal = (input - signalLow) * double2Splat(coefficients_.passbandGain);
         const Double2 white = unitNoise * double2Splat(noiseScale_);
-        const Double2 nLowPrev = double2Pack(channels_[0].noiseLow, channels_[1].noiseLow);
-        const Double2 noiseV = (white - nLowPrev) * g / denom;
-        const Double2 noiseLow = nLowPrev + noiseV;
-        const Double2 nLowNext = noiseLow + noiseV;
+        protocodus::dsp::filters::OnePolePair noiseFilter {
+            double2Splat(lowStep_),
+            double2Pack(channels_[0].noiseLow, channels_[1].noiseLow)
+        };
+        const Double2 noiseLow = noiseFilter.Low(white);
         const Double2 mixed = double2MulAdd(
             signal + white, double2Splat(coefficients_.noiseLowGain - 1.0), noiseLow);
         protocodus::dsp::filters::VicanekOnePolePair jackPair;
@@ -164,10 +164,10 @@ public:
         double out1 = double2High(output);
         if (finiteValue(out0) && finiteValue(out1))
         {
-            channels_[0].signalLow = double2Low(sLowNext);
-            channels_[1].signalLow = double2High(sLowNext);
-            channels_[0].noiseLow = double2Low(nLowNext);
-            channels_[1].noiseLow = double2High(nLowNext);
+            channels_[0].signalLow = double2Low(signalFilter.s);
+            channels_[1].signalLow = double2High(signalFilter.s);
+            channels_[0].noiseLow = double2Low(noiseFilter.s);
+            channels_[1].noiseLow = double2High(noiseFilter.s);
             channels_[0].jackPreviousInput = double2Low(jackPair.previousInput);
             channels_[1].jackPreviousInput = double2High(jackPair.previousInput);
             channels_[0].jackDifference = double2Low(jackPair.difference);
@@ -228,7 +228,7 @@ private:
     };
     Configuration configuration_ {};
     double sampleRate_ {48000.0}, volume_ {1.0};
-    double temperatureKelvin_ {}, noiseAmount_ {}, noiseScale_ {}, lowG_ {};
+    double temperatureKelvin_ {}, noiseAmount_ {}, noiseScale_ {}, lowStep_ {};
     Coefficients coefficients_ {};
     OutputJackLowPass::Coefficients jackCoefficients_ {};
     std::array<Channel, 2> channels_ {};
@@ -315,21 +315,20 @@ private:
         coefficients_ = { low / twoPi, high / twoPi, -gaj / (capacitance * high),
                           noiseZero / low, inlineSqrt(4.0 * boltzmann * gjj)
                               / (capacitance * high) };
-        lowG_ = protocodus::dsp::math::Tan(numbers::pi * coefficients_.lowPoleHz / sampleRate_);
+        lowStep_ = protocodus::dsp::filters::OnePole::ComputeGain(
+            coefficients_.lowPoleHz, sampleRate_, 0.0, 0.499);
         jackCoefficients_ = OutputJackLowPass::coefficients(coefficients_.highPoleHz, sampleRate_);
         refreshNoiseScale();
     }
 
     double step(Channel& state, double input, double unitNoise) noexcept
     {
-        const double signalV = (input - state.signalLow) * lowG_ / (1.0 + lowG_);
-        const double signalLow = state.signalLow + signalV;
-        state.signalLow = signalLow + signalV;
+        const double signalLow = protocodus::dsp::filters::OnePole::StepLow(
+            input, lowStep_, state.signalLow);
         const double signal = (input - signalLow) * coefficients_.passbandGain;
         const double white = unitNoise * noiseScale_;
-        const double noiseV = (white - state.noiseLow) * lowG_ / (1.0 + lowG_);
-        const double noiseLow = state.noiseLow + noiseV;
-        state.noiseLow = noiseLow + noiseV;
+        const double noiseLow = protocodus::dsp::filters::OnePole::StepLow(
+            white, lowStep_, state.noiseLow);
         const double mixed = signal + white + (coefficients_.noiseLowGain - 1.0) * noiseLow;
         // Double-precision form of OutputJackLowPass's signal-history update.
         // The coefficients and numerical matching policy are shared exactly.

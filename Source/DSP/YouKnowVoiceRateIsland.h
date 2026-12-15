@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ProtocodusDSP/Oversampling/RateIsland.h"
 #include "YouKnowVoiceVcaAntialias.h"
 
 #include <array>
@@ -23,11 +24,12 @@ namespace youknow
 template <class Context>
 struct VoiceRateIsland
 {
-    static constexpr int lookBack = VoiceVcaAntialias::delaySamples / 2;
+    static constexpr int lookBack = VoiceVcaAntialias::Kernel::kHalfDelay;
     // Only the 24-frame interpolation delay plus adjacent endpoints is
-    // required for controls. Reusing the audio ring's64 slots would double
+    // required for controls. Reusing the audio ring's 64 slots would double
     // every voice's context storage for no chronology benefit.
-    static constexpr int ringSize = 32;
+    static constexpr int ringSize =
+        protocodus::dsp::oversampling::ContextRing<Context, VoiceVcaAntialias::delaySamples>::kRingSize;
     static_assert(ringSize > lookBack + 1);
 
     struct Interval

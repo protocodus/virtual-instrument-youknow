@@ -7,6 +7,7 @@
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/LinearAlgebra.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Oscillators/Blep.h"
 
@@ -414,49 +415,27 @@ FixedMatrix<Size> matrixLinearCombination(
 }
 
 template <std::size_t Size>
-bool matrixSolve(FixedMatrix<Size> left, FixedMatrix<Size> right,
+bool matrixSolve(const FixedMatrix<Size>& left, const FixedMatrix<Size>& right,
                  FixedMatrix<Size>& result) noexcept
 {
-    for (std::size_t pivot = 0; pivot < Size; ++pivot)
-    {
-        std::size_t best = pivot;
-        double bestMagnitude = protocodus::dsp::math::Abs(left[pivot][pivot]);
-        for (std::size_t row = pivot + 1; row < Size; ++row)
-        {
-            const double magnitude = protocodus::dsp::math::Abs(left[row][pivot]);
-            if (magnitude > bestMagnitude)
-            {
-                best = row;
-                bestMagnitude = magnitude;
-            }
-        }
-        if (!(bestMagnitude > 1.0e-30) || !finiteValue(bestMagnitude))
-            return false;
-        if (best != pivot)
-        {
-            std::swap(left[best], left[pivot]);
-            std::swap(right[best], right[pivot]);
-        }
-
-        const double inversePivot = 1.0 / left[pivot][pivot];
-        for (std::size_t column = pivot; column < Size; ++column)
-            left[pivot][column] *= inversePivot;
+    double a[Size][Size];
+    for (std::size_t row = 0; row < Size; ++row)
         for (std::size_t column = 0; column < Size; ++column)
-            right[pivot][column] *= inversePivot;
+            a[row][column] = left[row][column];
 
+    FixedMatrix<Size> solved {};
+    for (std::size_t column = 0; column < Size; ++column)
+    {
+        double rhs[Size];
+        double solution[Size];
         for (std::size_t row = 0; row < Size; ++row)
-        {
-            if (row == pivot)
-                continue;
-            const double factor = left[row][pivot];
-            left[row][pivot] = 0.0;
-            for (std::size_t column = pivot + 1; column < Size; ++column)
-                left[row][column] -= factor * left[pivot][column];
-            for (std::size_t column = 0; column < Size; ++column)
-                right[row][column] -= factor * right[pivot][column];
-        }
+            rhs[row] = right[row][column];
+        if (!protocodus::dsp::math::SolveLinearSystem<Size>(a, rhs, solution, 1.0e-30))
+            return false;
+        for (std::size_t row = 0; row < Size; ++row)
+            solved[row][column] = solution[row];
     }
-    result = right;
+    result = solved;
     return true;
 }
 

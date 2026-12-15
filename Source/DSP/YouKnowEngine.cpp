@@ -630,7 +630,7 @@ std::uint16_t aggregatePitchWord(double midiNote,
     const double units = b2MasterPitchWord + midiNote * 256.0
                        + static_cast<double>(controlOffset);
     const double bounded = std::clamp(units, 0.0, 65535.0);
-    return static_cast<std::uint16_t>(inlineFloor(bounded + 0.5));
+    return static_cast<std::uint16_t>(protocodus::dsp::math::Floor(bounded + 0.5));
 }
 
 const FirmwareControlTrace::Tables& firmwareControlTables() noexcept;
@@ -3620,10 +3620,10 @@ const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
                               + coefficient.quadratic) * fraction
                               + coefficient.linear) * fraction
                               + coefficient.constant;
-        return inlineCopysign(result, value);
+        return protocodus::dsp::math::Copysign(result, value);
     }
     if (magnitude >= vcfTanhLimit)
-        return inlineCopysign(1.0, value);
+        return protocodus::dsp::math::Copysign(1.0, value);
 
     const double position = (magnitude - vcfTanhFineLimit)
                           * vcfTanhTailScale;
@@ -3634,7 +3634,7 @@ const auto vcfTanhTailTable = makeVcfTanhHermiteTable<vcfTanhTailIntervals>(
                           + coefficient.quadratic) * fraction
                           + coefficient.linear) * fraction
                           + coefficient.constant;
-    return inlineCopysign(result, value);
+    return protocodus::dsp::math::Copysign(result, value);
 }
 
 // The PolyZoned rung's inner zone: tanh(x)/x on |x| < 1 as a degree-five
@@ -3696,7 +3696,7 @@ double YouKnowEngine::OtaCascade::cubicEarlyTanh(double value) noexcept
 {
     const double magnitude = inlineAbs(value);
     if (magnitude >= 1.5)
-        return inlineCopysign(1.0, value);
+        return protocodus::dsp::math::Copysign(1.0, value);
     return value * (1.0 - (4.0 / 27.0) * value * value);
 }
 
@@ -4429,7 +4429,7 @@ using SettledPair = Double2;
 #define pairMultiply(first, second) ((first) * (second))
 #define pairMultiplyScalar(value, scalar) ((value) * double2Splat(scalar))
 #define pairMultiplyAdd(addend, first, second) double2MulAdd((addend), (first), (second))
-#define pairMultiplySubtract(addend, first, second) double2MulSub((addend), (first), (second))
+#define pairMultiplySubtract(addend, first, second) protocodus::dsp::math::MulSub((addend), (first), (second))
 #define pairMultiplyAddScalar(addend, value, scalar) double2MulAdd((addend), (value), double2Splat(scalar))
 
 namespace settled_pair
@@ -15855,8 +15855,8 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
     // every nonlinear circuit's input voltage unchanged.
     const float unisonOutputTarget = activeParameters_.keyMode == KeyMode::Unison
         ? unisonOutputLevel : 1.0f;
-    const double outputTrimTargetGain = protocodus::dsp::math::Pow(
-        10.0, static_cast<double>(activeParameters_.outputTrimDb) / 20.0);
+    const double outputTrimTargetGain = protocodus::dsp::math::DecibelsToGain(
+        static_cast<double>(activeParameters_.outputTrimDb));
     const float unisonSpreadTarget = parameters.keyMode == KeyMode::Unison
         ? parameters.unisonSpread : 0.0f;
     const float aftertouchVcaTarget = parameters.aftertouchVcaDepth * channelAftertouch_;
