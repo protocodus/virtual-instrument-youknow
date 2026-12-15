@@ -25,6 +25,12 @@ namespace youknow
 [[nodiscard]] inline double algebraicSoftClipDenominator(
     double normalisedMagnitude, double exponent) noexcept
 {
+    if (normalisedMagnitude <= 0.0 || exponent <= 0.0)
+        return 1.0;
+    if (normalisedMagnitude >= 1.0e-15 && normalisedMagnitude < 1.0e100)
+        return protocodus::dsp::math::PowFast(
+            1.0 + protocodus::dsp::math::PowFast(normalisedMagnitude, exponent),
+            1.0 / exponent);
     return protocodus::dsp::math::Pow(
         1.0 + protocodus::dsp::math::Pow(normalisedMagnitude, exponent),
         1.0 / exponent);

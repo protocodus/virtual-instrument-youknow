@@ -2,6 +2,7 @@
 
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/Simd.h"
 #include "YouKnowWrightOmega.h"
 
 #include <array>
@@ -163,7 +164,7 @@ public:
         bool settled {};
         double lastCharge {}, lastEmitter {};
         bool lastValid {};
-        double lastHighV {}, lastHighLogV {};
+        double lastHighV {}, lastHighW {}, lastHighD1 {}, lastHighD2 {}, lastHighD3 {};
         double lastLowV {}, lastLowExpV {};
     };
     struct OmegaNode
@@ -213,7 +214,7 @@ public:
             * emitterAmpsAtCharge(charge, celsius, cache) / span_;
     }
     template<class Drive>
-    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double advanceDriven(
+    [[nodiscard]] double advanceDriven(
         double charge, double seconds, double celsius,
         const Drive& drive, int steps,
         CurrentCache* cache = nullptr) const noexcept
@@ -250,17 +251,18 @@ public:
         }
         return charge;
     }
-    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double advance(double charge, double target, double seconds,
+    [[nodiscard]] double advance(double charge, double target, double seconds,
                                  double celsius, CurrentCache* cache = nullptr) const noexcept
     {
+        const double clampedTarget = protocodus::dsp::math::Clamp(target, 0.0, 1.0);
         const auto same = [](double a, double b) noexcept {
             return a == b && (protocodus::dsp::math::BitsOf(a) >> 63) == (protocodus::dsp::math::BitsOf(b) >> 63);
         };
         if (cache && cache->settled && same(charge, cache->settledCharge)
-            && same(target, cache->settledTarget) && same(seconds, cache->settledSeconds)
+            && same(clampedTarget, cache->settledTarget) && same(seconds, cache->settledSeconds)
             && same(celsius, cache->settledCelsius) && cache->settledSpan == span_)
             return charge;
-        const double result = advanceUncached(charge, target, seconds, celsius, cache);
+        const double result = advanceUncached(charge, clampedTarget, seconds, celsius, cache);
         if (cache)
         {
             // Recorded only at a fixed point, so a card that is still moving
@@ -268,15 +270,176 @@ public:
             cache->settled = same(result, charge);
             if (cache->settled)
             {
-                cache->settledCharge = charge; cache->settledTarget = target;
+                cache->settledCharge = charge; cache->settledTarget = clampedTarget;
                 cache->settledSeconds = seconds; cache->settledCelsius = celsius;
                 cache->settledSpan = span_;
             }
         }
         return result;
     }
+    YOUKNOW_VCA_NOINLINE void advanceAndSample(
+        double& charge, double target, double seconds, double celsius,
+        CurrentCache& cache, double& outControl, double& outEmitter) const noexcept
+    {
+        charge = advance(charge, target, seconds, celsius, &cache);
+        outEmitter = emitterAmpsAtCharge(charge, celsius, &cache);
+        outControl = charge + EvidenceVcaCalibration::inputOhms * outEmitter / span_;
+    }
+    YOUKNOW_VCA_NOINLINE void advanceAndSamplePair(
+        double& charge0, double target0, double celsius0, CurrentCache& cache0,
+        double& outControl0, double& outEmitter0,
+        double& charge1, double target1, double celsius1, CurrentCache& cache1,
+        double& outControl1, double& outEmitter1,
+        double seconds) const noexcept
+    {
+        using Double2 = protocodus::dsp::math::Double2;
+        const double clamped0 = protocodus::dsp::math::Clamp(target0, 0.0, 1.0);
+        const double clamped1 = protocodus::dsp::math::Clamp(target1, 0.0, 1.0);
+        const auto same = [](double a, double b) noexcept {
+            return a == b && (protocodus::dsp::math::BitsOf(a) >> 63) == (protocodus::dsp::math::BitsOf(b) >> 63);
+        };
+        const bool settled0 = cache0.settled && same(charge0, cache0.settledCharge)
+            && same(clamped0, cache0.settledTarget) && same(seconds, cache0.settledSeconds)
+            && same(celsius0, cache0.settledCelsius) && cache0.settledSpan == span_;
+        const bool settled1 = cache1.settled && same(charge1, cache1.settledCharge)
+            && same(clamped1, cache1.settledTarget) && same(seconds, cache1.settledSeconds)
+            && same(celsius1, cache1.settledCelsius) && cache1.settledSpan == span_;
+        if (settled0 && settled1)
+        {
+            outEmitter0 = emitterAmpsAtCharge(charge0, celsius0, &cache0);
+            outControl0 = charge0 + EvidenceVcaCalibration::inputOhms * outEmitter0 / span_;
+            outEmitter1 = emitterAmpsAtCharge(charge1, celsius1, &cache1);
+            outControl1 = charge1 + EvidenceVcaCalibration::inputOhms * outEmitter1 / span_;
+            return;
+        }
+        auto needsMultiStep = [&](double charge, double clampedTarget, double celsius) noexcept {
+            if (!(charge < .08 && clampedTarget > charge))
+                return false;
+            const double thermal = EvidenceVcaCalibration::thermalVolts
+                * ((protocodus::dsp::math::Clamp(celsius, 25.0, 64.0) + 273.15) / 298.15);
+            return seconds * (clampedTarget - charge)
+                / (EvidenceVcaCalibration::inputOhms * capacitanceFarads)
+                    > .5 * thermal / span_;
+        };
+        if (!(seconds > 0.0) || settled0 || settled1
+            || needsMultiStep(charge0, clamped0, celsius0)
+            || needsMultiStep(charge1, clamped1, celsius1))
+        {
+            advanceAndSample(charge0, clamped0, seconds, celsius0, cache0, outControl0, outEmitter0);
+            advanceAndSample(charge1, clamped1, seconds, celsius1, cache1, outControl1, outEmitter1);
+            return;
+        }
+
+        ensureMapping(celsius0, cache0);
+        ensureMapping(celsius1, cache1);
+        const Double2 vtOverR = Double2::Of(cache0.vtOverR, cache1.vtOverR);
+        const Double2 vSlope = Double2::Of(cache0.vSlope, cache1.vSlope);
+        const Double2 vOffset = Double2::Of(cache0.vOffset, cache1.vOffset);
+        const Double2 qMin = Double2::Splat(minimumCharge);
+        const Double2 qMax = Double2::Splat(maximumCharge);
+        const Double2 tVec = Double2::Of(clamped0, clamped1);
+        constexpr double inverseInputTime =
+            1.0 / (EvidenceVcaCalibration::inputOhms * capacitanceFarads);
+        const Double2 invInTime = Double2::Splat(inverseInputTime);
+        const Double2 invSpanCap = Double2::Splat(inverseSpanCapacitance_);
+
+        const auto evalOmegaPair = [&](Double2 v) noexcept -> Double2 {
+            // Fast 2-lane Hermite table lookup when both lanes are in [-16, 240],
+            // or lockstep degree-3 Taylor when both are > 240 near cached anchors.
+            if (cache0.lastHighV > omegaMax && cache1.lastHighV > omegaMax)
+            {
+                const Double2 d = v - Double2::Of(cache0.lastHighV, cache1.lastHighV);
+                if (!protocodus::dsp::math::AnyMagBitsExceed(d, 0x3fd0000000000000ull))
+                {
+                    const Double2 w = Double2::Of(cache0.lastHighW, cache1.lastHighW);
+                    const Double2 d1 = Double2::Of(cache0.lastHighD1, cache1.lastHighD1);
+                    const Double2 d2 = Double2::Of(cache0.lastHighD2, cache1.lastHighD2);
+                    const Double2 d3 = Double2::Of(cache0.lastHighD3, cache1.lastHighD3);
+                    return protocodus::dsp::math::MulAdd(w, d,
+                        protocodus::dsp::math::MulAdd(d1, d,
+                            protocodus::dsp::math::MulAdd(d2, d, d3)));
+                }
+            }
+            const double v0 = v[0];
+            const double v1 = v[1];
+            if (v0 >= omegaMin && v0 <= omegaMax && v1 >= omegaMin && v1 <= omegaMax)
+            {
+                const Double2 u = (v - Double2::Splat(omegaMin)) * omegaInvStep;
+                const int cell0 = protocodus::dsp::math::Min(static_cast<int>(u[0]), omegaSteps - 1);
+                const int cell1 = protocodus::dsp::math::Min(static_cast<int>(u[1]), omegaSteps - 1);
+                const Double2 f = u - Double2::Of(static_cast<double>(cell0), static_cast<double>(cell1));
+                const Double2 oneMinusF = Double2::Splat(1.0) - f;
+                const auto& a0 = omegaTable_[static_cast<std::size_t>(cell0)];
+                const auto& b0 = omegaTable_[static_cast<std::size_t>(cell0) + 1u];
+                const auto& a1 = omegaTable_[static_cast<std::size_t>(cell1)];
+                const auto& b1 = omegaTable_[static_cast<std::size_t>(cell1) + 1u];
+                const Double2 av = Double2::Of(a0.value, a1.value);
+                const Double2 diff = Double2::Of(b0.value, b1.value) - av;
+                const Double2 sa = Double2::Of(a0.scaledSlope, a1.scaledSlope);
+                const Double2 sb = Double2::Of(b0.scaledSlope, b1.scaledSlope);
+                const Double2 hermite = oneMinusF * sa - f * sb + (2.0 * f - 1.0) * diff;
+                return protocodus::dsp::math::MulAdd(av, f, diff)
+                    + (f * oneMinusF) * hermite;
+            }
+            return Double2::Of(evalOmega(v0, &cache0), evalOmega(v1, &cache1));
+        };
+
+        const auto evalDerivPair = [&](Double2 q) noexcept -> Double2 {
+            const Double2 clampedQ = protocodus::dsp::math::Clamp(q, qMin, qMax);
+            const Double2 v = protocodus::dsp::math::MulAdd(vOffset, vSlope, clampedQ);
+            const Double2 emitterAmps = vtOverR * evalOmegaPair(v);
+            return (tVec - q) * invInTime - emitterAmps * invSpanCap;
+        };
+
+        const Double2 q0 = Double2::Of(charge0, charge1);
+        const Double2 a = evalDerivPair(q0);
+        const Double2 halfDt = Double2::Splat(0.5 * seconds);
+        const Double2 b = evalDerivPair(protocodus::dsp::math::MulAdd(q0, halfDt, a));
+        const Double2 c = evalDerivPair(protocodus::dsp::math::MulAdd(q0, halfDt, b));
+        const Double2 d = evalDerivPair(protocodus::dsp::math::MulAdd(q0, Double2::Splat(seconds), c));
+        const Double2 sum = (a + 2.0 * b) + (2.0 * c + d);
+        const Double2 qNext = protocodus::dsp::math::Clamp(
+            protocodus::dsp::math::MulAdd(q0, Double2::Splat(seconds * (1.0 / 6.0)), sum),
+            qMin, qMax);
+
+        const Double2 emitterNext = vtOverR * evalOmegaPair(
+            protocodus::dsp::math::MulAdd(vOffset, vSlope, qNext));
+
+        const double nq0 = qNext[0];
+        const double nq1 = qNext[1];
+        const double em0 = emitterNext[0];
+        const double em1 = emitterNext[1];
+
+        cache0.settled = same(nq0, charge0);
+        if (cache0.settled)
+        {
+            cache0.settledCharge = charge0; cache0.settledTarget = clamped0;
+            cache0.settledSeconds = seconds; cache0.settledCelsius = celsius0;
+            cache0.settledSpan = span_;
+        }
+        cache1.settled = same(nq1, charge1);
+        if (cache1.settled)
+        {
+            cache1.settledCharge = charge1; cache1.settledTarget = clamped1;
+            cache1.settledSeconds = seconds; cache1.settledCelsius = celsius1;
+            cache1.settledSpan = span_;
+        }
+
+        charge0 = nq0;
+        charge1 = nq1;
+        cache0.lastCharge = nq0;
+        cache0.lastEmitter = em0;
+        cache0.lastValid = true;
+        cache1.lastCharge = nq1;
+        cache1.lastEmitter = em1;
+        cache1.lastValid = true;
+        outEmitter0 = em0;
+        outEmitter1 = em1;
+        outControl0 = nq0 + EvidenceVcaCalibration::inputOhms * em0 / span_;
+        outControl1 = nq1 + EvidenceVcaCalibration::inputOhms * em1 / span_;
+    }
 private:
-    [[nodiscard]] YOUKNOW_VCA_ALWAYS_INLINE double advanceUncached(
+    [[nodiscard]] double advanceUncached(
         double charge, double target, double seconds,
         double celsius, CurrentCache* cache) const noexcept
     {
@@ -351,13 +514,19 @@ private:
     [[nodiscard]] YOUKNOW_VCA_NOINLINE double evalLogHighMiss(
         double v, CurrentCache* cache) const noexcept
     {
-        const double l = protocodus::dsp::math::Log(v);
+        const double w = asymptoticOmega(v, protocodus::dsp::math::Log(v));
         if (cache)
         {
+            const double u = 1.0 / (1.0 + w);
+            const double d1 = w * u;
+            const double u2 = u * u;
             cache->lastHighV = v;
-            cache->lastHighLogV = l;
+            cache->lastHighW = w;
+            cache->lastHighD1 = d1;
+            cache->lastHighD2 = 0.5 * d1 * u2;
+            cache->lastHighD3 = (1.0 / 6.0) * d1 * (1.0 - 2.0 * w) * (u2 * u2);
         }
-        return asymptoticOmega(v, l);
+        return w;
     }
     [[nodiscard]] YOUKNOW_VCA_NOINLINE double evalOmegaLowOrFallback(
         double v, CurrentCache* cache) const noexcept
@@ -409,17 +578,11 @@ private:
         if (v > omegaMax && v < 1.0e100)
         {
             if (cache && cache->lastHighV > omegaMax
-                && protocodus::dsp::math::Abs(v - cache->lastHighV) <= 0.02 * cache->lastHighV)
+                && protocodus::dsp::math::Abs(v - cache->lastHighV) <= 0.25)
             {
-                const double d = (v - cache->lastHighV) / cache->lastHighV;
-                const double d2 = d * d;
-                const double d4 = d2 * d2;
-                const double q01 = 1.0 - 0.5 * d;
-                const double q23 = (1.0 / 3.0) - 0.25 * d;
-                const double q45 = 0.2 - (1.0 / 6.0) * d;
-                const double q67 = (1.0 / 7.0) - 0.125 * d;
-                const double l = cache->lastHighLogV + d * ((q01 + d2 * q23) + d4 * (q45 + d2 * q67));
-                return asymptoticOmega(v, l);
+                const double d = v - cache->lastHighV;
+                return cache->lastHighW + d * (cache->lastHighD1
+                    + d * (cache->lastHighD2 + d * cache->lastHighD3));
             }
             return evalLogHighMiss(v, cache);
         }

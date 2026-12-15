@@ -7074,6 +7074,13 @@ void YouKnowEngine::refreshVoiceCardServiceTrims() noexcept
         card.vcfServiceCvScale = 1.0f;
         card.vcfServiceCvOffset = 0.0f;
         card.vcfServiceResonanceScale = 1.0f;
+        card.cachedResonanceCv = -1.0f;
+        card.cachedResonanceCalibration = -1.0f;
+        card.cachedResonanceServiceScale = -1.0f;
+        card.cachedResonanceMode = 0xffu;
+        card.cachedFullResonanceCalibration = -1.0f;
+        card.cachedFullResonanceServiceScale = -1.0f;
+        card.cachedFullResonanceMode = 0xffu;
         if (parameters.calibration == 0.0f)
             continue;
         // WIDTH sees the converter's physical voltage, including carry
@@ -7255,6 +7262,15 @@ void YouKnowEngine::updateProcessingRate(bool preserveFreeRunningState) noexcept
             coupledMixerCalibration_, static_cast<double>(inverseOversampledRate_));
     noiseRateScale_ = static_cast<float>(
         protocodus::dsp::math::Sqrt(oversampledRate_ / noiseReferenceRateHz));
+    thermalWarmupStepDecay_ = protocodus::dsp::math::Exp(
+        -static_cast<double>(inverseOversampledRate_) / thermalWarmupTimeConstantSeconds);
+    thermalWarmupResyncCounter_ = 0;
+    railRipplePhaseStep_ = static_cast<double>(twoPi) * 2.0
+        * static_cast<double>(mainsFrequencyHz)
+        * static_cast<double>(inverseOversampledRate_);
+    railRippleCosStep_ = protocodus::dsp::math::Cos(railRipplePhaseStep_);
+    railRippleSinStep_ = protocodus::dsp::math::Sin(railRipplePhaseStep_);
+    railRippleResyncCounter_ = 0;
     const auto slewFor = [this](float seconds) {
         return 1.0f - protocodus::dsp::math::Exp(-inverseOversampledRate_ / seconds);
     };
@@ -7882,11 +7898,17 @@ void YouKnowEngine::reset()
 
     thermalWarmupSeconds_ = 0.0;
     thermalWarmupFraction_ = thermalStartsSettled_ ? 1.0f : 0.0f;
+    thermalWarmupDecay_ = thermalStartsSettled_ ? 0.0 : 1.0;
+    thermalWarmupResyncCounter_ = 0;
+    cachedSubCurrentValid_ = false;
     refreshVoiceCardThermalScales();
     refreshJackBoardTemperature(activeParameters_);
     refreshDcoMasterClock();
     powerSupplyDroop_ = 0.0f;
     railRipplePhase_ = 0.0;
+    railRippleCos_ = 1.0;
+    railRippleSin_ = 0.0;
+    railRippleResyncCounter_ = 0;
     railRippleVolts_ = 0.0f;
     lfoAccumulator_ = 0u;
     lfoSyncPhase_ = 0.0;
@@ -7996,6 +8018,7 @@ void YouKnowEngine::resetForHostStop()
     reset();
     thermalWarmupSeconds_ = warmupSeconds;
     thermalWarmupFraction_ = warmupFraction;
+    thermalWarmupResyncCounter_ = 0;
     refreshVoiceCardThermalScales();
     refreshJackBoardTemperature(activeParameters_);
     refreshDcoMasterClock();
@@ -8312,6 +8335,8 @@ bool YouKnowEngine::configureThermalStart(bool settled) noexcept
     thermalStartsSettled_ = settled;
     thermalWarmupSeconds_ = 0.0;
     thermalWarmupFraction_ = settled ? 1.0f : 0.0f;
+    thermalWarmupDecay_ = settled ? 0.0 : 1.0;
+    thermalWarmupResyncCounter_ = 0;
     refreshVoiceCardThermalScales();
     refreshJackBoardTemperature(activeParameters_);
     refreshDcoMasterClock();
@@ -11095,6 +11120,7 @@ void YouKnowEngine::scheduleUpcomingDcoPitchPrestages(
 
     constexpr std::size_t firstPitchOrdinal = 3u;
     const double cpuStatesPerInterval = voiceCpuStateHz / oversampledRate_;
+    const double invPhasePerSample = 1.0 / phasePerInternalSample;
     const double stateTolerance = std::max(
         1.0e-9, cpuStatesPerInterval * 1.0e-9);
 
@@ -11123,7 +11149,7 @@ void YouKnowEngine::scheduleUpcomingDcoPitchPrestages(
         const double intervalsToT = std::max(
             1.0, protocodus::dsp::math::Ceil(
                 (nominalEventPhase - phase - 1.0e-12)
-                / phasePerInternalSample));
+                * invPhasePerSample));
         const double statesToPrestage =
             intervalsToT * cpuStatesPerInterval - dcoPitchPrestageStates;
         if (statesToPrestage < -stateTolerance
@@ -11488,16 +11514,51 @@ void YouKnowEngine::refreshVoiceRampCurrentScales() noexcept
     }
 }
 
+float YouKnowEngine::cachedResonanceFeedbackFor(
+    float resonanceCv, VoiceCard& card, float calibration,
+    bool circuitDerivedShape, bool softJunction) noexcept
+{
+    const std::uint8_t mode = static_cast<std::uint8_t>(
+        (circuitDerivedShape ? 1u : 0u) | (softJunction ? 2u : 0u));
+    if (resonanceCv == 1.0f)
+    {
+        if (card.cachedFullResonanceCalibration == calibration
+            && card.cachedFullResonanceServiceScale == card.vcfServiceResonanceScale
+            && card.cachedFullResonanceMode == mode)
+            return card.cachedFullResonanceFeedback;
+        const float result = resonanceFeedbackFor(
+            1.0f, card, calibration, circuitDerivedShape, softJunction);
+        card.cachedFullResonanceCalibration = calibration;
+        card.cachedFullResonanceServiceScale = card.vcfServiceResonanceScale;
+        card.cachedFullResonanceMode = mode;
+        card.cachedFullResonanceFeedback = result;
+        return result;
+    }
+    if (card.cachedResonanceCv == resonanceCv
+        && card.cachedResonanceCalibration == calibration
+        && card.cachedResonanceServiceScale == card.vcfServiceResonanceScale
+        && card.cachedResonanceMode == mode)
+        return card.cachedResonanceFeedback;
+    const float result = resonanceFeedbackFor(
+        resonanceCv, card, calibration, circuitDerivedShape, softJunction);
+    card.cachedResonanceCv = resonanceCv;
+    card.cachedResonanceCalibration = calibration;
+    card.cachedResonanceServiceScale = card.vcfServiceResonanceScale;
+    card.cachedResonanceMode = mode;
+    card.cachedResonanceFeedback = result;
+    return result;
+}
+
 void YouKnowEngine::updateVoiceAudio(Voice& voice,
                                         const EngineParameters& parameters) noexcept
 {
 #if defined(YOUKNOW_WORK_AUDIT)
     YOUKNOW_COUNT_DOMAIN_WORK(voiceAudioUpdates, 1);
 #endif
-    const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
+    auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
     const float tolerance = parameters.calibration;
 
-    voice.feedback = resonanceFeedbackFor(
+    voice.feedback = cachedResonanceFeedbackFor(
         resonanceCv_, card, tolerance,
         parameters.useCircuitDerivedResonanceShape, parameters.enableResonanceSoftJunction);
     // The resonance BA662 is one differential pair: VCF IN through R5/R2
@@ -11517,7 +11578,7 @@ void YouKnowEngine::updateVoiceAudio(Voice& voice,
         voice.cutoffCounts, card, tolerance,
         powerSupplyDroop_ - railRippleVolts_);
     const float calibrationFeedback = parameters.useFixedVcfServiceFrequencyTrim
-        ? resonanceFeedbackFor(1.0f, card, tolerance,
+        ? cachedResonanceFeedbackFor(1.0f, card, tolerance,
             parameters.useCircuitDerivedResonanceShape, parameters.enableResonanceSoftJunction)
         : voice.feedback;
     // The chain from counts to the physical omega*dt interval costs an exp2
@@ -11690,11 +11751,8 @@ YouKnowEngine::SteadyDcoCycle YouKnowEngine::steadyDcoCycle(
         return SteadyDcoCycle { period, reset, slope,
                                std::min(15.0, slope * (period - reset)) };
     };
-    // The compatibility reset uses only a few arithmetic operations. Cache
-    // the retained circuit's transcendental solution, keeping that cheap path
-    // direct while the warm-up clock or held converter CV is changing.
-    if (!dcoResetCircuitEnabled_)
-        return calculate();
+    // Reuse the memoized cycle for both compatibility and circuit reset paths,
+    // keeping live PIT/CV transitions direct when held parameters move.
     const SteadyDcoMemo::Inputs inputs {
         voice.dco.periodSamples, oversampledRate_, dcoMasterClockRatio_,
         voice.dcoCv, voice.rampCurrentScale, activeParameters_.calibration,
@@ -11745,8 +11803,6 @@ float YouKnowEngine::steadyDcoPulseDuty(const Voice& voice) const noexcept
         return static_cast<float>(std::clamp(
             highSeconds / cycle.periodSeconds, 0.0, 1.0));
     };
-    if (!dcoResetCircuitEnabled_)
-        return calculate();
     auto& memo = voice.steadyDcoMemo;
     if (memo.dutyValid && memo.threshold == threshold)
         return memo.duty;
@@ -11980,6 +12036,20 @@ float YouKnowEngine::pulseWaveNodeMean(
         : 0.0f;
 }
 
+float YouKnowEngine::subLevelCurrent(bool enableDiode) const noexcept
+{
+    if (!enableDiode)
+        return static_cast<float>(subCv_);
+    if (!cachedSubCurrentValid_ || !cachedSubDiode_ || cachedSubCv_ != subCv_)
+    {
+        cachedSubCurrent_ = SubLevelDiodeLaw::gain(subCv_);
+        cachedSubCv_ = subCv_;
+        cachedSubDiode_ = true;
+        cachedSubCurrentValid_ = true;
+    }
+    return cachedSubCurrent_;
+}
+
 float YouKnowEngine::subWaveNodeMean(
     const Voice& voice, const EngineParameters& parameters) const noexcept
 {
@@ -11991,8 +12061,7 @@ float YouKnowEngine::subWaveNodeMean(
     if (!parameters.enableSubHalfWaveNodeCoupling)
         return 0.0f;
     const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
-    const float subCurrent = parameters.enableSubDiodeControl
-        ? SubLevelDiodeLaw::gain(subCv_) : static_cast<float>(subCv_);
+    const float subCurrent = subLevelCurrent(parameters.enableSubDiodeControl);
     return subMixVolts * subCurrent
          * (1.0f + card.subLevelError * 0.03f * parameters.calibration);
 }
@@ -12049,9 +12118,23 @@ void YouKnowEngine::advanceThermalWarmup() noexcept
     // six times the price.
     if (thermalStartsSettled_)
         return;
-    const float fraction = 1.0f - protocodus::dsp::math::Exp(
-        -static_cast<float>(thermalWarmupSeconds_)
-            / static_cast<float>(thermalWarmupTimeConstantSeconds));
+    if (thermalWarmupResyncCounter_ <= 0 || thermalWarmupStepDecay_ == 1.0)
+    {
+        if (thermalWarmupFraction_ == 1.0f && thermalWarmupDecay_ < 1.0e-10)
+            return;
+        const float decay = protocodus::dsp::math::Exp(
+            -static_cast<float>(thermalWarmupSeconds_)
+                / static_cast<float>(thermalWarmupTimeConstantSeconds));
+        thermalWarmupDecay_ = static_cast<double>(decay);
+        thermalWarmupResyncCounter_ = 256;
+        const float fraction = 1.0f - decay;
+        if (fraction != thermalWarmupFraction_)
+            thermalWarmupFraction_ = fraction;
+        return;
+    }
+    --thermalWarmupResyncCounter_;
+    thermalWarmupDecay_ *= thermalWarmupStepDecay_;
+    const float fraction = 1.0f - static_cast<float>(thermalWarmupDecay_);
     if (fraction != thermalWarmupFraction_)
         thermalWarmupFraction_ = fraction;
 }
@@ -12080,8 +12163,23 @@ void YouKnowEngine::advanceRailRipple(
         * static_cast<double>(inverseOversampledRate_);
     if (railRipplePhase_ >= static_cast<double>(twoPi))
         railRipplePhase_ -= static_cast<double>(twoPi);
-    railRippleVolts_ = railRipplePeakVolts_
-        * static_cast<float>(protocodus::dsp::math::Sin(railRipplePhase_));
+    if (railRippleResyncCounter_ <= 0 || railRippleCosStep_ == 1.0)
+    {
+        railRippleSin_ = protocodus::dsp::math::Sin(railRipplePhase_);
+        railRippleCos_ = protocodus::dsp::math::Cos(railRipplePhase_);
+        railRippleResyncCounter_ = 256;
+    }
+    else
+    {
+        --railRippleResyncCounter_;
+        const double nextCos = railRippleCos_ * railRippleCosStep_
+                             - railRippleSin_ * railRippleSinStep_;
+        const double nextSin = railRippleSin_ * railRippleCosStep_
+                             + railRippleCos_ * railRippleSinStep_;
+        railRippleCos_ = nextCos;
+        railRippleSin_ = nextSin;
+    }
+    railRippleVolts_ = railRipplePeakVolts_ * static_cast<float>(railRippleSin_);
 }
 
 float YouKnowEngine::converterHoldDroopVoltsPerSecond(
@@ -12240,8 +12338,6 @@ void YouKnowEngine::advanceDcoPitAndRamp(
     if (serialReplay)
         range = firmwareSerialWalkRange_ = firmwareSerialIntervalStartRange_;
     double pitClockHz = actualRangeClockHz(range);
-    auto serialClock = firmwareSerialClockStart_;
-    double serialClockOrigin = 0.0;
     const double thresholdStart = finiteValue(previousThresholdVolts)
         ? static_cast<double>(previousThresholdVolts) : 6.0;
     const double thresholdEnd = finiteValue(thresholdVolts)
@@ -12275,11 +12371,6 @@ void YouKnowEngine::advanceDcoPitAndRamp(
             ? std::clamp((intervalSeconds - elapsed) / intervalSeconds, 0.0, 1.0) : 0.0;
         return dcoResetCircuitEnabled_ ? age : static_cast<double>(static_cast<float>(age));
     };
-    const auto clocksToNextPitInputFalling = [&](double atElapsed) {
-        return serialReplay && firmwareSerialRangeChanged_
-            ? serialRangeClockPhase(serialClock, atElapsed - serialClockOrigin, range)
-            : rangeClockClocksToNextFallingEdge(atElapsed, range);
-    };
 
     const double voltsFactor = 0.5 * static_cast<double>(rampAmplitudeVolts)
         * initialTotalRampScale;
@@ -12303,8 +12394,6 @@ void YouKnowEngine::advanceDcoPitAndRamp(
         }
     }
 
-    double elapsed = 0.0;
-    unsigned serialEventIndex = 0;
     const unsigned serialEventCount = serialReplay
         ? firmwareSerialDcoCounts_[static_cast<std::size_t>(voice.cardIndex)] : 0;
 
@@ -12365,6 +12454,63 @@ void YouKnowEngine::advanceDcoPitAndRamp(
     }
     else
     {
+        advanceDcoPitAndRampSlow(
+            voice, range, intervalSeconds, eventToleranceSeconds,
+            serialReplay, pitClockHz, thresholdStart, thresholdEnd,
+            thresholdSlope, comparatorPinnedForInterval, addCorrections,
+            serialEventCount);
+    }
+
+    if (addCorrections)
+    {
+        if (!comparatorPinnedForInterval)
+        {
+            const double totalRampScale =
+                static_cast<double>(dco.renderScale)
+                * static_cast<double>(voice.rampCurrentScale);
+            const double rampVolts = 0.5 * rampAmplitudeVolts
+                * totalRampScale * (dco.rampValue + 1.0);
+            const float comparatorAtEnd = pinnedHigh
+                ? 1.0f
+                : (rampVolts >= thresholdEnd ? 1.0f : -1.0f);
+            if (comparatorAtEnd != dco.pulseState)
+            {
+                addStep(dco.pulse, comparatorAtEnd - dco.pulseState, 0.0f);
+                dco.pulseState = comparatorAtEnd;
+#if defined(YOUKNOW_WORK_AUDIT)
+                YOUKNOW_COUNT_DOMAIN_WORK(dcoComparatorTransitions, 1);
+#endif
+            }
+        }
+        voice.previousPulseThresholdVolts = static_cast<float>(thresholdEnd);
+        voice.previousPulsePinnedHigh = pinnedHigh;
+        voice.pulseThresholdPrimed = true;
+    }
+}
+
+[[gnu::noinline]]
+void YouKnowEngine::advanceDcoPitAndRampSlow(
+    Voice& voice, DcoRange range, double intervalSeconds,
+    double eventToleranceSeconds, bool serialReplay, double pitClockHz,
+    double thresholdStart, double thresholdEnd, double thresholdSlope,
+    bool comparatorPinnedForInterval, bool addCorrections,
+    unsigned serialEventCount) noexcept
+{
+    auto& dco = voice.dco;
+    auto serialClock = firmwareSerialClockStart_;
+    double serialClockOrigin = 0.0;
+    const auto eventSamplesAgo = [&](double elapsed) {
+        const double age = intervalSeconds > 0.0
+            ? std::clamp((intervalSeconds - elapsed) / intervalSeconds, 0.0, 1.0) : 0.0;
+        return dcoResetCircuitEnabled_ ? age : static_cast<double>(static_cast<float>(age));
+    };
+    const auto clocksToNextPitInputFalling = [&](double atElapsed) {
+        return serialReplay && firmwareSerialRangeChanged_
+            ? serialRangeClockPhase(serialClock, atElapsed - serialClockOrigin, range)
+            : rangeClockClocksToNextFallingEdge(atElapsed, range);
+    };
+    double elapsed = 0.0;
+    unsigned serialEventIndex = 0;
     // At 8 kHz, 1x, the 4 MHz range clock and divider 8, the closed interval
     // can contain 126 OUT transitions plus 63 reset completions, 63 supply
     // hits and 32 delayed sub edges. A fixed pitch transaction adds one
@@ -12742,33 +12888,6 @@ void YouKnowEngine::advanceDcoPitAndRamp(
             }
         }
     }
-    }
-
-    if (addCorrections)
-    {
-        if (!comparatorPinnedForInterval)
-        {
-            const double totalRampScale =
-                static_cast<double>(dco.renderScale)
-                * static_cast<double>(voice.rampCurrentScale);
-            const double rampVolts = 0.5 * rampAmplitudeVolts
-                * totalRampScale * (dco.rampValue + 1.0);
-            const float comparatorAtEnd = pinnedHigh
-                ? 1.0f
-                : (rampVolts >= thresholdEnd ? 1.0f : -1.0f);
-            if (comparatorAtEnd != dco.pulseState)
-            {
-                addStep(dco.pulse, comparatorAtEnd - dco.pulseState, 0.0f);
-                dco.pulseState = comparatorAtEnd;
-#if defined(YOUKNOW_WORK_AUDIT)
-                YOUKNOW_COUNT_DOMAIN_WORK(dcoComparatorTransitions, 1);
-#endif
-            }
-        }
-        voice.previousPulseThresholdVolts = static_cast<float>(thresholdEnd);
-        voice.previousPulsePinnedHigh = pinnedHigh;
-        voice.pulseThresholdPrimed = true;
-    }
 }
 
 void YouKnowEngine::freewheelVoiceCard(Voice& voice) noexcept
@@ -12869,14 +12988,24 @@ YouKnowEngine::VoiceFilterFrame YouKnowEngine::prepareVoiceFilter(
     Voice& voice, const EngineParameters& parameters,
     float noiseSample) noexcept
 {
-    // One named result on every path, so it is built in the caller's frame
-    // rather than zero-filled here and copied out (with its trajectory).
-    VoiceFilterFrame frame;
+    VoiceFilterFrame frame(VoiceFilterFrame::Uninit{});
+    prepareVoiceFilterInto(voice, parameters, noiseSample, frame);
+    return frame;
+}
+
+void YouKnowEngine::prepareVoiceFilterInto(
+    Voice& voice, const EngineParameters& parameters,
+    float noiseSample, VoiceFilterFrame& frame) noexcept
+{
+    frame.shotFactorFrame = -1;
+    frame.shotFactorRefresh = true;
+    frame.hasTrajectory = false;
+    frame.needsFilter = false;
     // Extension slots have no continuously powered voice card behind them.
     // Their digital portamento state still advances on the converter pass,
     // but an unassigned slot has no DCO/filter/audio state that must run.
     if (!voice.active && voice.cardIndex >= hardwareVoices)
-        return frame;
+        return;
 
     // A retired physical card's render is computed and then discarded: the
     // caller drops the sample, so the only thing this pass can change is the
@@ -12889,14 +13018,14 @@ YouKnowEngine::VoiceFilterFrame YouKnowEngine::prepareVoiceFilter(
         && !coupledMixerEnabled_ && !voiceFilterRateIslandEnabled())
     {
         freewheelVoiceCard(voice);
-        return frame;
+        return;
     }
 
 #if defined(YOUKNOW_WORK_AUDIT)
     YOUKNOW_COUNT_DOMAIN_WORK(dcoFrames, 1);
 #endif
     auto& dco = voice.dco;
-    const auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
+    auto& card = cards_[static_cast<std::size_t>(voice.cardIndex)];
     const auto boundedOmegaStep = [&](float baseOmegaStep) {
         const int factor = voiceFilterRateIslandEnabled() ? voiceVcaAntialiasKernel_.factor : 1;
         return static_cast<float>(OtaCascade::clampOmegaStep(
@@ -12941,8 +13070,7 @@ YouKnowEngine::VoiceFilterFrame YouKnowEngine::prepareVoiceFilter(
     // timestamps above; their logic levels are independent of ramp amplitude.
     const float pulseOut =
         dco.pulse.advance(dco.pulseState) * pulseMixVolts * pulseLevelScale_;
-    const float subCurrent = parameters.enableSubDiodeControl
-        ? SubLevelDiodeLaw::gain(subCv_) : static_cast<float>(subCv_);
+    const float subCurrent = subLevelCurrent(parameters.enableSubDiodeControl);
     const float subGain = subMixVolts * subCurrent
         * (1.0f + card.subLevelError * 0.03f * parameters.calibration);
     // Half-wave: AC +/- subGain as before, plus a +subGain mean (see the
@@ -13118,7 +13246,7 @@ YouKnowEngine::VoiceFilterFrame YouKnowEngine::prepareVoiceFilter(
                 static_cast<float>(cutoffCounts), card, parameters.calibration,
                 powerSupplyDroop_ - railRippleVolts_);
             const float calibrationFeedback = parameters.useFixedVcfServiceFrequencyTrim
-                ? resonanceFeedbackFor(1.0f, card, parameters.calibration,
+                ? cachedResonanceFeedbackFor(1.0f, card, parameters.calibration,
                     parameters.useCircuitDerivedResonanceShape, parameters.enableResonanceSoftJunction)
                 : mappedFeedback;
             const float cutoffHz = vcfEffectiveCutoffHz(
@@ -13218,7 +13346,6 @@ YouKnowEngine::VoiceFilterFrame YouKnowEngine::prepareVoiceFilter(
     frame.headroom = dynamicHeadroom;
     frame.hasTrajectory = controlTrajectory != nullptr;
     frame.needsFilter = true;
-    return frame;
 }
 
 float YouKnowEngine::applyVoiceFilterShotNoise(
@@ -13796,7 +13923,9 @@ float YouKnowEngine::renderVoiceFilterIsland(Voice& voice,
     // zero-filling) a fresh frame per interval bought nothing. The
     // shot-factor fields are read by applyVoiceFilterShotNoise whether or not
     // ShotFrame is set, so an interval without it restores their defaults.
-    VoiceFilterFrame local;
+    VoiceFilterFrame local(VoiceFilterFrame::Uninit{});
+    local.shotFactorFrame = -1;
+    local.shotFactorRefresh = true;
     local.hasTrajectory = true;
     const auto circuit = [&](float input,
         const VoiceRateIsland<Context>::Interval& interval) noexcept -> float {
@@ -14161,8 +14290,12 @@ std::array<float, 2> YouKnowEngine::renderVoiceFilterIslandPair(
     else
         reconstruct(std::integral_constant<int, 1>{});
 
-    VoiceFilterFrame local0;
-    VoiceFilterFrame local1;
+    VoiceFilterFrame local0(VoiceFilterFrame::Uninit{});
+    VoiceFilterFrame local1(VoiceFilterFrame::Uninit{});
+    local0.shotFactorFrame = -1;
+    local0.shotFactorRefresh = true;
+    local1.shotFactorFrame = -1;
+    local1.shotFactorRefresh = true;
     local0.hasTrajectory = true;
     local1.hasTrajectory = true;
 
@@ -14576,9 +14709,18 @@ std::array<float, 4> YouKnowEngine::renderVoiceFilterIslandQuad(
     else
         reconstruct(std::integral_constant<int, 1>{});
 
-    std::array<VoiceFilterFrame, 4> locals {};
+    std::array<VoiceFilterFrame, 4> locals {
+        VoiceFilterFrame(VoiceFilterFrame::Uninit{}),
+        VoiceFilterFrame(VoiceFilterFrame::Uninit{}),
+        VoiceFilterFrame(VoiceFilterFrame::Uninit{}),
+        VoiceFilterFrame(VoiceFilterFrame::Uninit{})
+    };
     for (auto& local : locals)
+    {
+        local.shotFactorFrame = -1;
+        local.shotFactorRefresh = true;
         local.hasTrajectory = true;
+    }
 
     const auto prepareInterval = [&](Voice& voice, float& input,
                                      VoiceFilterFrame& local,
@@ -15028,7 +15170,8 @@ float YouKnowEngine::renderVoice(Voice& voice,
                                     const EngineParameters& parameters,
                                     float noiseSample) noexcept
 {
-    auto frame = prepareVoiceFilter(voice, parameters, noiseSample);
+    VoiceFilterFrame frame(VoiceFilterFrame::Uninit{});
+    prepareVoiceFilterInto(voice, parameters, noiseSample, frame);
     if (!frame.needsFilter)
         return 0.0f;
     if (voiceFilterRateIslandEnabled())
@@ -15063,8 +15206,10 @@ std::array<float, 2> YouKnowEngine::renderVoicePair(
     Voice& first, Voice& second, const EngineParameters& parameters,
     float noiseSample) noexcept
 {
-    auto firstFrame = prepareVoiceFilter(first, parameters, noiseSample);
-    auto secondFrame = prepareVoiceFilter(second, parameters, noiseSample);
+    VoiceFilterFrame firstFrame(VoiceFilterFrame::Uninit{});
+    VoiceFilterFrame secondFrame(VoiceFilterFrame::Uninit{});
+    prepareVoiceFilterInto(first, parameters, noiseSample, firstFrame);
+    prepareVoiceFilterInto(second, parameters, noiseSample, secondFrame);
     if (voiceFilterRateIslandEnabled())
     {
         const bool restFirst = firstFrame.needsFilter
@@ -15151,10 +15296,15 @@ std::array<float, 4> YouKnowEngine::renderVoiceQuad(
     const std::array<Voice*, 4>& voices,
     const EngineParameters& parameters, float noiseSample) noexcept
 {
-    std::array<VoiceFilterFrame, 4> frames;
+    std::array<VoiceFilterFrame, 4> frames {
+        VoiceFilterFrame(VoiceFilterFrame::Uninit{}),
+        VoiceFilterFrame(VoiceFilterFrame::Uninit{}),
+        VoiceFilterFrame(VoiceFilterFrame::Uninit{}),
+        VoiceFilterFrame(VoiceFilterFrame::Uninit{})
+    };
     for (std::size_t lane = 0; lane < voices.size(); ++lane)
-        frames[lane] = prepareVoiceFilter(
-            *voices[lane], parameters, noiseSample);
+        prepareVoiceFilterInto(
+            *voices[lane], parameters, noiseSample, frames[lane]);
 
     if (voiceFilterRateIslandEnabled())
     {
@@ -15558,6 +15708,115 @@ void YouKnowEngine::processOutputSummer(float& wetLeft,float& wetRight,
 
 }
 
+void YouKnowEngine::advanceVoiceVcaJunctionPairs(
+    const EngineParameters&, double dt,
+    bool hasVcaEvent, int eventSlot, bool,
+    std::array<bool, hardwareVoices>& outReady,
+    std::array<double, hardwareVoices>& outCharge,
+    std::array<double, hardwareVoices>& outControl) noexcept
+{
+    const auto& circuit = voiceVcaJunctionCircuit();
+    for (int base = 0; base < hardwareVoices; base += 2)
+    {
+        const auto i0 = static_cast<std::size_t>(base);
+        const auto i1 = static_cast<std::size_t>(base + 1);
+        auto& v0 = voices_[i0];
+        auto& v1 = voices_[i1];
+        const bool ev0 = hasVcaEvent && eventSlot == base;
+        const bool ev1 = hasVcaEvent && eventSlot == (base + 1);
+        if (!v0.vcaJunctionChargeInitialised)
+            initialiseVoiceVcaJunctionCharge(v0);
+        if (!v1.vcaJunctionChargeInitialised)
+            initialiseVoiceVcaJunctionCharge(v1);
+        const double t0 = cards_[static_cast<std::size_t>(v0.cardIndex)].vcaJunctionCelsius;
+        const double t1 = cards_[static_cast<std::size_t>(v1.cardIndex)].vcaJunctionCelsius;
+        outCharge[i0] = v0.vcaJunctionCharge;
+        outCharge[i1] = v1.vcaJunctionCharge;
+        double emitter0 = 0.0;
+        double emitter1 = 0.0;
+        if (!ev0 && !ev1)
+        {
+            circuit.advanceAndSamplePair(
+                outCharge[i0], v0.vcaControlTarget, t0, v0.vcaJunctionCurrentCache,
+                outControl[i0], emitter0,
+                outCharge[i1], v1.vcaControlTarget, t1, v1.vcaJunctionCurrentCache,
+                outControl[i1], emitter1, dt);
+            outReady[i0] = true;
+            outReady[i1] = true;
+        }
+        else
+        {
+            if (!ev0)
+            {
+                circuit.advanceAndSample(
+                    outCharge[i0], v0.vcaControlTarget, dt, t0,
+                    v0.vcaJunctionCurrentCache, outControl[i0], emitter0);
+                outReady[i0] = true;
+            }
+            if (!ev1)
+            {
+                circuit.advanceAndSample(
+                    outCharge[i1], v1.vcaControlTarget, dt, t1,
+                    v1.vcaJunctionCurrentCache, outControl[i1], emitter1);
+                outReady[i1] = true;
+            }
+        }
+    }
+}
+
+[[gnu::noinline]]
+void YouKnowEngine::advanceVoiceVcaJunctionEvent(
+    Voice& voice, double dt, bool reconstructVca, bool isEvent,
+    double previousTarget, double eventPosition, double target,
+    double vcaThermal,
+    VcaControlReconstruction& vcaInterval) noexcept
+{
+    if (!voice.vcaJunctionChargeInitialised)
+        initialiseVoiceVcaJunctionCharge(voice);
+    const auto& circuit = voiceVcaJunctionCircuit();
+    const auto& vcaCard = cards_[static_cast<std::size_t>(voice.cardIndex)];
+    const double temperature = vcaCard.vcaJunctionCelsius;
+    if (isEvent)
+    {
+        voice.vcaJunctionCharge = circuit.advance(
+            voice.vcaJunctionCharge, previousTarget, dt * eventPosition,
+            temperature, &voice.vcaJunctionCurrentCache);
+        if (reconstructVca)
+        {
+            const double emitter = circuit.emitterAmpsAtCharge(
+                voice.vcaJunctionCharge, temperature, &voice.vcaJunctionCurrentCache);
+            const double control = voice.vcaJunctionCharge
+                + EvidenceVcaCalibration::inputOhms * emitter
+                    / VoiceVcaControlLaw::controlFullScaleVolts;
+            vcaInterval.eventGain = static_cast<float>(control) > .001f
+                ? static_cast<float>(emitter / vcaCard.vcaJunctionServiceEmitterAmps) : 0.0f;
+            vcaInterval.eventBeforeSlope = static_cast<float>(
+                VcaControlReconstruction::gainSlope(
+                    vcaInterval.eventGain, control, previousTarget, dt,
+                    VoiceVcaControlLaw::controlFullScaleVolts, vcaThermal,
+                    vcaCard.vcaJunctionServiceEmitterAmps));
+            vcaInterval.eventAfterSlope = static_cast<float>(
+                VcaControlReconstruction::gainSlope(
+                    vcaInterval.eventGain, control, target, dt,
+                    VoiceVcaControlLaw::controlFullScaleVolts, vcaThermal,
+                    vcaCard.vcaJunctionServiceEmitterAmps));
+            vcaInterval.eventPosition = static_cast<float>(eventPosition);
+        }
+        voice.vcaJunctionCharge = circuit.advance(
+            voice.vcaJunctionCharge, target, dt * (1.0 - eventPosition),
+            temperature, &voice.vcaJunctionCurrentCache);
+        voice.vcaControl = circuit.controlAtCharge(
+            voice.vcaJunctionCharge, temperature, &voice.vcaJunctionCurrentCache);
+        return;
+    }
+    double outControl = 0.0;
+    double outEmitter = 0.0;
+    circuit.advanceAndSample(
+        voice.vcaJunctionCharge, target, dt, temperature,
+        voice.vcaJunctionCurrentCache, outControl, outEmitter);
+    voice.vcaControl = outControl;
+}
+
 void YouKnowEngine::process(float* left, float* right, int numSamples)
 {
     if (left == nullptr || right == nullptr || numSamples <= 0)
@@ -15725,6 +15984,25 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
         parameters.outputSelector != OutputNetwork::Selector::High
         || parameters.outputLoadOhms > 0.0f
         || parameters.outputCapacitancePf > 0.0f;
+    const auto computeLiveSlots = [&]() noexcept {
+        if (voiceLimit() > hardwareVoices)
+            return maxVoices;
+        int last = hardwareVoices;
+        for (int slot = hardwareVoices; slot < maxVoices; ++slot)
+        {
+            const auto& v = voices_[static_cast<std::size_t>(slot)];
+            if (v.active || v.vcaControl != 0.0 || v.vcaControlTarget != 0.0f
+                || v.cutoffCounts != v.cutoffCountsTarget || v.dcoCv != v.dcoCvTarget
+                || v.vcaJunctionChargeInitialised || v.energy != 0.0f
+                || exactVcfControlInterval_[static_cast<std::size_t>(slot)])
+                last = slot + 1;
+        }
+        return last;
+    };
+    int liveSlots = computeLiveSlots();
+    float lastNetworkVolume = -1.0f;
+    float lastNetworkCelsius = -1000.0f;
+    float lastNetworkCalibration = -1.0f;
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
@@ -16128,8 +16406,9 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             // Keep the sum as an explicit proxy. Unit Character scales its
             // consequence once, where the cutoff shift is applied.
             float totalVoiceEnergy = 0.0f;
-            for (const auto& v : voices_)
+            for (int slot = 0; slot < liveSlots; ++slot)
             {
+                const auto& v = voices_[static_cast<std::size_t>(slot)];
                 if (v.active)
                     totalVoiceEnergy += v.energy;
             }
@@ -16147,6 +16426,9 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             // Every slot, not just the first `limit` of them. The voice count
             // bounds what the key assigner may take; lowering it must stop new
             // notes rather than freeze notes that are already sounding.
+            std::array<bool, hardwareVoices> vcaPreReady {};
+            std::array<double, hardwareVoices> vcaPreCharge {};
+            std::array<double, hardwareVoices> vcaPreControl {};
             const auto updateVoiceForInterval = [&](int slot) {
                 auto& voice = voices_[static_cast<std::size_t>(slot)];
                 if (activeConverterTimingProfile_ == ConverterTimingProfile::FirmwareSerialReplay)
@@ -16250,38 +16532,19 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     const double dt = coefficients.internalIntervalSeconds;
                     if (voiceVcaJunctionTemperatureEnabled(parameters))
                     {
-                        if (!voice.vcaJunctionChargeInitialised)
-                            initialiseVoiceVcaJunctionCharge(voice);
-                        const auto& circuit = voiceVcaJunctionCircuit();
-                        const double temperature = cards_[static_cast<std::size_t>(voice.cardIndex)].vcaJunctionCelsius;
-                        if (voiceVcaEvent)
+                        if (slot < hardwareVoices && vcaPreReady[static_cast<std::size_t>(slot)])
                         {
-                            voice.vcaJunctionCharge = circuit.advance(voice.vcaJunctionCharge,
-                                physicalHoldEvent.previousTarget, dt * physicalHoldEvent.position, temperature,
-                                &voice.vcaJunctionCurrentCache);
-                            if (reconstructVca)
-                            {
-                                const double emitter = circuit.emitterAmpsAtCharge(
-                                    voice.vcaJunctionCharge, temperature, &voice.vcaJunctionCurrentCache);
-                                const double control = voice.vcaJunctionCharge
-                                    + EvidenceVcaCalibration::inputOhms * emitter
-                                        / VoiceVcaControlLaw::controlFullScaleVolts;
-                                vcaInterval.eventGain = static_cast<float>(control) > .001f
-                                    ? static_cast<float>(emitter / vcaCard.vcaJunctionServiceEmitterAmps) : 0.0f;
-                                vcaInterval.eventBeforeSlope = vcaSlope(vcaInterval.eventGain,
-                                    control, physicalHoldEvent.previousTarget);
-                                vcaInterval.eventAfterSlope = vcaSlope(vcaInterval.eventGain,
-                                    control, physicalHoldEvent.target);
-                                vcaInterval.eventPosition = static_cast<float>(physicalHoldEvent.position);
-                            }
-                            voice.vcaJunctionCharge = circuit.advance(voice.vcaJunctionCharge,
-                                physicalHoldEvent.target, dt * (1.0 - physicalHoldEvent.position), temperature,
-                                &voice.vcaJunctionCurrentCache);
+                            voice.vcaJunctionCharge = vcaPreCharge[static_cast<std::size_t>(slot)];
+                            voice.vcaControl = vcaPreControl[static_cast<std::size_t>(slot)];
                         }
-                        else voice.vcaJunctionCharge = circuit.advance(voice.vcaJunctionCharge,
-                            voice.vcaControlTarget, dt, temperature, &voice.vcaJunctionCurrentCache);
-                        voice.vcaControl = circuit.controlAtCharge(voice.vcaJunctionCharge, temperature,
-                            &voice.vcaJunctionCurrentCache);
+                        else
+                        {
+                            advanceVoiceVcaJunctionEvent(
+                                voice, dt, reconstructVca, voiceVcaEvent,
+                                physicalHoldEvent.previousTarget, physicalHoldEvent.position,
+                                voiceVcaEvent ? physicalHoldEvent.target : voice.vcaControlTarget,
+                                vcaThermal, vcaInterval);
+                        }
                     }
                     else
                     {
@@ -16374,6 +16637,18 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     sounding = true;
             };
             const auto renderVoices = [&](auto earlyTag) {
+                if (!envelopeHoldsConfigured_
+                    && parameters.enableCoupledVoiceVcaControl
+                    && voiceVcaJunctionTemperatureEnabled(parameters)
+                    && !(holdIdleCards_ && !anyVoiceActive_))
+                {
+                    const bool isVcaEvent = physicalHoldEvent.active
+                        && physicalHoldEvent.write.destination == ConverterDestination::VoiceVca;
+                    advanceVoiceVcaJunctionPairs(
+                        parameters, coefficients.internalIntervalSeconds,
+                        isVcaEvent, physicalHoldEvent.write.voice, false,
+                        vcaPreReady, vcaPreCharge, vcaPreControl);
+                }
                 constexpr bool useCubicEarly = decltype(earlyTag)::value;
 #if defined(YOUKNOW_HAS_VCF_PAIR_SIMD) && !defined(YOUKNOW_WORK_AUDIT)
                 if constexpr (useCubicEarly)
@@ -16385,7 +16660,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                         std::array<Voice*, hardwareVoices> inactiveCards {};
                         int activeCount = 0;
                         int inactiveCount = 0;
-                        for (int slot = 0; slot < maxVoices; ++slot)
+                        for (int slot = 0; slot < liveSlots; ++slot)
                         {
                             auto& voice = voices_[static_cast<std::size_t>(slot)];
                             if (holdIdleCards_ && !anyVoiceActive_ && !voice.active)
@@ -16448,7 +16723,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                     }
                 }
 #endif
-                for (int slot = 0; slot < maxVoices; ++slot)
+                for (int slot = 0; slot < liveSlots; ++slot)
                 {
                     auto& voice = voices_[static_cast<std::size_t>(slot)];
                     if (holdIdleCards_ && !anyVoiceActive_ && !voice.active)
@@ -16491,7 +16766,10 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                 && activeConverterTimingProfile_ != ConverterTimingProfile::FirmwareSerialReplay
                 && converterPassCompleted && assignmentRescanPending_
                 && assignmentRescanPassArmed_)
+            {
                 completeVoiceAssignmentRescan();
+                liveSlots = computeLiveSlots();
+            }
             controlScanPhase_ += coefficients.scanPhasePerInternalSample;
             if (lfoSyncPhaseIncrement > 0.0)
             {
@@ -16514,7 +16792,10 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
                 // Complete the logical assigner rescan only when the entire
                 // 02EC→07B5 pass has returned, after every off-gate VCA hold.
                 if (assignmentRescanPending_ && assignmentRescanPassArmed_)
+                {
                     completeVoiceAssignmentRescan();
+                    liveSlots = computeLiveSlots();
+                }
                 if (assignmentRescanPending_) assignmentRescanPassArmed_ = true;
                 refreshFirmwareControlTrace();
                 advanceFirmwareControlEvents(controlScanPhase_);
@@ -16822,9 +17103,19 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
             outputRight, outputCouplingG_, 0.0f, outputCouplingGain);
         const double wiperDrawLeft = outputWiperNoiseRandomLeft_.Bipolar();
         const double wiperDrawRight = outputWiperNoiseRandomRight_.Bipolar();
-        (void) outputNetwork_.setVolume(glidedVolume_);
-        (void) outputNetwork_.setNoise(jackBoardCelsius_ + 273.15,
-                                parameters.calibration);
+        if (glidedVolume_ != lastNetworkVolume
+            || jackBoardCelsius_ != lastNetworkCelsius
+            || parameters.calibration != lastNetworkCalibration)
+        {
+            (void) outputNetwork_.setVolume(glidedVolume_);
+            (void) outputNetwork_.setNoise(jackBoardCelsius_ + 273.15,
+                                    parameters.calibration);
+            (void) headphoneOutput_.setVolume(glidedVolume_);
+            (void) headphoneOutput_.setNoise(jackBoardCelsius_ + 273.15, parameters.calibration);
+            lastNetworkVolume = glidedVolume_;
+            lastNetworkCelsius = jackBoardCelsius_;
+            lastNetworkCalibration = parameters.calibration;
+        }
         // Random::Bipolar() is uniform (-1, 1) with RMS 1/sqrt(3); these
         // stages take unit-RMS draws. One folded constant rather than eight
         // libm calls per host sample under -fno-builtin.
@@ -16839,8 +17130,6 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
         // Random streams are separate from the LINE output/wiper streams
         // (while Chorus retains xorshift32 for deterministic BBD clock/packet
         // oracles).
-        (void) headphoneOutput_.setVolume(glidedVolume_);
-        (void) headphoneOutput_.setNoise(jackBoardCelsius_ + 273.15, parameters.calibration);
         const auto headphoneOutput = headphoneOutput_.process(
             networkInputLeft * internalVoltsPerUnit, networkInputRight * internalVoltsPerUnit,
             unitRms * headphoneNoiseRandomLeft_.Bipolar(),

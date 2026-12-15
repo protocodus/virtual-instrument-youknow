@@ -3589,6 +3589,17 @@ private:
         // 4.8 Vp-p (EngineParameters::enableResonanceServiceTrim). 1 at Unit
         // Character 0 and with the adjustment switched off.
         float vcfServiceResonanceScale { 1.0f };
+        // Cached resonanceFeedbackFor outputs for live RESO CV and the fixed
+        // full-travel service reference (resonanceCv = 1.0f).
+        float cachedResonanceCv { -1.0f };
+        float cachedResonanceCalibration { -1.0f };
+        float cachedResonanceServiceScale { -1.0f };
+        std::uint8_t cachedResonanceMode { 0xffu };
+        float cachedResonanceFeedback { 0.0f };
+        float cachedFullResonanceCalibration { -1.0f };
+        float cachedFullResonanceServiceScale { -1.0f };
+        std::uint8_t cachedFullResonanceMode { 0xffu };
+        float cachedFullResonanceFeedback { 0.0f };
         // How much of the aged-unit cutoff flattening this card takes: a
         // seeded uniform [0, 1] draw, so some cards drift little -- the
         // documented recalibration's qualitative pattern (most voices about a
@@ -3957,6 +3968,15 @@ private:
                               bool previousPinnedHigh,
                               bool pinnedHigh,
                               bool addCorrections) noexcept;
+    void advanceDcoPitAndRampSlow(Voice& voice, DcoRange range,
+                                  double intervalSeconds,
+                                  double eventToleranceSeconds,
+                                  bool serialReplay, double pitClockHz,
+                                  double thresholdStart, double thresholdEnd,
+                                  double thresholdSlope,
+                                  bool comparatorPinnedForInterval,
+                                  bool addCorrections,
+                                  unsigned serialEventCount) noexcept;
     // Fraction of the ramp's full excursion consumed by the finite-slope reset
     // at a given period, clamped so a very high note cannot invert the ramp.
     static float resetFraction(double periodSeconds) noexcept;
@@ -4150,6 +4170,9 @@ private:
     [[nodiscard]] static float resonanceFeedbackFor(
         float resonanceCv, const VoiceCard& card, float calibration,
         bool circuitDerivedShape, bool softJunction = false) noexcept;
+    [[nodiscard]] static float cachedResonanceFeedbackFor(
+        float resonanceCv, VoiceCard& card, float calibration,
+        bool circuitDerivedShape, bool softJunction = false) noexcept;
     [[nodiscard]] static float cutoffAnalogCounts(
         float cutoffCounts, const VoiceCard& card, float calibration,
         float powerSupplyDroop) noexcept;
@@ -4195,20 +4218,41 @@ private:
         float rawNoise, float level, bool levelBeforeC41) noexcept;
     struct VoiceFilterFrame
     {
-        OtaShotNoise::Vector shotNoiseOrigin {};
-        double shotNoiseInput {}, shotNoiseOmega {}, shotNoiseFeedback {}, shotNoiseHeadroom {};
+        struct Uninit {};
+        VoiceFilterFrame() noexcept
+            : shotNoiseOrigin {}, shotNoiseInput {}, shotNoiseOmega {}, shotNoiseFeedback {}, shotNoiseHeadroom {},
+              trajectory {}
+        {}
+        explicit VoiceFilterFrame(Uninit) noexcept {}
+        OtaShotNoise::Vector shotNoiseOrigin;
+        double shotNoiseInput, shotNoiseOmega, shotNoiseFeedback, shotNoiseHeadroom;
         // Island frame of this local interval when its shot-noise factor may
         // be shared within the frame (-1 otherwise), and whether this is the
         // frame's first interval, which refreshes the factor.
         std::int64_t shotFactorFrame { -1 };
         bool shotFactorRefresh { true };
-        float input {};
-        float omegaStep {};
-        float headroom {};
-        OtaCascade::ControlTrajectory trajectory {};
+        float input { 0.0f };
+        float omegaStep { 0.0f };
+        float headroom { 0.0f };
+        OtaCascade::ControlTrajectory trajectory;
         bool hasTrajectory { false };
         bool needsFilter { false };
     };
+    void advanceVoiceVcaJunctionPairs(
+        const EngineParameters& parameters, double dt,
+        bool hasVcaEvent, int eventSlot, bool reconstructVca,
+        std::array<bool, hardwareVoices>& outReady,
+        std::array<double, hardwareVoices>& outCharge,
+        std::array<double, hardwareVoices>& outControl) noexcept;
+    void advanceVoiceVcaJunctionEvent(
+        Voice& voice, double dt, bool reconstructVca, bool isEvent,
+        double previousTarget, double eventPosition, double target,
+        double vcaThermal,
+        VcaControlReconstruction& vcaInterval) noexcept;
+    [[nodiscard]] float subLevelCurrent(bool enableDiode) const noexcept;
+    void prepareVoiceFilterInto(
+        Voice& voice, const EngineParameters& parameters,
+        float noiseSample, VoiceFilterFrame& frame) noexcept;
     [[nodiscard]] float applyVoiceFilterShotNoise(
         Voice& voice, const VoiceFilterFrame& frame, float filtered,
         const VoiceFilterIslandContext* context = nullptr) noexcept;
@@ -4735,13 +4779,26 @@ private:
     // above. It is chassis-wide, so recomputing it per voice recomputed the
     // same number six times.
     float thermalWarmupFraction_ { 0.0f };
+    double thermalWarmupStepDecay_ { 1.0 };
+    double thermalWarmupDecay_ { 1.0 };
+    int thermalWarmupResyncCounter_ { 0 };
     float powerSupplyDroop_ { 0.0f };
     // The rail ripple's phase and the volts it puts on the card rail this
     // internal sample (see advanceRailRipple). Double for the phase, so an
     // accumulated 2 pi never rounds the increment away.
     double railRipplePhase_ { 0.0 };
+    double railRipplePhaseStep_ { 0.0 };
+    double railRippleCosStep_ { 1.0 };
+    double railRippleSinStep_ { 0.0 };
+    double railRippleCos_ { 1.0 };
+    double railRippleSin_ { 0.0 };
+    int railRippleResyncCounter_ { 0 };
     float railRippleVolts_ { 0.0f };
     float railRipplePeakVolts_ { railRipplePeakVolts() };
+    mutable double cachedSubCv_ { -1.0 };
+    mutable float cachedSubCurrent_ { 0.0f };
+    mutable bool cachedSubDiode_ { false };
+    mutable bool cachedSubCurrentValid_ { false };
     // Settled once per block beside the converter hold coefficients, because
     // it depends on the internal rate the pending quality switch may just have
     // changed.
