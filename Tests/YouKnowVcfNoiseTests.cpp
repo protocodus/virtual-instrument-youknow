@@ -29,7 +29,7 @@ struct YouKnowTestAccess
             const auto& second = b.voices_[card];
             if (bitCast<std::uint64_t>(first.noiseRandom)
                     != bitCast<std::uint64_t>(second.noiseRandom)
-                || first.filter.stageNoiseHistory != second.filter.stageNoiseHistory
+                || first.filter.StageNoiseHistory() != second.filter.StageNoiseHistory()
                 || a.cards_[card].johnsonTemperatureScale
                        != b.cards_[card].johnsonTemperatureScale)
                 return false;
@@ -50,7 +50,7 @@ struct YouKnowTestAccess
         engine.freewheelVoiceCard(voice);
         std::array<double, 4> sample{};
         for (std::size_t i = 0; i < 4; ++i)
-            sample[i] = voice.filter.stageNoiseHistory[i][0];
+            sample[i] = voice.filter.StageNoiseHistory()[i][0];
         return sample;
     }
 };
@@ -448,14 +448,14 @@ void vectorAndState()
     Cascade c;
     for (int n = 0; n < 5; ++n)
         c.setStageNoise({ 0.01, 0.02, 0.03, 0.04 });
-    const auto history = c.stageNoiseHistory;
+    const auto history = c.StageNoiseHistory();
     c.retime(0.1f, 0.2f);
-    require(c.stageNoiseHistoryCount == 0, "noise reconstruction retains an obsolete rate grid");
+    require(c.StageNoiseHistoryCount() == 0, "noise reconstruction retains an obsolete rate grid");
     for (std::size_t i = 0; i < 4; ++i)
-        require(c.stageNoiseHistory[i][0] == history[i][0],
+        require(c.StageNoiseHistory()[i][0] == history[i][0],
                 "retime lost the shared noise endpoint");
     c.reset();
-    require(c.stageNoiseHistoryCount == 0 && c.stageNoiseAt == decltype(c.stageNoiseAt){},
+    require(c.StageNoiseHistoryCount() == 0 && c.StageNoiseAt() == std::decay_t<decltype(c.StageNoiseAt())>{},
             "reset leaves stale resistor noise");
 }
 } // namespace

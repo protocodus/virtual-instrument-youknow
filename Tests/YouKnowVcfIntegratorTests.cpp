@@ -236,23 +236,19 @@ struct YouKnowTestAccess
         const std::array<double, 3>& history, double omega) noexcept
     {
         cascade.state = state;
-        cascade.inputHistory = history;
-        cascade.inputHistoryCount = 2;
-        cascade.previousOmegaStep = omega;
-        cascade.previousFeedback = 3.0;
-        cascade.previousHeadroom = headroom();
-        cascade.parameterHistoryPrimed = true;
+        cascade.SeedHistory(history, 2);
+        cascade.SeedParameterHistory(omega, 3.0, headroom(), true);
     }
 
     static const std::array<double, 3>& inputHistory(
         const Cascade& cascade) noexcept
     {
-        return cascade.inputHistory;
+        return cascade.InputHistory();
     }
 
     static double previousOmegaStep(const Cascade& cascade) noexcept
     {
-        return cascade.previousOmegaStep;
+        return cascade.PreviousOmegaStep();
     }
 };
 } // namespace youknow
@@ -1570,7 +1566,7 @@ void testResonanceReturnHeadroomFollowsTheStages()
     const auto limitCycle = [](double scale, bool followsStage) {
         Cascade cascade;
         cascade.reset();
-        cascade.resonanceHeadroomFollowsStage = followsStage;
+        cascade.loopHeadroomFollowsStage = followsStage;
         Access::setState(cascade, { 1.0, 1.0, 1.0, 1.0 });
         const float headroom = static_cast<float>(Access::headroom() * scale);
         constexpr float omega = 0.0081f; // about 248 Hz on a 192 kHz grid

@@ -129,7 +129,7 @@ void cascadeFallbacks()
     using Access=youknow::YouKnowTestAccess;
     const auto make=[] {
         Access::Cascade c;
-        c.state={.1,.05,.02,.01};c.inputHistory={.1,-.1,.2};c.inputHistoryCount=2;
+        c.state={.1,.05,.02,.01};c.SeedHistory({.1,-.1,.2},2);
         return c;
     };
     const auto same=[](const Access::Cascade& a,const Access::Cascade& b,float x,float y) {

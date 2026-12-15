@@ -32,6 +32,7 @@
 #include "YouKnowOriginalPerformance.h"
 
 #include "ProtocodusDSP/Filters/DelayLine.h"
+#include "ProtocodusDSP/Filters/OtaLadder.h"
 #include "ProtocodusDSP/Math/Random.h"
 #include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
 
@@ -3045,216 +3046,106 @@ private:
         void reset() noexcept;
     };
 
-    // Four transconductor stages plus the inverting resonance return. The
-    // physical continuous-time equations are advanced directly with two
-    // half-interval, five-stage Merson steps. A causal current-plus-three-past
-    // reconstruction supplies the input at every stage abscissa without
-    // lookahead.
-    struct OtaCascade
+    // Four transconductor stages plus the inverting resonance return.
+    // Delegates the continuous-time Merson/RK4 solver, causal cubic input &
+    // stage-noise reconstruction, and Double2/Float4 settled SIMD paths to
+    // ProtocodusDSP::Filters::OtaCascade with +0 B extra member state.
+    struct OtaCascade : protocodus::dsp::filters::OtaCascade
     {
-        static constexpr std::array<double, 7> controlNodePositions {
-            0.0, 1.0 / 6.0, 1.0 / 4.0, 1.0 / 2.0,
-            2.0 / 3.0, 3.0 / 4.0, 1.0
-        };
-        struct ControlTrajectory
+        using Base = protocodus::dsp::filters::OtaCascade;
+        using Base::ControlTrajectory;
+        using Base::Tableau;
+
+        static constexpr std::array<double, 7> controlNodePositions =
+            Base::kControlNodePositions;
+        static constexpr int integrationSubsteps = Base::kIntegrationSubsteps;
+        static constexpr int rhsEvaluationsPerInterval =
+            Base::kMaxRhsEvaluationsPerInterval;
+        static constexpr double singleStepRk4Limit = Base::kSingleStepRk4Limit;
+        static constexpr double halfStepRk4Limit = Base::kHalfStepRk4Limit;
+        static constexpr double maximumClosedLoopSpectralFactor =
+            Base::kMaximumClosedLoopSpectralFactor;
+        static constexpr double maximumOmegaStep = Base::kMaximumOmegaStep;
+        static constexpr double maximumInputReconstructionL1 =
+            Base::kMaximumInputReconstructionL1;
+
+        OtaCascade() noexcept
         {
-            std::array<double, controlNodePositions.size()> omegaStep {};
-            std::array<double, controlNodePositions.size()> feedback {};
-            std::array<double, controlNodePositions.size()> headroom {};
-            bool uniformOmega { false };
-            bool uniformFeedback { false };
-            bool uniformHeadroom { false };
-        };
+            fixedLoopHeadroom = static_cast<double>(
+                VoicedResonanceCompatibilityProfile::loopHeadroomVolts);
+            nominalStageHeadroom = otaHeadroomVolts;
+            clampStageOmega = false;
+            loopHeadroomFollowsStage = true;
+        }
 
-        // Capacitor voltages are the complete physical state. Double precision
-        // keeps the explicit high-order step from throwing away the accuracy
-        // it gains over the former float path-average solve.
-        std::array<double, 4> state {};
-        std::array<float, 4> offsetVoltage {};
-        // The resonance BA662's input offset in module-node volts. Its pair
-        // sees stage four through the 100k/1.5k divider, so a pair offset
-        // stands `loopDividerRatio` times taller at the node. It is added to
-        // the pair's differential input inside the loop return, so the
-        // gm*V_os feedthrough scales with the control current and is exactly
-        // zero with the loop open.
-        float resonanceOffsetVolts {};
-        // Independent equivalent input voltages of each stage's resistor
-        // network. They use the audio input's same causal cubic reconstruction
-        // at the solver nodes; none enters the resonance compensation input.
-        std::array<std::array<double, 4>, controlNodePositions.size()> stageNoiseAt {};
-        std::array<std::array<double, 4>, 4> stageNoiseHistory {};
-        int stageNoiseHistoryCount { 0 };
-        void setStageNoise(const std::array<double, 4>& volts) noexcept;
-        void prepareStageNoise(unsigned int nodeMask) noexcept;
-        // Sample-grid support, not circuit memory. Point zero is the most
-        // recent completed endpoint; the current endpoint supplied to process
-        // is the fourth point of the causal cubic interpolant.
-        std::array<double, 3> inputHistory {};
-        // Startup and a changed numerical grid do not yet own three uniformly
-        // spaced endpoints. Ramp linear -> quadratic -> cubic instead of
-        // treating reset zeros or old-grid points as measured history.
-        int inputHistoryCount { 0 };
-        // Each stage integrates into its own 240 pF capacitor, so each pole
-        // sits where that capacitor's tolerance puts it. Unity is the
-        // calibrated nominal model, where all four coincide.
-        std::array<float, 4> gScale { 1.0f, 1.0f, 1.0f, 1.0f };
-        // Cutoff, resonance and thermal headroom are physical controls which
-        // can slew between internal endpoints. Interpolating their two known
-        // endpoints at the RK nodes avoids turning the present endpoint into
-        // a zero-order hold. The first call is primed at its current values.
-        double previousOmegaStep { 0.0 };
-        double previousFeedback { 0.0 };
-        double previousHeadroom { 0.0 };
-        bool parameterHistoryPrimed { false };
-
-        static constexpr int integrationSubsteps = 2;
-        static constexpr int rhsEvaluationsPerInterval = 10;
-
-        // The concrete tableaux `VcfSolverMode` resolves to. A mode names the
-        // *cheapest* tableau it is willing to use; `planTableau` below escalates
-        // it on the intervals where that tableau is not numerically
-        // admissible, so a rung is a cost ceiling rather than a promise about
-        // a particular interval. Merson is the bottom of that escalation for
-        // every rung, not a peer of the other two.
-        //
-        // Every abscissa is a `controlNodePositions` entry, which is what lets
-        // the whole ladder share one reconstruction grid and one hold
-        // trajectory:
-        //
-        //   MersonHalf  0, 1/6, 1/6, 1/4, 1/2 | 1/2, 2/3, 2/3, 3/4, 1
-        //   Rk4Half     0, 1/4, 1/4, 1/2      | 1/2, 3/4, 3/4, 1
-        //   Rk4Full     0, 1/2, 1/2, 1
-        enum class Tableau : std::uint8_t
+        [[nodiscard]] static constexpr protocodus::dsp::filters::OtaLadderSolverMode
+        toSolverMode(VcfSolverMode mode) noexcept
         {
-            MersonHalf, Rk4Half, Rk4Full
-        };
-        // Which of the seven control nodes each tableau reads, as a bit per
-        // ordinal. The reconstruction loop skips the rest: a full-interval rung
-        // needs three of the seven causal-cubic reconstructions, not all seven.
+            switch (mode)
+            {
+                case VcfSolverMode::Rk4HalfSteps:
+                    return protocodus::dsp::filters::OtaLadderSolverMode::Rk4HalfSteps;
+                case VcfSolverMode::Rk4Single:
+                    return protocodus::dsp::filters::OtaLadderSolverMode::Rk4Single;
+                case VcfSolverMode::MersonHalfSteps:
+                default:
+                    return protocodus::dsp::filters::OtaLadderSolverMode::MersonHalfSteps;
+            }
+        }
+
         [[nodiscard]] static constexpr unsigned int tableauNodeMask(
             Tableau tableau) noexcept
         {
-            switch (tableau)
-            {
-                case Tableau::MersonHalf: return 0b1111111u;
-                case Tableau::Rk4Half:    return 0b1101101u;
-                case Tableau::Rk4Full:    return 0b1001001u;
-            }
-            return 0b1111111u;
+            return Base::TableauNodeMask(tableau);
         }
         [[nodiscard]] static constexpr int tableauRhsEvaluations(
             Tableau tableau) noexcept
         {
-            switch (tableau)
-            {
-                case Tableau::MersonHalf: return 10;
-                case Tableau::Rk4Half:    return 8;
-                case Tableau::Rk4Full:    return 4;
-            }
-            return 10;
+            return Base::TableauRhsEvaluations(tableau);
         }
-
-        // Largest normalized step `|h * lambda|` over the whole interval that
-        // each RK4 rung is allowed to take before `planTableau` escalates it.
-        //
-        // `singleStepRk4Limit` is an accuracy bound. Classic RK4 stays stable
-        // along the negative real axis to about 2.785 and along the imaginary
-        // axis to about 2.828, so a full-interval step of 1.25 is far inside
-        // the stability region; what sets it is the measured sweep against an
-        // independent 96-substep reference solve, which holds below -87 dB
-        // relative error out to 2.35 and only leaves the reference near 2.97.
-        // At 1.25 the sweep's worst case over every rate, cutoff and resonance
-        // is -97.5 dB, and that worst case comes from the causal input
-        // reconstruction rather than from the step size, so lowering the limit
-        // further does not improve it.
-        //
-        // `halfStepRk4Limit` is a *stability* bound, and it is why the ladder
-        // needs Merson underneath it rather than beside it: Merson's five-stage
-        // region reaches about 3.55 on the negative real axis where classic
-        // RK4 reaches 2.785, and the product grid's own 0.9*pi cap can put the
-        // cascade's fastest closed-loop eigenvalue past the smaller of the two.
-        // The suite's zero-input cap fixture finds the onset of a false limit
-        // cycle at 2.66 to 3.00 per half step -- exactly where RK4's region
-        // ends -- so the bound below is 2.0 per half step, 72% of that radius.
-        // Merson runs those intervals for every rung; see
-        // Docs/decisions.md for both measurements.
-        static constexpr double singleStepRk4Limit = 1.25;
-        static constexpr double halfStepRk4Limit = 4.0;
-        // Bound on the cascade's fastest closed-loop eigenvalue, in units of
-        // the small-signal pole. Four identical one-poles closed through a
-        // gain of `feedback` put the loop roots at
-        // `s/w = -1 + feedback^(1/4) * exp(i*(pi + 2*pi*m)/4)`, whose largest
-        // magnitude is `sqrt((1 + q)^2 + q^2)` with `q = feedback^(1/4)/sqrt2`.
-        // The stage capacitor spread scales `w` per stage, so the caller
-        // supplies the largest stage pole rather than the nominal one.
         [[nodiscard]] static double closedLoopSpectralFactor(
-            double feedback) noexcept;
-        // `closedLoopSpectralFactor` at the sanitized feedback ceiling of
-        // eight, which is the most any admissible loop gain can stretch the
-        // small-signal pole. A step small enough to pass against this is
-        // admissible whatever the resonance is, which is what lets
-        // `planTableau` decide the common case without evaluating the factor
-        // at all. The closed form is sqrt((1 + 2^(1/4))^2 + sqrt(2)): `q` at
-        // feedback eight is 8^(1/4)/sqrt(2), which reduces to exactly
-        // 2^(1/4).
-        static constexpr double maximumClosedLoopSpectralFactor =
-            2.491353317928156;
-        // The tableau one interval actually runs, given the cheapest one its
-        // mode allows, the largest stage pole the interval presents and the
-        // largest loop gain it presents. `poleStep` is the normalized step
-        // before the resonance term; the two are kept apart rather than
-        // multiplied by the caller so the ceiling short circuit above can be
-        // tried first. A non-finite `poleStep` fails every comparison and
-        // therefore resolves to Merson, which is the safe answer.
+            double feedback) noexcept
+        {
+            return Base::ClosedLoopSpectralFactor(feedback);
+        }
         [[nodiscard]] static Tableau planTableau(
             VcfSolverMode mode, double poleStep, double feedback) noexcept
         {
-            if (mode == VcfSolverMode::MersonHalfSteps)
-                return Tableau::MersonHalf;
-            // The ceiling short circuit: a step this small is admissible at any
-            // resonance, so the common case never evaluates the factor.
-            if (poleStep * maximumClosedLoopSpectralFactor
-                    <= singleStepRk4Limit)
-                return mode == VcfSolverMode::Rk4Single
-                     ? Tableau::Rk4Full : Tableau::Rk4Half;
-            const double normalisedStep =
-                poleStep * closedLoopSpectralFactor(feedback);
-            if (mode == VcfSolverMode::Rk4Single
-                && normalisedStep <= singleStepRk4Limit)
-                return Tableau::Rk4Full;
-            return normalisedStep <= halfStepRk4Limit
-                 ? Tableau::Rk4Half : Tableau::MersonHalf;
+            return Base::PlanTableau(toSolverMode(mode), poleStep, feedback);
         }
-        // The renderer's product-grid safety cap is 0.45 cycles per internal
-        // sample. Apply the card's thermal spread before this numerical bound
-        // so Unit Character cannot make the Merson solver see a larger
-        // interval.
-        static constexpr double maximumOmegaStep =
-            2.8274333882308138; // 0.9*pi
-        static constexpr double maximumInputReconstructionL1 =
-            1.631131;
+        [[nodiscard]] static double reconstructInput(
+            double current, const std::array<double, 3>& history,
+            double intervalPosition) noexcept
+        {
+            return Base::ReconstructInput(current, history, intervalPosition);
+        }
+        [[nodiscard]] static double clampOmegaStep(double value) noexcept
+        {
+            return Base::ClampOmegaStep(value);
+        }
+        [[nodiscard]] static double cubicEarlyTanh(double value) noexcept
+        {
+            return Base::CubicEarlyTanh(value);
+        }
+        [[nodiscard]] static double zonedHermiteTanh(double value) noexcept;
+        [[nodiscard]] static double zonedHermiteTanhUnchecked(
+            double value) noexcept;
 
-        void reset() noexcept;
-        // A rate change retains physical charge and the most recent input
-        // endpoint. Older uniformly-spaced samples belong to the old grid and
-        // are collapsed under the engine's existing zero-gain transition.
-        // Named previousStep/nextStep, not previousOmegaStep/nextOmegaStep,
-        // because the .cpp definition reads and reassigns the member
-        // previousOmegaStep in its body -- a same-named parameter would
-        // shadow it there and silently change which value gets scaled.
-        void retime(float previousStep, float nextStep) noexcept;
-        // The resonance OTA's own input divider, as a coefficient on the
-        // drive, so the pair can see the DIFFERENCE of its two inputs inside
-        // one tanh instead of a linear feedforward outside it. Zero restores
-        // the former split exactly. Set per voice from the engine; uniform
-        // across voices in practice, but held per cascade so two plug-in
-        // instances on different shapes cannot interfere.
-        float inputCompensationCoefficient { 0.0f };
-        // Whether the resonance return's headroom is the stage headroom
-        // through the return's own divider (resonanceHeadroomFor) or the
-        // 25 C constant. Set per voice from
-        // EngineParameters::enableResonanceHeadroomTemperature.
-        bool resonanceHeadroomFollowsStage { true };
+        void reset() noexcept { Reset(); }
+        void retime(float previousStep, float nextStep) noexcept
+        {
+            Retime(static_cast<double>(previousStep),
+                   static_cast<double>(nextStep));
+        }
+        YOUKNOW_ALWAYS_INLINE void setStageNoise(const std::array<double, 4>& volts) noexcept
+        {
+            SetStageNoise(volts);
+        }
+        void prepareStageNoise(unsigned int nodeMask) noexcept
+        {
+            PrepareStageNoise(nodeMask);
+        }
+
         template <bool useCubicEarly = false>
         float process(float input, float omegaStep, float feedback,
                       float headroom = otaHeadroomVolts,
@@ -3264,66 +3155,14 @@ private:
                       VcfTanhMode tanhMode = VcfTanhMode::Exact,
                       VcfSolverMode solverMode =
                           VcfSolverMode::MersonHalfSteps) noexcept;
+
+        YOUKNOW_NOINLINE float processZonedHermite(
+            float input, float omegaStep, float feedback, float headroom,
+            double earlyAmount, bool useCubicEarly,
+            const ControlTrajectory* trajectory,
+            VcfSolverMode solverMode) noexcept;
+
 #if defined(YOUKNOW_HAS_VCF_PAIR_SIMD)
-        struct SettledLaneMeta
-        {
-            double input;
-            double omega;
-            double feedback;
-            double headroom;
-            bool constantTrajectoryOmega;
-            bool constantTrajectoryFeedback;
-            bool constantTrajectoryHeadroom;
-            bool constantControls;
-            Tableau tableau;
-        };
-        static bool checkSettledLane(
-            const OtaCascade& cascade, float input, float omegaStep,
-            float feedback, float headroom,
-            const ControlTrajectory* trajectory, double earlyCeiling,
-            SettledLaneMeta& meta) noexcept;
-        static void resolveSettledControlAtNode(
-            const OtaCascade& cascade, const SettledLaneMeta& meta,
-            const ControlTrajectory* trajectory, std::size_t point,
-            double& outOmega, double& outFeedback,
-            double& outHeadroom, double& outLoopHeadroom) noexcept;
-        static void finishSettledLane(
-            OtaCascade& cascade, const SettledLaneMeta& meta,
-            float& output) noexcept;
-        static bool runSettledRk4Pair(
-            OtaCascade& first, const SettledLaneMeta& meta0,
-            OtaCascade& second, const SettledLaneMeta& meta1,
-            bool applyEarlyEffect, double earlyAmount,
-            float& firstOutput, float& secondOutput,
-            const ControlTrajectory* firstTrajectory,
-            const ControlTrajectory* secondTrajectory) noexcept;
-        static bool runSettledMersonPair(
-            OtaCascade& first, const SettledLaneMeta& meta0,
-            OtaCascade& second, const SettledLaneMeta& meta1,
-            bool applyEarlyEffect, double earlyAmount,
-            float& firstOutput, float& secondOutput,
-            const ControlTrajectory* firstTrajectory,
-            const ControlTrajectory* secondTrajectory) noexcept;
-        static void unpackSettledQuadStateAndControls(
-            const std::array<OtaCascade*, 4>& cascades,
-            const std::array<SettledLaneMeta, 4>& metas,
-            std::array<protocodus::dsp::math::Float4, 4>& state,
-            protocodus::dsp::math::Float4& resonanceCompensation,
-            protocodus::dsp::math::Float4& resonanceOffset,
-            std::array<protocodus::dsp::math::Float4, 4>& baseOffset,
-            std::array<protocodus::dsp::math::Float4, 4>& stageScale,
-            protocodus::dsp::math::Float4& h0Quad,
-            protocodus::dsp::math::Float4& inQuad,
-            protocodus::dsp::math::Float4& midQuad) noexcept;
-        static bool runSettledMersonQuad(
-            const std::array<OtaCascade*, 4>& cascades,
-            const std::array<SettledLaneMeta, 4>& metas,
-            bool applyEarlyEffect, double earlyAmountDouble,
-            std::array<float, 4>& outputs,
-            const std::array<const ControlTrajectory*, 4>* trajectories) noexcept;
-        // Settled shipping intervals resolve to either one full RK4 step or
-        // two half steps (RK4 or Merson). Check once and dispatch cleanly into
-        // the matched two-lane SIMD solver without redoing lane validation.
         static bool tryProcessSettledPair(
             OtaCascade& first, float firstInput, float firstOmegaStep,
             float firstFeedback, float firstHeadroom,
@@ -3342,9 +3181,6 @@ private:
             float& firstOutput, float& secondOutput,
             const ControlTrajectory* firstTrajectory = nullptr,
             const ControlTrajectory* secondTrajectory = nullptr) noexcept;
-        // Keep the deeper Merson solve separate from the hot RK4 function.
-        // It is tried only after that function rejects, and false likewise
-        // leaves both cascades and output sentinels untouched.
         static bool tryProcessSettledMersonPair(
             OtaCascade& first, float firstInput, float firstOmegaStep,
             float firstFeedback, float firstHeadroom,
@@ -3367,9 +3203,6 @@ private:
             bool enableEarlyEffect, float calibration,
             std::array<float, 4>& outputs,
             const std::array<const ControlTrajectory*, 4>* trajectories = nullptr) noexcept;
-        // Four settled Merson cards share one FP32 SIMD solve, bounded by the
-        // 10 uV scalar-error regression. A rejected group leaves every
-        // cascade and output sentinel unchanged.
         static bool tryProcessSettledMersonQuad(
             const std::array<OtaCascade*, 4>& cascades,
             const std::array<float, 4>& inputs,
@@ -3379,16 +3212,9 @@ private:
             bool enableEarlyEffect, float calibration,
             std::array<float, 4>& outputs) noexcept;
 #endif
-
-        [[nodiscard]] static double reconstructInput(
-            double current, const std::array<double, 3>& history,
-            double intervalPosition) noexcept;
-        [[nodiscard]] static double clampOmegaStep(double value) noexcept;
-        [[nodiscard]] static double zonedHermiteTanh(double value) noexcept;
-        [[nodiscard]] static double zonedHermiteTanhUnchecked(
-            double value) noexcept;
-        [[nodiscard]] static double cubicEarlyTanh(double value) noexcept;
     };
+    static_assert(sizeof(OtaCascade) == 504 && alignof(OtaCascade) == 8,
+                  "YouKnowEngine::OtaCascade must add +0 B over ProtocodusDSP::Filters::OtaCascade");
 
     // Exact continuous trajectory of one 522 us VCF hold over an internal
     // interval. It is a value object: constructing it neither consumes the

@@ -1974,12 +1974,12 @@ struct YouKnowTestAccess
             return std::tie(state.ring, state.delay, state.base, state.primed);
         };
         const auto filter = [](const auto& state) {
-            return std::tie(state.state, state.offsetVoltage,
-                state.resonanceOffsetVolts, state.stageNoiseAt,
-                state.stageNoiseHistory, state.stageNoiseHistoryCount,
-                state.inputHistory, state.inputHistoryCount, state.gScale,
-                state.previousOmegaStep, state.previousFeedback,
-                state.previousHeadroom, state.parameterHistoryPrimed);
+            return std::make_tuple(state.state, state.offsetVoltage,
+                state.resonanceOffsetVolts, state.StageNoiseAt(),
+                state.StageNoiseHistory(), state.StageNoiseHistoryCount(),
+                state.InputHistory(), state.InputHistoryCount(), state.gScale,
+                state.PreviousOmegaStep(), state.PreviousFeedback(),
+                state.PreviousHeadroom(), state.ParameterHistoryPrimed());
         };
         const auto random = [](const auto& state) {
             return bitCast<std::uint64_t>(state.rng);
@@ -2158,13 +2158,13 @@ struct YouKnowTestAccess
         };
         return sameBits(first.offsetVoltage, second.offsetVoltage)
             && sameBits(first.resonanceOffsetVolts, second.resonanceOffsetVolts)
-            && sameBits(first.inputHistory, second.inputHistory)
-            && first.inputHistoryCount == second.inputHistoryCount
+            && sameBits(first.InputHistory(), second.InputHistory())
+            && first.InputHistoryCount() == second.InputHistoryCount()
             && sameBits(first.gScale, second.gScale)
-            && sameBits(first.previousOmegaStep, second.previousOmegaStep)
-            && sameBits(first.previousFeedback, second.previousFeedback)
-            && sameBits(first.previousHeadroom, second.previousHeadroom)
-            && first.parameterHistoryPrimed == second.parameterHistoryPrimed;
+            && sameBits(first.PreviousOmegaStep(), second.PreviousOmegaStep())
+            && sameBits(first.PreviousFeedback(), second.PreviousFeedback())
+            && sameBits(first.PreviousHeadroom(), second.PreviousHeadroom())
+            && first.ParameterHistoryPrimed() == second.ParameterHistoryPrimed();
     }
 
     static bool sameOtaCascadeBits(
@@ -2277,14 +2277,9 @@ struct YouKnowTestAccess
             YouKnowEngine::OtaCascade cascade;
             cascade.state = fixture.state;
             cascade.offsetVoltage = fixture.offset;
-            cascade.inputHistory = fixture.history;
-            cascade.inputHistoryCount = 2;
             cascade.gScale = fixture.scale;
-            cascade.previousOmegaStep =
-                YouKnowEngine::OtaCascade::clampOmegaStep(fixture.omega);
-            cascade.previousFeedback = fixture.feedback;
-            cascade.previousHeadroom = fixture.headroom;
-            cascade.parameterHistoryPrimed = true;
+            cascade.SeedHistory(fixture.history, 2);
+            cascade.SeedParameterHistory(fixture.omega, fixture.feedback, fixture.headroom, true);
             return cascade;
         };
         const auto sameBits = [](const auto& first, const auto& second) {
@@ -2385,14 +2380,9 @@ struct YouKnowTestAccess
             YouKnowEngine::OtaCascade cascade;
             cascade.state = fixture.state;
             cascade.offsetVoltage = fixture.offset;
-            cascade.inputHistory = fixture.history;
-            cascade.inputHistoryCount = 2;
             cascade.gScale = fixture.scale;
-            cascade.previousOmegaStep =
-                YouKnowEngine::OtaCascade::clampOmegaStep(fixture.omega);
-            cascade.previousFeedback = fixture.feedback;
-            cascade.previousHeadroom = fixture.headroom;
-            cascade.parameterHistoryPrimed = true;
+            cascade.SeedHistory(fixture.history, 2);
+            cascade.SeedParameterHistory(fixture.omega, fixture.feedback, fixture.headroom, true);
             return cascade;
         };
         const auto sameBits = [](const auto& first, const auto& second) {
@@ -2478,14 +2468,9 @@ struct YouKnowTestAccess
             YouKnowEngine::OtaCascade cascade;
             cascade.state = fixture.state;
             cascade.offsetVoltage = fixture.offset;
-            cascade.inputHistory = fixture.history;
-            cascade.inputHistoryCount = 2;
             cascade.gScale = fixture.scale;
-            cascade.previousOmegaStep =
-                YouKnowEngine::OtaCascade::clampOmegaStep(fixture.omega);
-            cascade.previousFeedback = fixture.feedback;
-            cascade.previousHeadroom = fixture.headroom;
-            cascade.parameterHistoryPrimed = true;
+            cascade.SeedHistory(fixture.history, 2);
+            cascade.SeedParameterHistory(fixture.omega, fixture.feedback, fixture.headroom, true);
             return cascade;
         };
         std::array<YouKnowEngine::OtaCascade, 4> initial;
@@ -2621,7 +2606,10 @@ struct YouKnowTestAccess
                          - stayedQuad[0].state[stage]));
 
         auto rejected = initial;
-        rejected.back().parameterHistoryPrimed = false;
+        rejected.back().SeedParameterHistory(
+            rejected.back().PreviousOmegaStep(),
+            rejected.back().PreviousFeedback(),
+            rejected.back().PreviousHeadroom(), false);
         const auto beforeRejected = rejected;
         std::array<float, 4> rejectedOutputs {
             -123.5f, 97.25f, -19.0f, 41.0f
@@ -2652,13 +2640,9 @@ struct YouKnowTestAccess
             YouKnowEngine::OtaCascade c;
             c.state = { stateVal, -0.5 * stateVal, 0.25 * stateVal, -0.1 * stateVal };
             c.offsetVoltage = { 0.001f, -0.001f, 0.0005f, -0.0005f };
-            c.inputHistory = { 0.05, -0.02, 0.01 };
-            c.inputHistoryCount = 2;
             c.gScale = { 1.02f, 0.98f, 1.01f, 0.99f };
-            c.previousOmegaStep = YouKnowEngine::OtaCascade::clampOmegaStep(omega);
-            c.previousFeedback = 5.5;
-            c.previousHeadroom = 0.36;
-            c.parameterHistoryPrimed = true;
+            c.SeedHistory({ 0.05, -0.02, 0.01 }, 2);
+            c.SeedParameterHistory(omega, 5.5, 0.36, true);
             return c;
         };
         const auto ptrs = [](auto& arr) {
@@ -2751,8 +2735,8 @@ struct YouKnowTestAccess
                     return false;
         }
 
-        // 3. NaN propagation & reset in tryProcessSettledQuad and tryProcessSettledPair
-        // (via NaN stage/resonance offset so polyTanhQuad / cubicEarlyPair observe NaN).
+        // 3. NaN offset sanitization & lane isolation in tryProcessSettledQuad and tryProcessSettledPair
+        // (ProtocodusDSP::OtaCascade sanitizes non-finite stage/resonance offsets to 0.0).
         const float quietNan = std::numeric_limits<float>::quiet_NaN();
         std::array<YouKnowEngine::OtaCascade, 4> nanQuad {
             makeSettled(0.02, 2.10f), makeSettled(-0.02, 2.10f),
@@ -2760,16 +2744,20 @@ struct YouKnowTestAccess
         };
         nanQuad[1].offsetVoltage[0] = quietNan;
         auto refClean = nanQuad[0];
+        auto refSanitized = nanQuad[1];
         const float cleanScalarOut = refClean.process<true>(
             inputs[0], 2.10f, feedbacks[0], headrooms[0], true, 0.70f,
             trajPtrs[0], VcfTanhMode::PolyZoned, VcfSolverMode::Rk4Single);
+        const float sanitizedScalarOut = refSanitized.process<true>(
+            inputs[1], 2.10f, feedbacks[1], headrooms[1], true, 0.70f,
+            trajPtrs[1], VcfTanhMode::PolyZoned, VcfSolverMode::Rk4Single);
         std::array<float, 4> nanQuadOut {};
         if (!YouKnowEngine::OtaCascade::tryProcessSettledQuad(
                 ptrs(nanQuad), inputs,
                 { 2.10f, 2.10f, 2.10f, 2.10f }, feedbacks, headrooms,
                 true, 0.70f, nanQuadOut, &trajPtrs))
             return false;
-        if (nanQuadOut[1] != 0.0f || nanQuad[1].state != std::array<double, 4> {})
+        if (!std::isfinite(nanQuadOut[1]) || std::abs(nanQuadOut[1] - sanitizedScalarOut) > 1.0e-5f)
             return false;
         if (!std::isfinite(nanQuadOut[0]) || std::abs(nanQuadOut[0] - cleanScalarOut) > 1.0e-5f)
             return false;
@@ -2778,8 +2766,12 @@ struct YouKnowTestAccess
         auto pairB = makeSettled(-0.03, 1.35f);
         pairB.resonanceOffsetVolts = quietNan;
         auto pairARef = pairA;
+        auto pairBRef = pairB;
         const float pairARefOut = pairARef.process<true>(
             0.04f, 1.35f, 5.0f, 0.35f, true, 0.70f, nullptr,
+            VcfTanhMode::PolyZoned, VcfSolverMode::Rk4Single);
+        const float pairBRefOut = pairBRef.process<true>(
+            -0.02f, 1.35f, 5.0f, 0.35f, true, 0.70f, nullptr,
             VcfTanhMode::PolyZoned, VcfSolverMode::Rk4Single);
         float outA = -1.0f, outB = -1.0f;
         if (!YouKnowEngine::OtaCascade::tryProcessSettledPair(
@@ -2787,7 +2779,8 @@ struct YouKnowTestAccess
                 pairB, -0.02f, 1.35f, 5.0f, 0.35f,
                 true, 0.70f, outA, outB))
             return false;
-        if (outB != 0.0f || pairB.state != std::array<double, 4> {})
+        if (!std::isfinite(outB) || std::memcmp(&outB, &pairBRefOut, sizeof(outB)) != 0
+            || !sameOtaCascadeBits(pairB, pairBRef))
             return false;
         if (std::memcmp(&outA, &pairARefOut, sizeof(outA)) != 0 || !sameOtaCascadeBits(pairA, pairARef))
             return false;
@@ -2802,16 +2795,10 @@ struct YouKnowTestAccess
         YouKnowEngine::OtaCascade second;
         first.state = { 0.02, -0.01, 0.005, -0.002 };
         second.state = { -0.03, 0.015, -0.007, 0.004 };
-        first.inputHistory = { 0.01, -0.005, 0.002 };
-        second.inputHistory = { -0.012, 0.006, -0.003 };
-        first.inputHistoryCount = 2;
-        second.inputHistoryCount = 2;
-        first.previousOmegaStep = 1.4;
-        second.previousOmegaStep = mixedTableaux ? 0.2 : 1.4;
-        first.previousHeadroom = 0.4;
-        second.previousHeadroom = 0.4;
-        first.parameterHistoryPrimed = true;
-        second.parameterHistoryPrimed = mixedTableaux;
+        first.SeedHistory({ 0.01, -0.005, 0.002 }, 2);
+        second.SeedHistory({ -0.012, 0.006, -0.003 }, 2);
+        first.SeedParameterHistory(1.4, 0.0, 0.4, true);
+        second.SeedParameterHistory(mixedTableaux ? 0.2 : 1.4, 0.0, 0.4, mixedTableaux);
 
         const auto beforeFirst = first;
         const auto beforeSecond = second;
@@ -2846,21 +2833,14 @@ struct YouKnowTestAccess
         YouKnowEngine::OtaCascade second;
         first.state = { 0.02, -0.01, 0.005, -0.002 };
         second.state = { -0.03, 0.015, -0.007, 0.004 };
-        first.inputHistory = { 0.01, -0.005, 0.002 };
-        second.inputHistory = { -0.012, 0.006, -0.003 };
-        first.inputHistoryCount = 2;
-        second.inputHistoryCount = 2;
-        first.previousOmegaStep =
-            YouKnowEngine::OtaCascade::clampOmegaStep(mersonOmega);
-        second.previousOmegaStep =
-            YouKnowEngine::OtaCascade::clampOmegaStep(
-                mixedTableaux ? rk4Omega : mersonOmega);
-        first.previousFeedback = 8.0;
-        second.previousFeedback = mixedTableaux ? 0.0 : 8.0;
-        first.previousHeadroom = static_cast<double>(headroom);
-        second.previousHeadroom = static_cast<double>(headroom);
-        first.parameterHistoryPrimed = true;
-        second.parameterHistoryPrimed = mixedTableaux;
+        first.SeedHistory({ 0.01, -0.005, 0.002 }, 2);
+        second.SeedHistory({ -0.012, 0.006, -0.003 }, 2);
+        first.SeedParameterHistory(mersonOmega, 8.0, static_cast<double>(headroom), true);
+        second.SeedParameterHistory(
+            mixedTableaux ? rk4Omega : mersonOmega,
+            mixedTableaux ? 0.0 : 8.0,
+            static_cast<double>(headroom),
+            mixedTableaux);
 
         const auto beforeFirst = first;
         const auto beforeSecond = second;

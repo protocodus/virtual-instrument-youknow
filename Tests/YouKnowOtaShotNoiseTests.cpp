@@ -41,7 +41,7 @@ struct YouKnowTestAccess {
     static double filter(YouKnowEngine&e,double fc,double feedback=0) {
         auto&v=e.voices_[0];auto&f=v.filter;
         f.offsetVoltage.fill(0);f.resonanceOffsetVolts=0;f.inputCompensationCoefficient=0;
-        f.resonanceHeadroomFollowsStage=false;f.gScale.fill(1);
+        f.loopHeadroomFollowsStage=false;f.gScale.fill(1);
         YouKnowEngine::VoiceFilterFrame frame;
         frame.shotNoiseOrigin=f.state;frame.shotNoiseInput=0;
         frame.shotNoiseOmega=2*std::numbers::pi*fc/e.oversampledRate_;
@@ -52,7 +52,7 @@ struct YouKnowTestAccess {
     static double impulse(YouKnowEngine&e,double fc,double feedback,OtaShotNoise::Vector&state) {
         auto&v=e.voices_[0];v.filter.state={};v.filter.offsetVoltage.fill(0);
         v.filter.resonanceOffsetVolts=0;v.filter.inputCompensationCoefficient=0;
-        v.filter.resonanceHeadroomFollowsStage=false;v.filter.gScale.fill(1);
+        v.filter.loopHeadroomFollowsStage=false;v.filter.gScale.fill(1);
         YouKnowEngine::VoiceFilterFrame frame;frame.shotNoiseHeadroom=h;
         frame.shotNoiseOmega=2*std::numbers::pi*fc/e.oversampledRate_;frame.shotNoiseFeedback=feedback;
         const auto out=e.applyVoiceFilterShotNoise(v,frame,0);state=v.filter.state;return out;
@@ -73,7 +73,7 @@ struct YouKnowTestAccess {
     static auto saturated(YouKnowEngine&e,double fc,double k,const OtaShotNoise::Vector&state) {
         auto&v=e.voices_[0];v.filter.reset();v.filter.state=state;
         v.filter.offsetVoltage.fill(0);v.filter.resonanceOffsetVolts=0;
-        v.filter.inputCompensationCoefficient=0;v.filter.resonanceHeadroomFollowsStage=false;
+        v.filter.inputCompensationCoefficient=0;v.filter.loopHeadroomFollowsStage=false;
         YouKnowEngine::VoiceFilterFrame frame;frame.shotNoiseOrigin=state;frame.shotNoiseHeadroom=h;
         frame.shotNoiseOmega=2*std::numbers::pi*fc/e.oversampledRate_;frame.shotNoiseFeedback=k;
         (void)e.applyVoiceFilterShotNoise(v,frame,static_cast<float>(state[3]));

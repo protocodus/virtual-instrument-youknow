@@ -570,8 +570,7 @@ struct YouKnowTestAccess
             voice.vcaInputCoupling.reset();
             voice.filter.reset();
             voice.filter.state = { 0.17, -0.11, 0.073, -0.047 };
-            voice.filter.inputHistory = { 0.31, -0.19, 0.09 };
-            voice.filter.inputHistoryCount = 2;
+            voice.filter.SeedHistory({ 0.31, -0.19, 0.09 }, 2);
             voice.filter.gScale.fill(1.0f);
             voice.filter.offsetVoltage.fill(0.0f);
 
@@ -636,10 +635,7 @@ struct YouKnowTestAccess
                 cutoff.value.back(), resonance.value.back());
             const float headroom = engine.dynamicOtaHeadroomVolts(
                 parameters, card);
-            voice.filter.previousOmegaStep = start.omega;
-            voice.filter.previousFeedback = start.feedback;
-            voice.filter.previousHeadroom = headroom;
-            voice.filter.parameterHistoryPrimed = true;
+            voice.filter.SeedParameterHistory(start.omega, start.feedback, headroom, true);
             voice.filterOmegaStep = static_cast<float>(endpoint.omega);
             voice.feedback = static_cast<float>(endpoint.feedback);
 
@@ -664,7 +660,7 @@ struct YouKnowTestAccess
             Cascade disconnected = voice.filter;
             (void) engine.renderVoice(voice, parameters, 0.0f);
             const float renderedInput = static_cast<float>(
-                voice.filter.inputHistory[0]);
+                voice.filter.LastInput());
             // prepareVoiceFilter advances these four exogenous endpoints
             // before the cascade runs. Replay that same advance in both saved
             // cascades; copying the post-render capacitor state or control
@@ -673,7 +669,7 @@ struct YouKnowTestAccess
             for (std::size_t stage = 0; stage < renderedStageNoise.size();
                  ++stage)
                 renderedStageNoise[stage] =
-                    voice.filter.stageNoiseHistory[stage][0];
+                    voice.filter.StageNoiseHistory()[stage][0];
             connected.setStageNoise(renderedStageNoise);
             disconnected.setStageNoise(renderedStageNoise);
             (void) connected.process(

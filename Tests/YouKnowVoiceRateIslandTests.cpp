@@ -93,7 +93,7 @@ struct YouKnowTestAccess
             if (frame >= 24) {
                 const double timestamp = frame - 24 + .75;
                 const double expectedOmega = (1 + .001 * timestamp) / 4;
-                if (std::abs(v.filter.previousOmegaStep - expectedOmega) > 2e-7)
+                if (std::abs(v.filter.PreviousOmegaStep() - expectedOmega) > 2e-7)
                     throw std::runtime_error("local cascade consumed present-time or wrong-phase controls");
             }
         }

@@ -169,10 +169,8 @@ void audioContracts()
                 youknow::CutoffReconstruction reconstruction;
                 State reference {}, fine {};
                 const double baseOmega=2*pi*curve.hz(0)/rate;
-                linear.previousOmegaStep=cubic.previousOmegaStep=baseOmega/factor;
-                linear.previousFeedback=cubic.previousFeedback=feedback;
-                linear.previousHeadroom=cubic.previousHeadroom=Access::headroom;
-                linear.parameterHistoryPrimed=cubic.parameterHistoryPrimed=true;
+                linear.SeedParameterHistory(baseOmega/factor,feedback,Access::headroom,true);
+                cubic.SeedParameterHistory(baseOmega/factor,feedback,Access::headroom,true);
                 reconstruction.advance(static_cast<float>(baseOmega),static_cast<float>(curve.target),true);
                 double before=static_cast<float>(baseOmega), aError=0, bError=0, refError=0, energy=0;
                 const int length=static_cast<int>(rate*.012);

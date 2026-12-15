@@ -24,7 +24,7 @@ struct YouKnowTestAccess {
     static auto random(const YouKnowEngine&e){return e.voices_[0].vcaShotRandom;}
     static auto kernel(const YouKnowEngine&e){return e.voiceVcaAntialiasKernel_;}
     static double resonanceDiffusion(YouKnowEngine&e,double k,double y){auto&v=e.voices_[0];auto&f=v.filter;
-        f.reset();f.offsetVoltage.fill(0);f.resonanceOffsetVolts=0;f.inputCompensationCoefficient=0;f.gScale.fill(1);f.resonanceHeadroomFollowsStage=false;
+        f.reset();f.offsetVoltage.fill(0);f.resonanceOffsetVolts=0;f.inputCompensationCoefficient=0;f.gScale.fill(1);f.loopHeadroomFollowsStage=false;
         const double loopH=2*.026*100000/1500;f.state[3]=loopH*std::atanh(y);
         YouKnowEngine::VoiceFilterFrame frame;frame.shotNoiseOrigin=f.state;frame.shotNoiseHeadroom=2*.026*(68000+560)/560;
         frame.shotNoiseFeedback=k;frame.shotNoiseOmega=2*std::numbers::pi*248/e.oversampledRate_;
