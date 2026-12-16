@@ -38,7 +38,7 @@ struct YouKnowTestAccess
             voice.dcoCv = voice.dcoCvTarget = 256.0f;
             engine.beginDcoCharge(voice, 0.0f, false);
             dco.rampValue = -0.25;
-            dco.saw.prime(static_cast<float>(
+            dco.saw.Prime(static_cast<float>(
                 (dco.rampValue + 1.0) * dco.renderScale * voice.rampCurrentScale - 1.0));
         }
     }

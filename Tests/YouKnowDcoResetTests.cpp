@@ -41,8 +41,8 @@ struct YouKnowTestAccess
             d.renderScale = 1.0f;
             d.rampValue = 10.0 / 6.0 - 1.0;
             d.rampSlopePerSecond = 0.0;
-            d.saw.prime(static_cast<float>(d.rampValue));
-            d.pulse.prime(1.0f);
+            d.saw.Prime(static_cast<float>(d.rampValue));
+            d.pulse.Prime(1.0f);
             d.pulseState = 1.0f;
             voice.pulseThresholdVolts = 6.0f;
         }
@@ -98,14 +98,14 @@ struct YouKnowTestAccess
 
     static std::array<float, 3073> table()
     {
-        return YouKnowEngine::correctionTables().slopeResidual;
+        return YouKnowEngine::BandlimitedTrack::SlopeResidual();
     }
 
     static double pulseEventError(YouKnowEngine& engine, const std::array<double, 2>& roots)
     {
         YouKnowEngine::BandlimitedTrack expected;
-        engine.addStep(expected, -2.0f, static_cast<float>(1.0 - roots[0] * 48000.0));
-        engine.addStep(expected, 2.0f, static_cast<float>(1.0 - roots[1] * 48000.0));
+        expected.AddStep(-2.0f, static_cast<float>(1.0 - roots[0] * 48000.0));
+        expected.AddStep(2.0f, static_cast<float>(1.0 - roots[1] * 48000.0));
         double error = 0.0;
         for (std::size_t slot = 0; slot < expected.ring.size(); ++slot)
             error = std::max(error, std::abs(static_cast<double>(expected.ring[slot])

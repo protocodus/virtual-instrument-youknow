@@ -40,8 +40,6 @@ int main(int argc, char** argv)
     scalar("ChassisGradientMean", E::chassisGradientMeanCelsius());
     scalar("VoiceVcaGain", E::VoiceVcaControlLaw::exactGainTable());
     scalar("VoiceVcaServiceGain", E::VoiceVcaSignalLaw::serviceGain());
-    scalar("CorrectionStep", E::correctionTables().stepResponse);
-    scalar("CorrectionSlope", E::correctionTables().slopeResidual);
     scalar("ResonanceJunction", E::CircuitDerivedResonanceProfile::junctionLoopGainTable());
     scalar("NoiseJunction", E::CircuitDerivedNoiseLevelProfile::junctionDriveTable());
     scalar("SubLevel", SubLevelDiodeLaw::table());

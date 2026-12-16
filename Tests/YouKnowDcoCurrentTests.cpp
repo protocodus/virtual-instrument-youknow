@@ -32,7 +32,7 @@ struct YouKnowTestAccess
         voice.dcoCv = voice.dcoCvTarget = code;
         voice.rampCurrentScale = 1.0f;
         engine.beginDcoCharge(voice, 0.0f, false);
-        voice.dco.saw.prime(-1.0f);
+        voice.dco.saw.Prime(-1.0f);
     }
 
     static std::array<double, 4> state(const YouKnowEngine& engine)

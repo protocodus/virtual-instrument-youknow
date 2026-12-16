@@ -36,7 +36,7 @@ struct YouKnowTestAccess
         dco.pitOutHigh = false;
         dco.pitClocksToEvent = firstEdgeSeconds * 4e6;
         dco.subState = -1;
-        dco.sub.prime(-1);
+        dco.sub.Prime(-1);
         dco.rampSlopePerSecond = 8000;
         voice.rampCurrentScale = 1;
     }
@@ -47,7 +47,7 @@ struct YouKnowTestAccess
         engine.advanceDcoPitAndRamp(engine.voices_[0], DcoRange::Four,
             -1, -1, true, true, corrections);
         engine.advanceRangeClock(DcoRange::Four);
-        return dco.sub.advance(dco.subOutputState());
+        return dco.sub.Advance(dco.subOutputState());
     }
 
     static float physicalLevel(const YouKnowEngine& engine)

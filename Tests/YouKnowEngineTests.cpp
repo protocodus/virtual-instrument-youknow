@@ -600,8 +600,8 @@ struct YouKnowTestAccess
         const float rendered = static_cast<float>(
             (dco.rampValue + 1.0) * static_cast<double>(dco.renderScale)
             * voice.rampCurrentScale - 1.0);
-        dco.saw.reset();
-        dco.saw.prime(rendered);
+        dco.saw.Reset();
+        dco.saw.Prime(rendered);
     }
 
     static void primePulseTrack(YouKnowEngine& engine, int slot,
@@ -609,8 +609,8 @@ struct YouKnowTestAccess
     {
         auto& dco = engine.voices_[static_cast<std::size_t>(slot)].dco;
         dco.pulseState = state;
-        dco.pulse.reset();
-        dco.pulse.prime(state);
+        dco.pulse.Reset();
+        dco.pulse.Prime(state);
     }
 
     static std::uint32_t activeDcoDivider(
@@ -848,12 +848,12 @@ struct YouKnowTestAccess
         dco.pulseState = 1.0f;
         dco.subState = -1.0f;
         dco.subStorageSecondsRemaining = 0.0;
-        dco.saw.reset();
-        dco.pulse.reset();
-        dco.sub.reset();
-        dco.saw.prime(0.25f);
-        dco.pulse.prime(dco.pulseState);
-        dco.sub.prime(dco.subState);
+        dco.saw.Reset();
+        dco.pulse.Reset();
+        dco.sub.Reset();
+        dco.saw.Prime(0.25f);
+        dco.pulse.Prime(dco.pulseState);
+        dco.sub.Prime(dco.subState);
     }
 
     static double chorusPhase(const YouKnowEngine& engine) noexcept
@@ -1572,33 +1572,33 @@ struct YouKnowTestAccess
     }
 
     static BandlimitedTrackState expectedPulseStep(
-        YouKnowEngine& engine, float initial, float height,
+        YouKnowEngine& /*engine*/, float initial, float height,
         float samplesAgo) noexcept
     {
         YouKnowEngine::BandlimitedTrack track;
-        track.prime(initial);
-        engine.addStep(track, height, samplesAgo);
+        track.Prime(initial);
+        track.AddStep(height, samplesAgo);
         return { track.ring, track.delay, track.base, track.primed };
     }
 
     static BandlimitedTrackState expectedSawSlope(
-        YouKnowEngine& engine, float slopeStep,
+        YouKnowEngine& /*engine*/, float slopeStep,
         float samplesAgo) noexcept
     {
         YouKnowEngine::BandlimitedTrack track;
-        track.prime(0.0f);
-        engine.addSlope(track, slopeStep, samplesAgo);
+        track.Prime(0.0f);
+        track.AddSlope(slopeStep, samplesAgo);
         return { track.ring, track.delay, track.base, track.primed };
     }
 
     static BandlimitedTrackState expectedSawStepAndSlope(
-        YouKnowEngine& engine, float initial, float height,
+        YouKnowEngine& /*engine*/, float initial, float height,
         float slopeStep, float samplesAgo) noexcept
     {
         YouKnowEngine::BandlimitedTrack track;
-        track.prime(initial);
-        engine.addStep(track, height, samplesAgo);
-        engine.addSlope(track, slopeStep, samplesAgo);
+        track.Prime(initial);
+        track.AddStep(height, samplesAgo);
+        track.AddSlope(slopeStep, samplesAgo);
         return { track.ring, track.delay, track.base, track.primed };
     }
 
@@ -1606,7 +1606,7 @@ struct YouKnowTestAccess
         const YouKnowEngine& engine, int slot, float naive) noexcept
     {
         auto track = engine.voices_[static_cast<std::size_t>(slot)].dco.pulse;
-        return track.advance(naive);
+        return track.Advance(naive);
     }
 
     static std::array<float, YouKnowEngine::correctionRing + 2>
@@ -1616,21 +1616,21 @@ struct YouKnowTestAccess
         auto track = engine.voices_[static_cast<std::size_t>(slot)].dco.sub;
         std::array<float, YouKnowEngine::correctionRing + 2> output {};
         for (auto& sample : output)
-            sample = track.advance(1.0f);
+            sample = track.Advance(1.0f);
         return output;
     }
 
     static std::array<float, 3> stepCorrectionEventSides(
-        YouKnowEngine& engine) noexcept
+        YouKnowEngine& /*engine*/) noexcept
     {
         constexpr float epsilon = 0.25f
                                 / YouKnowEngine::correctionOversample;
         YouKnowEngine::BandlimitedTrack before;
         YouKnowEngine::BandlimitedTrack at;
         YouKnowEngine::BandlimitedTrack after;
-        engine.addStep(before, 1.0f, 1.0f - epsilon);
-        engine.addStep(at, 1.0f, 0.0f);
-        engine.addStep(after, 1.0f, epsilon);
+        before.AddStep(1.0f, 1.0f - epsilon);
+        at.AddStep(1.0f, 0.0f);
+        after.AddStep(1.0f, epsilon);
         constexpr int centre = YouKnowEngine::correctionHalfWidth;
         return {
             before.ring[static_cast<std::size_t>(centre - 1)],
@@ -1643,15 +1643,15 @@ struct YouKnowTestAccess
     // -1 for a full ring, read through the track's own advance: the first
     // halfWidth outputs are the delayed pre-event level, the rest the new one.
     static std::array<float, YouKnowEngine::correctionRing> renderedStepEdge(
-        const YouKnowEngine& engine, float samplesAgo) noexcept
+        const YouKnowEngine& /*engine*/, float samplesAgo) noexcept
     {
         YouKnowEngine::BandlimitedTrack track;
         for (int sample = 0; sample < YouKnowEngine::correctionRing; ++sample)
-            static_cast<void>(track.advance(-1.0f));
-        engine.addStep(track, 2.0f, samplesAgo);
+            static_cast<void>(track.Advance(-1.0f));
+        track.AddStep(2.0f, samplesAgo);
         std::array<float, YouKnowEngine::correctionRing> output {};
         for (auto& sample : output)
-            sample = track.advance(1.0f);
+            sample = track.Advance(1.0f);
         return output;
     }
 

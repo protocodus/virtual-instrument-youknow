@@ -45,7 +45,7 @@ struct YouKnowTestAccess
         voice.dco.rampSlopePerSecond = 0.0;
         voice.rampCurrentScale = 1.0f;
         voice.active = !fast;
-        voice.dco.saw.prime(0.0f);
+        voice.dco.saw.Prime(0.0f);
     }
 
     static double state(const YouKnowEngine& engine)
@@ -84,7 +84,7 @@ struct YouKnowTestAccess
         voice.dcoCv = voice.dcoCvTarget = 256.0f;
         voice.dcoPitchTransactionValid = false;
         engine.beginDcoCharge(voice, 0.0f, false);
-        dco.saw.prime(static_cast<float>(
+        dco.saw.Prime(static_cast<float>(
             (dco.rampValue + 1.0) * dco.renderScale - 1.0));
     }
 

@@ -10,9 +10,9 @@ use all checked-in data.
 
 YOUKNOW_EMBEDDED_TARGET selects hexadecimal constants in the canonical engine,
 chorus and SUB control source. The storage/startup changes share exactly the
-same interpolation and processing code with the native builders. The 24 sets
+same interpolation and processing code with the native builders. The 22 sets
 cover current and compatibility BBD transfer/noise, VCF interpolation/resonance,
-oscillator correction, control junctions, service calibration and firmware data.
+control junctions, service calibration and firmware data.
 The temperature-dependent VCA solver collapses analytically via the Wright omega
 function to a 1D 2,049-node cubic-Hermite table (32,784 bytes plus its span),
 shared read-only rather than allocated per engine.

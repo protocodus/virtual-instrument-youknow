@@ -2476,212 +2476,6 @@ double YouKnowEngine::dcoPositiveBaseRail(
 }
 
 // ---------------------------------------------------------------------------
-// Bandlimiting
-// ---------------------------------------------------------------------------
-
-void YouKnowEngine::BandlimitedTrack::reset() noexcept
-{
-    ring.fill(0.0f);
-    delay.fill(0.0f);
-    base = 0;
-    primed = false;
-}
-
-void YouKnowEngine::BandlimitedTrack::prime(float value) noexcept
-{
-    if (primed)
-        return;
-    delay.fill(value);
-    primed = true;
-}
-
-float YouKnowEngine::BandlimitedTrack::advance(float naive) noexcept
-{
-    prime(naive);
-
-    const int delayIndex = base % correctionHalfWidth;
-    const float output = delay[static_cast<std::size_t>(delayIndex)]
-                       + ring[static_cast<std::size_t>(base)];
-    ring[static_cast<std::size_t>(base)] = 0.0f;
-    delay[static_cast<std::size_t>(delayIndex)] = naive;
-    base = base + 1 < correctionRing ? base + 1 : 0;
-
-    return output;
-}
-
-const YouKnowEngine::CorrectionTables&
-YouKnowEngine::correctionTables() noexcept
-{
-#if defined(YOUKNOW_EMBEDDED_TARGET)
-    static constexpr CorrectionTables tables {
-#include "FrozenTables/CorrectionStep.inc"
-,
-#include "FrozenTables/CorrectionSlope.inc"
-    };
-#else
-    static const CorrectionTables tables = [] {
-        // Integrate a Blackman-windowed sinc to obtain the continuous
-        // bandlimited step. Integrating once more gives the bandlimited ramp.
-        // The ideal step is deliberately not subtracted here: its residual has
-        // a unit jump at t=0, and interpolating that discontinuous table made
-        // the lookup interval before zero emit a premature fractional edge.
-        // The slope residual is continuous at zero, so it remains stored
-        // directly and retains precision near the kernel boundary.
-        constexpr int length = correctionTableLength;
-        constexpr double step = 1.0 / correctionOversample;
-
-        // A finite reconstruction kernel needs a transition band of its own.
-        // Centring the ideal cutoff exactly on Nyquist left the newly recovered
-        // B-2 note-84/8' grid's 24.109 kHz pulse harmonic only 66.1 dB down
-        // when it folded to 19.991 kHz at a 44.1 kHz host. A 1.5%-of-Nyquist
-        // guard restores more than 80 dB rejection there while retaining the
-        // complete 0..15 kHz strict band and staying within 0.15 dB at 20 kHz.
-        constexpr double cutoff = 0.985;
-        std::array<double, length> impulse {};
-        for (int i = 0; i < length; ++i)
-        {
-            const double t = static_cast<double>(i) * step
-                           - correctionHalfWidth;
-            const double sinc = protocodus::dsp::math::Abs(t) < 1.0e-12
-                ? cutoff
-                : protocodus::dsp::math::Sin(3.14159265358979323846 * cutoff * t)
-                    / (3.14159265358979323846 * t);
-            const double phase = static_cast<double>(i)
-                               / static_cast<double>(length - 1);
-            const double window = 0.42
-                - 0.5 * protocodus::dsp::math::Cos(2.0 * 3.14159265358979323846 * phase)
-                + 0.08 * protocodus::dsp::math::Cos(4.0 * 3.14159265358979323846 * phase);
-            impulse[static_cast<std::size_t>(i)] = sinc * window;
-        }
-
-        // Trapezoidal running integral, normalised so the step ends at one.
-        std::array<double, length> stepResponse {};
-        double accumulator = 0.0;
-        for (int i = 1; i < length; ++i)
-        {
-            accumulator += 0.5 * step
-                         * (impulse[static_cast<std::size_t>(i - 1)]
-                            + impulse[static_cast<std::size_t>(i)]);
-            stepResponse[static_cast<std::size_t>(i)] = accumulator;
-        }
-        const double total = stepResponse[length - 1];
-        if (protocodus::dsp::math::Abs(total) > 1.0e-12)
-            for (auto& value : stepResponse)
-                value /= total;
-
-        std::array<double, length> rampResponse {};
-        accumulator = 0.0;
-        for (int i = 1; i < length; ++i)
-        {
-            accumulator += 0.5 * step
-                         * (stepResponse[static_cast<std::size_t>(i - 1)]
-                            + stepResponse[static_cast<std::size_t>(i)]);
-            rampResponse[static_cast<std::size_t>(i)] = accumulator;
-        }
-
-        CorrectionTables result;
-        for (int i = 0; i < length; ++i)
-        {
-            result.stepResponse[static_cast<std::size_t>(i)] =
-                static_cast<float>(stepResponse[static_cast<std::size_t>(i)]);
-            const double t = static_cast<double>(i) * step
-                           - correctionHalfWidth;
-            const double idealRamp = t >= 0.0 ? t : 0.0;
-            result.slopeResidual[static_cast<std::size_t>(i)] =
-                static_cast<float>(rampResponse[static_cast<std::size_t>(i)]
-                                   - idealRamp);
-        }
-        return result;
-    }();
-#endif
-    return tables;
-}
-
-// The linear-interpolated read of an oversampled correction table at ring
-// sample `ringIndex`, `offset` subsamples into it. addStep and addSlope both
-// walk their own table this same way, sample for sample -- factored out so
-// neither repeats the identical clamp/lerp arithmetic for every one of
-// correctionRing samples of every event.
-float YouKnowEngine::interpolatedCorrectionSample(
-    const std::array<float, correctionTableLength>& table,
-    int ringIndex, float offset) noexcept
-{
-    const float position = (static_cast<float>(ringIndex) + offset)
-                         * static_cast<float>(correctionOversample);
-    const int lower = std::clamp(static_cast<int>(position), 0,
-                                 correctionTableLength - 2);
-    const float fraction = std::clamp(
-        position - static_cast<float>(lower), 0.0f, 1.0f);
-    return table[static_cast<std::size_t>(lower)]
-         + (table[static_cast<std::size_t>(lower + 1)]
-            - table[static_cast<std::size_t>(lower)]) * fraction;
-}
-
-// `samplesAgo` is how far back inside the sample just rendered the event sits,
-// in [0, 1]. Output sample `j` of the correction ring is `j - halfWidth`
-// samples away from the sample just rendered, so the residual is read at
-// `j - halfWidth + samplesAgo` and the table is offset by the half width.
-//
-// The continuous response table is read with linear interpolation, not nearest
-// neighbour. The ideal step is then evaluated exactly at the query time.
-// Keeping the discontinuity out of the interpolated data is essential: even a
-// dense table otherwise blends across the unit jump immediately before t=0.
-//
-// A query time of exactly zero is the naive sample sitting on the event, and
-// which side of the step that sample holds depends on where the event was
-// found. Inside the sample just rendered (samplesAgo < 1) that sample already
-// carries the new level, so the ideal step is subtracted from it. At
-// samplesAgo == 1 -- eventSamplesAgo(0.0), the left-boundary comparator
-// reconciliation and the two control-word sub flips -- the event sits on the
-// previous sample's instant, and that sample was rendered before the event at
-// the old level: subtracting the step there wrote h * (0.5 - 1) into slot
-// halfWidth - 1 instead of h * 0.5, a full-swing one-sample spike on every
-// such edge (-2.0 against -0.002 one 1/64 grid step earlier for a +2 step).
-void YouKnowEngine::addStep(BandlimitedTrack& track, float height,
-                               float samplesAgo) const noexcept
-{
-    if (!(protocodus::dsp::math::Abs(height) > 0.0f))
-        return;
-    const auto& table = correctionTables().stepResponse;
-    const float offset = std::clamp(samplesAgo, 0.0f, 1.0f);
-    // `track.base + j` only ever wraps the ring once as j runs 0..correctionRing-1,
-    // since track.base already sits in [0, correctionRing). Walking `slot` forward
-    // with the same increment-or-reset the ring's own writer uses (see
-    // BandlimitedTrack::advance) reaches the identical index every iteration
-    // without a modulo by the non-power-of-two ring size on each of them.
-    int slot = track.base;
-    for (int j = 0; j < correctionRing; ++j)
-    {
-        const float response = interpolatedCorrectionSample(table, j, offset);
-        const float queryTime = static_cast<float>(j - correctionHalfWidth)
-                              + offset;
-        const bool afterEvent = queryTime > 0.0f
-                             || (queryTime == 0.0f && offset < 1.0f);
-        const float residual = response - (afterEvent ? 1.0f : 0.0f);
-        track.ring[static_cast<std::size_t>(slot)] += height * residual;
-        slot = slot + 1 < correctionRing ? slot + 1 : 0;
-    }
-}
-
-void YouKnowEngine::addSlope(BandlimitedTrack& track, float slopeStep,
-                                float samplesAgo) const noexcept
-{
-    if (!(protocodus::dsp::math::Abs(slopeStep) > 0.0f))
-        return;
-    const auto& table = correctionTables().slopeResidual;
-    const float offset = std::clamp(samplesAgo, 0.0f, 1.0f);
-    // See addStep's identical walk above for why this avoids a per-iteration
-    // modulo.
-    int slot = track.base;
-    for (int j = 0; j < correctionRing; ++j)
-    {
-        const float residual = interpolatedCorrectionSample(table, j, offset);
-        track.ring[static_cast<std::size_t>(slot)] += slopeStep * residual;
-        slot = slot + 1 < correctionRing ? slot + 1 : 0;
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Envelope
 // ---------------------------------------------------------------------------
 
@@ -2858,9 +2652,9 @@ void YouKnowEngine::Dco::reset() noexcept
     pulseState = -1.0f;
     subState = 1.0f;
     subStorageSecondsRemaining = 0.0;
-    saw.reset();
-    pulse.reset();
-    sub.reset();
+    saw.Reset();
+    pulse.Reset();
+    sub.Reset();
 }
 
 void YouKnowEngine::beginDcoDischarge(
@@ -2903,8 +2697,8 @@ void YouKnowEngine::beginDcoDischarge(
                    ? subSwitchStorageMeasuredSeconds : subSwitchStorageSeconds)
             : 0.0;
     if (addCorrections && dco.sub.primed)
-        addStep(dco.sub, dco.subOutputState() - previousSubOutput,
-                static_cast<float>(samplesAgo));
+        dco.sub.AddStep(dco.subOutputState() - previousSubOutput,
+                        static_cast<float>(samplesAgo));
 #if defined(YOUKNOW_WORK_AUDIT)
     YOUKNOW_COUNT_DOMAIN_WORK(dcoSubTransitions, 1);
 #endif
@@ -4289,7 +4083,6 @@ void YouKnowEngine::HalfbandDecimator::reset() noexcept
 YouKnowEngine::YouKnowEngine() noexcept
 {
     buildHalfbandKernel();
-    (void) correctionTables();
     // Function-local statics are thread-safe, but their first-use guards and
     // exponentials do not belong in the first audio callback.
     (void) chassisGradientMeanCelsius();
@@ -5236,13 +5029,13 @@ void YouKnowEngine::rebuildRateDependentVoiceState() noexcept
         const float saw = static_cast<float>(
             (voice.dco.rampValue + 1.0) * static_cast<double>(voice.dco.renderScale)
             * voice.rampCurrentScale - 1.0);
-        voice.dco.saw.reset();
+        voice.dco.saw.Reset();
         voice.dco.resetSawCorrection.fill(0.0);
-        voice.dco.pulse.reset();
-        voice.dco.sub.reset();
-        voice.dco.saw.prime(saw);
-        voice.dco.pulse.prime(voice.dco.pulseState);
-        voice.dco.sub.prime(voice.dco.subOutputState());
+        voice.dco.pulse.Reset();
+        voice.dco.sub.Reset();
+        voice.dco.saw.Prime(saw);
+        voice.dco.pulse.Prime(voice.dco.pulseState);
+        voice.dco.sub.Prime(voice.dco.subOutputState());
 
         if (voice.active || voice.cardIndex < hardwareVoices)
         {
@@ -9535,12 +9328,12 @@ void YouKnowEngine::addDcoSlope(Voice& voice, double slopeStep, double samplesAg
     auto& dco = voice.dco;
     if (!dcoResetCircuitEnabled_)
     {
-        addSlope(dco.saw, static_cast<float>(slopeStep), static_cast<float>(samplesAgo));
+        dco.saw.AddSlope(static_cast<float>(slopeStep), static_cast<float>(samplesAgo));
         return;
     }
     if (voice.freewheeling || slopeStep == 0.0)
         return;
-    const auto& table = correctionTables().slopeResidual;
+    const auto& table = BandlimitedTrack::SlopeResidual();
     const double offset = std::clamp(samplesAgo, 0.0, 1.0);
     int slot = dco.saw.base;
     for (int j = 0; j < correctionRing; ++j)
@@ -9640,7 +9433,7 @@ void YouKnowEngine::primeVoiceWaveNode(
     dco.pulseState = voice.pulsePinnedHigh
                   || rampVolts >= voice.pulseThresholdVolts
                    ? 1.0f : -1.0f;
-    dco.pulse.reset();
+    dco.pulse.Reset();
     voice.previousPulseThresholdVolts = voice.pulseThresholdVolts;
     voice.previousPulsePinnedHigh = voice.pulsePinnedHigh;
     voice.pulseThresholdPrimed = true;
@@ -9948,7 +9741,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
             ? 1.0f : -1.0f;
         if (stateAtStart != dco.pulseState)
         {
-            addStep(dco.pulse, stateAtStart - dco.pulseState, 1.0f);
+            dco.pulse.AddStep(stateAtStart - dco.pulseState, 1.0f);
             dco.pulseState = stateAtStart;
 #if defined(YOUKNOW_WORK_AUDIT)
             YOUKNOW_COUNT_DOMAIN_WORK(dcoComparatorTransitions, 1);
@@ -9997,7 +9790,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
                         const float state = relativeSlope > 0.0 ? 1.0f : -1.0f;
                         if (state != dco.pulseState)
                         {
-                            addStep(dco.pulse, state - dco.pulseState,
+                            dco.pulse.AddStep(state - dco.pulseState,
                                     eventSamplesAgo(std::min(
                                         std::max(0.0, crossing), intervalSeconds)));
                             dco.pulseState = state;
@@ -10037,7 +9830,7 @@ void YouKnowEngine::advanceDcoPitAndRamp(
                 : (rampVolts >= thresholdEnd ? 1.0f : -1.0f);
             if (comparatorAtEnd != dco.pulseState)
             {
-                addStep(dco.pulse, comparatorAtEnd - dco.pulseState, 0.0f);
+                dco.pulse.AddStep(comparatorAtEnd - dco.pulseState, 0.0f);
                 dco.pulseState = comparatorAtEnd;
 #if defined(YOUKNOW_WORK_AUDIT)
                 YOUKNOW_COUNT_DOMAIN_WORK(dcoComparatorTransitions, 1);
@@ -10195,7 +9988,7 @@ void YouKnowEngine::advanceDcoPitAndRampSlow(
                     const float state = after > 0.0 ? 1.0f : -1.0f;
                     if (state != dco.pulseState)
                     {
-                        addStep(dco.pulse, state - dco.pulseState,
+                        dco.pulse.AddStep(state - dco.pulseState,
                                 eventSamplesAgo(elapsed + 0.5 * (lo + hi)));
                         dco.pulseState = state;
 #if defined(YOUKNOW_WORK_AUDIT)
@@ -10214,7 +10007,7 @@ void YouKnowEngine::advanceDcoPitAndRampSlow(
                     const float state = relativeSlope > 0.0 ? 1.0f : -1.0f;
                     if (state != dco.pulseState)
                     {
-                        addStep(dco.pulse, state - dco.pulseState,
+                        dco.pulse.AddStep(state - dco.pulseState,
                                 eventSamplesAgo(elapsed + std::min(
                                     std::max(0.0, crossing), segment)));
                         dco.pulseState = state;
@@ -10287,7 +10080,7 @@ void YouKnowEngine::advanceDcoPitAndRampSlow(
         {
             dco.subStorageSecondsRemaining = 0.0;
             if (addCorrections && dco.sub.primed)
-                addStep(dco.sub, dco.subState + 1.0f,
+                dco.sub.AddStep(dco.subState + 1.0f,
                         static_cast<float>(eventSamplesAgo(elapsed)));
         }
 
@@ -10313,7 +10106,7 @@ void YouKnowEngine::advanceDcoPitAndRampSlow(
                 const float valueStep = static_cast<float>(
                     (positiveBaseRail - valueBeforeClamp)
                     * static_cast<double>(dco.renderScale) * voice.rampCurrentScale);
-                addStep(dco.saw, valueStep, eventSamplesAgo(elapsed));
+                dco.saw.AddStep(valueStep, eventSamplesAgo(elapsed));
             }
 
             // Charging reaches a real supply hold. A falling reset discovered
@@ -10364,7 +10157,7 @@ void YouKnowEngine::advanceDcoPitAndRampSlow(
                         dco.subState = 1.0f;
                         dco.subStorageSecondsRemaining = 0.0;
                         if (addCorrections && dco.sub.primed)
-                            addStep(dco.sub, dco.subOutputState() - previousSubOutput,
+                            dco.sub.AddStep(dco.subOutputState() - previousSubOutput,
                                     static_cast<float>(eventSamplesAgo(elapsed)));
                     }
                 }
@@ -10619,7 +10412,7 @@ void YouKnowEngine::prepareVoiceFilterInto(
         * voice.rampCurrentScale - 1.0);
     const float amplitude = sawMixVolts;
     const int sawCorrectionSlot = dco.saw.base;
-    float sawReconstructed = dco.saw.advance(sawNaive);
+    float sawReconstructed = dco.saw.Advance(sawNaive);
     if (dcoResetCircuitEnabled_)
     {
         sawReconstructed += static_cast<float>(
@@ -10631,14 +10424,14 @@ void YouKnowEngine::prepareVoiceFilterInto(
     // Comparator and sub transitions were inserted at their PIT/ramp event
     // timestamps above; their logic levels are independent of ramp amplitude.
     const float pulseOut =
-        dco.pulse.advance(dco.pulseState) * pulseMixVolts * pulseLevelScale_;
+        dco.pulse.Advance(dco.pulseState) * pulseMixVolts * pulseLevelScale_;
     const float subCurrent = subLevelCurrent(parameters.enableSubDiodeControl);
     const float subGain = subMixVolts * subCurrent
         * (1.0f + card.subLevelError * 0.03f * parameters.calibration);
     // Half-wave: AC +/- subGain as before, plus a +subGain mean (see the
     // summing-node note below). The comparison switch keeps the zero-mean
     // square.
-    const float subTrack = dco.sub.advance(dco.subOutputState());
+    const float subTrack = dco.sub.Advance(dco.subOutputState());
     const float subOut = parameters.enableSubHalfWaveNodeCoupling
         ? (subTrack + 1.0f) * subGain
         : subTrack * subGain;
