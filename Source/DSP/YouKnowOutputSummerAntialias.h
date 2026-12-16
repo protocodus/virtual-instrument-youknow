@@ -82,10 +82,20 @@ struct OutputSummerAntialias
                 const double fraction =
                     static_cast<double>(phase) / static_cast<double>(kernel.factor);
                 const double g = g0 + fraction * (g1 - g0);
-                const float sl = static_cast<float>(shape(static_cast<float>(sample[0])) * g);
-                const float sr = static_cast<float>(shape(static_cast<float>(sample[1])) * g);
-                return protocodus::dsp::math::Double2::Of(
-                    static_cast<double>(sl), static_cast<double>(sr));
+                if constexpr (std::is_invocable_v<Shape&, protocodus::dsp::math::Double2>)
+                {
+                    const auto shaped = shape(sample);
+                    return protocodus::dsp::math::Double2::Of(
+                        static_cast<double>(static_cast<float>(shaped[0] * g)),
+                        static_cast<double>(static_cast<float>(shaped[1] * g)));
+                }
+                else
+                {
+                    const float sl = static_cast<float>(shape(static_cast<float>(sample[0])) * g);
+                    const float sr = static_cast<float>(shape(static_cast<float>(sample[1])) * g);
+                    return protocodus::dsp::math::Double2::Of(
+                        static_cast<double>(sl), static_cast<double>(sr));
+                }
             });
         return { static_cast<float>(out[0]), static_cast<float>(out[1]), delayed };
     }

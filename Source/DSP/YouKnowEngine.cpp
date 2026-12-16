@@ -1643,22 +1643,11 @@ float YouKnowEngine::outputReferenceGain(float referenceRmsVolts) noexcept
 float YouKnowEngine::outputSummerClip(float value) noexcept
 {
     static_assert(outputSummerClipExponent == 8.0f);
-    if (!finiteValue(value))
-        return 0.0f;
-
-    constexpr float asymptoteUnits =
-        outputSummerSwingAsymptoteVolts / internalVoltsPerUnit;
-    // The exponent is fixed at eight, so multiplies and three square roots
-    // preserve the same algebraic curve without two general-purpose powers.
-    // Double keeps even FLT_MAX's normalized eighth power finite, letting an
-    // extreme input approach the asymptote instead of folding back to zero.
-    const double normalised = protocodus::dsp::math::Abs(static_cast<double>(value))
-                            / static_cast<double>(asymptoteUnits);
-    const double squared = normalised * normalised;
-    const double fourth = squared * squared;
-    const double eighth = fourth * fourth;
-    const double denominator = inlineSqrt(inlineSqrt(inlineSqrt(1.0 + eighth)));
-    return static_cast<float>(static_cast<double>(value) / denominator);
+    constexpr double asymptoteUnits =
+        static_cast<double>(outputSummerSwingAsymptoteVolts / internalVoltsPerUnit);
+    return static_cast<float>(
+        protocodus::dsp::waveshapers::AlgebraicSoftClip8(
+            static_cast<double>(value), asymptoteUnits));
 }
 
 const std::array<YouKnowEngine::ConverterWrite,
@@ -13106,8 +13095,24 @@ void YouKnowEngine::processOutputSummer(float& wetLeft,float& wetRight,
     }
     else if (parameters.enableOutputSummerAntialias)
     {
-        const auto corrected = outputSummerAntialias_.processStereo(wetLeft,wetRight,
-            currentContext,outputSummerAntialiasKernel_,[](float x) { return outputSummerClip(x); });
+        struct OutputSummerClipPair
+        {
+            float operator()(float x) const noexcept
+            {
+                return outputSummerClip(x);
+            }
+            protocodus::dsp::math::Double2 operator()(
+                protocodus::dsp::math::Double2 x) const noexcept
+            {
+                constexpr double asymptoteUnits = static_cast<double>(
+                    outputSummerSwingAsymptoteVolts / internalVoltsPerUnit);
+                return protocodus::dsp::waveshapers::AlgebraicSoftClip8(
+                    x, asymptoteUnits);
+            }
+        };
+        const auto corrected = outputSummerAntialias_.processStereo(
+            wetLeft, wetRight, currentContext, outputSummerAntialiasKernel_,
+            OutputSummerClipPair {});
         outputSummerDelayedContext_ = corrected.context;
         wetLeft=corrected.left; wetRight=corrected.right;
     }
