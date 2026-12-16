@@ -98,7 +98,7 @@ struct YouKnowTestAccess
 
     static std::array<float, 3073> table()
     {
-        return YouKnowEngine::correctionTables().slopeResidual;
+        return YouKnowEngine::LibraryTrack::SlopeResidual();
     }
 
     static double pulseEventError(YouKnowEngine& engine, const std::array<double, 2>& roots)

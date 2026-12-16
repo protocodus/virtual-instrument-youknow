@@ -34,6 +34,7 @@
 #include "ProtocodusDSP/Filters/DelayLine.h"
 #include "ProtocodusDSP/Filters/OtaLadder.h"
 #include "ProtocodusDSP/Math/Random.h"
+#include "ProtocodusDSP/Oscillators/Blep.h"
 #include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
 
 #include <array>
@@ -2908,39 +2909,26 @@ private:
 
     // Bandlimiting support. Every discontinuity the oscillator produces is
     // repaired from a continuous step response built by numerically integrating
-    // a windowed sinc, rather than from a closed-form polynomial fit. The ideal
-    // discontinuity is subtracted only after interpolation so lookup never
-    // crosses the residual's unit jump at t=0. Integrating once more and
-    // subtracting the ideal ramp yields the continuous slope residual used for
-    // slope discontinuities.
-    static constexpr int correctionHalfWidth = 24;
-    static constexpr int correctionRing = 2 * correctionHalfWidth;
-    static constexpr int correctionOversample = 64;
-    static constexpr int correctionTableLength =
-        correctionRing * correctionOversample + 1;
+    // a windowed sinc, rather than from a closed-form polynomial fit: the
+    // library's BandlimitedTrack and its tables (ProtocodusDSP Oscillators/
+    // Blep.h), which began as this engine's. The ideal discontinuity is
+    // subtracted only after interpolation so lookup never crosses the
+    // residual's unit jump at t=0, and the slope residual is the step
+    // integrated once more less the ideal ramp.
+    using LibraryTrack = protocodus::dsp::oscillators::BandlimitedTrack;
+    static constexpr int correctionHalfWidth = LibraryTrack::kHalfWidth;
+    static constexpr int correctionRing = LibraryTrack::kRing;
+    static constexpr int correctionOversample = LibraryTrack::kOversample;
+    static constexpr int correctionTableLength = LibraryTrack::kTableLength;
 
     // One waveform's correction accumulator. The naive signal is delayed by the
     // table's half width so a discontinuity can be repaired symmetrically,
     // which a causal-only correction cannot do.
-    struct BandlimitedTrack
+    struct BandlimitedTrack : LibraryTrack
     {
-        std::array<float, correctionRing> ring {};
-        std::array<float, correctionHalfWidth> delay {};
-        int base { 0 };
-        bool primed { false };
-
-        void reset() noexcept;
-        void prime(float value) noexcept;
-        [[nodiscard]] float advance(float naive) noexcept;
-    };
-
-    // Immutable reconstruction primitives are shared by all plug-in instances.
-    // H=24 at 64x is about 24 KiB, and rebuilding/copying those same values into
-    // every engine would add instance memory without adding any unit character.
-    struct CorrectionTables
-    {
-        std::array<float, correctionTableLength> stepResponse {};
-        std::array<float, correctionTableLength> slopeResidual {};
+        void reset() noexcept { Reset(); }
+        void prime(float value) noexcept { Prime(value); }
+        [[nodiscard]] float advance(float naive) noexcept { return Advance(naive); }
     };
 
     // Programmable divider, analogue ramp integrator, pulse comparator and
@@ -3761,21 +3749,20 @@ private:
     static EngineParameters sanitise(const EngineParameters& parameters) noexcept;
     static float hashBipolar(std::uint32_t value) noexcept;
     [[nodiscard]] float gaussianFromNoiseState() noexcept;
-    // The oversampled lookup addStep and addSlope both walk: same ring index,
-    // same subsample offset, same clamp/lerp arithmetic, only the table
-    // differs. Solved once here so the two callers stop repeating the
-    // identical interpolation for every ring sample of every event.
-    [[nodiscard]] static float interpolatedCorrectionSample(
-        const std::array<float, correctionTableLength>& table,
-        int ringIndex, float offset) noexcept;
     // `height` is a value discontinuity (the comparator and divider edges);
     // `slopeStep` is a per-sample slope discontinuity, which is what the
     // integrator's finite-slope reset is at each of its two corners.
     // `samplesAgo` locates the event inside the sample just rendered.
-    void addStep(BandlimitedTrack& track, float height,
-                 float samplesAgo) const noexcept;
-    void addSlope(BandlimitedTrack& track, float slopeStep,
-                  float samplesAgo) const noexcept;
+    static void addStep(BandlimitedTrack& track, float height,
+                        float samplesAgo) noexcept
+    {
+        track.AddStep(height, samplesAgo);
+    }
+    static void addSlope(BandlimitedTrack& track, float slopeStep,
+                         float samplesAgo) noexcept
+    {
+        track.AddSlope(slopeStep, samplesAgo);
+    }
     // Start the configured or compatibility C54 discharge on a verified positive
     // M82C53 OUT edge and clock the sub flip-flop at the same timestamp.
     void beginDcoDischarge(Voice& voice, double samplesAgo,
@@ -3820,7 +3807,6 @@ private:
     [[nodiscard]] static double dcoPositiveBaseRail(
         double totalRampScale) noexcept;
     void buildHalfbandKernel() noexcept;
-    [[nodiscard]] static const CorrectionTables& correctionTables() noexcept;
     void buildVoiceCards() noexcept;
     // Copies each card's IR3109 per-stage trims -- input offset voltage and
     // integrating-capacitor tolerance -- into its voice, scaled by Unit
