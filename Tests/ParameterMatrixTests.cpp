@@ -374,6 +374,16 @@ private:
             idle.LoadPreset (c.preset);
         for (std::size_t i = 0; i < c.values.size(); ++i)
             idle.SetParameter (i, c.values[i]);
+        // A case can set Chorus (legacy) against the Chorus I/II pair that
+        // replaced it: preset 23 Chorus (legacy)=0 keeps the preset's Chorus I
+        // on. The timer forwards the legacy id over the pair, and Play() then
+        // writes every value again on each automation step, the last at the
+        // ramp's end, so the pair's own values are what play in the release
+        // window. Settle the idle instrument the same way, or its peak is a
+        // chorus-off instrument's under a chorus-on tail.
+        idle.youKnow->forwardLegacyModeParametersForTest();
+        for (std::size_t i = 0; i < c.values.size(); ++i)
+            idle.SetParameter (i, c.values[i]);
         std::vector<float> left (static_cast<std::size_t> (block)), right (left.size());
         const auto settle = std::llround (0.25 * rate);
         const auto total = settle + std::llround (rate / youknow::Chorus::derivedRateHz (true));
