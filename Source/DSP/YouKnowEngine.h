@@ -2060,6 +2060,12 @@ public:
     // always by the configured oscillator level scale. Recovering a physical
     // noise voltage from rendered PCM must undo all three.
     [[nodiscard]] static float outputBoundaryGain() noexcept;
+    // The rendered sample IC6's swing asymptote lands on after prepare(),
+    // before Output Trim, the Unison level and a quality-change fade: the
+    // boundary process() applies, including the divisions above and the
+    // product's calibration. Like outputBoundaryGain() it is a steady-state
+    // level, not a bound on samples.
+    [[nodiscard]] float outputSwingAsymptoteSample() const noexcept;
 
     // In the supplied hash-matched B-2 image, stored continuous controls are
     // seven-bit bytes: b<<7 in the 14-bit working domain, followed by b<<5 at
@@ -2578,6 +2584,7 @@ private:
     static constexpr float thermalVoltage = 0.026f;
     [[nodiscard]] static const VcaControlCircuit& voiceVcaControlCircuit(bool evidence = false) noexcept;
     [[nodiscard]] static const EvidenceVcaCalibration& evidenceVcaCalibration() noexcept;
+    [[nodiscard]] float outputBoundaryScaleFor(const EngineParameters& parameters) const noexcept;
     [[nodiscard]] static const VcaJunctionTemperatureCircuit& voiceVcaJunctionCircuit() noexcept;
     [[nodiscard]] static bool voiceVcaJunctionTemperatureEnabled(
         const EngineParameters& parameters) noexcept

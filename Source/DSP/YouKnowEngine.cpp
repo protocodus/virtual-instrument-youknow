@@ -2349,6 +2349,31 @@ float YouKnowEngine::outputBoundaryGain() noexcept
          * outputReferenceGain(minus18DbfsAmplitude * fullScaleVolts);
 }
 
+float YouKnowEngine::outputBoundaryScaleFor(const EngineParameters& parameters) const noexcept
+{
+    // The physical VCA service correction belongs ahead of HPF, common VCA,
+    // BBD and output saturation. Cancel only its constant gain at the FINAL
+    // digital boundary, after every physical stage, so this circuit fix does
+    // not also add 2.138 dB of plug-in loudness or new avoidable overloads.
+    // It changes the volts-to-digital reference, not any internal voltage or
+    // the established outputLevelPolicyDb. Large physical transients can
+    // still exceed digital full scale, as they could on the previous model.
+    // The false branch retains the exact former boundary and arithmetic.
+    // The configured oscillator level is cancelled the same way, so a drive
+    // change does not become a loudness change; it is exactly 1 unconfigured.
+    const auto& coefficients = processingCoefficients_;
+    return (parameters.enableVoiceVcaServiceGain
+        ? coefficients.outputBoundaryGain / (parameters.enableEvidenceVcaCalibration
+            ? static_cast<float>(evidenceVcaCalibration().serviceGain()) : VoiceVcaSignalLaw::serviceGain())
+        : coefficients.outputBoundaryGain) / oscillatorLevelScale_;
+}
+
+float YouKnowEngine::outputSwingAsymptoteSample() const noexcept
+{
+    return outputSummerSwingAsymptoteVolts / internalVoltsPerUnit
+         * outputCouplingHighGain(1.0f) * outputBoundaryScaleFor(circuitParameters());
+}
+
 float YouKnowEngine::outputSummerResistorNoiseDensity(bool wetConnected) noexcept
 {
     // Each input resistor's own voltage noise is multiplied by its inverting
@@ -13681,20 +13706,7 @@ void YouKnowEngine::process(float* left, float* right, int numSamples)
     const double lfoSyncDelayIncrement = parameters.lfoSyncDelaySeconds > 0.0f
         ? 1.0 / (sampleRate_ * static_cast<double>(oversampling_)
                  * static_cast<double>(parameters.lfoSyncDelaySeconds)) : 0.0;
-    // The physical VCA service correction belongs ahead of HPF, common VCA,
-    // BBD and output saturation. Cancel only its constant gain at the FINAL
-    // digital boundary, after every physical stage, so this circuit fix does
-    // not also add 2.138 dB of plug-in loudness or new avoidable overloads.
-    // It changes the volts-to-digital reference, not any internal voltage or
-    // the established outputLevelPolicyDb. Large physical transients can
-    // still exceed digital full scale, as they could on the previous model.
-    // The false branch retains the exact former boundary and arithmetic.
-    // The configured oscillator level is cancelled the same way, so a drive
-    // change does not become a loudness change; it is exactly 1 unconfigured.
-    const float outputBoundaryScale = (parameters.enableVoiceVcaServiceGain
-        ? coefficients.outputBoundaryGain / (parameters.enableEvidenceVcaCalibration
-            ? static_cast<float>(evidenceVcaCalibration().serviceGain()) : VoiceVcaSignalLaw::serviceGain())
-        : coefficients.outputBoundaryGain) / oscillatorLevelScale_;
+    const float outputBoundaryScale = outputBoundaryScaleFor(parameters);
     // Ordinary intervals use finite engine-owned state, sanitized targets and
     // precomputed finite decays. Keep exactOnePoleHoldEndpoint's full guards
     // for the rare physical event and direct hostile-input test paths.

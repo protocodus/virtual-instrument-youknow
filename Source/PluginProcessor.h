@@ -155,6 +155,7 @@ public:
     {
         return keyModeReassertSequence.load (std::memory_order_relaxed);
     }
+    float getOutputSwingAsymptoteSampleForTest() const noexcept { return engine.outputSwingAsymptoteSample(); }
     bool getOriginalPerformanceModeForTest() const noexcept { return engine.originalPerformanceMode(); }
     bool getOriginalPerformanceHealthyForTest() const noexcept { return engine.originalPerformanceHealthy(); }
     const youknow::OriginalPerformance& getOriginalPerformanceForTest() const noexcept
