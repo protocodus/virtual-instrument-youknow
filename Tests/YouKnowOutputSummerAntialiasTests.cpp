@@ -4,6 +4,7 @@
 // law. Noise-context checks use independent integer/fractional event ledgers.
 #include "DSP/YouKnowEngine.h"
 #include "DSP/YouKnowProductFidelity.h"
+#include "ProtocodusDSP/Waveshapers/SoftClip.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <stdexcept>
@@ -27,6 +29,11 @@ void operator delete[](void* p,std::size_t) noexcept { std::free(p); }
 namespace youknow {
 struct YouKnowTestAccess {
  static float clip(float x) {return YouKnowEngine::outputSummerClip(x);}
+ static protocodus::dsp::math::Double2 clipPair(protocodus::dsp::math::Double2 x) noexcept {
+  constexpr double asymptoteUnits = static_cast<double>(
+      YouKnowEngine::outputSummerSwingAsymptoteVolts / YouKnowEngine::internalVoltsPerUnit);
+  return protocodus::dsp::waveshapers::AlgebraicSoftClip8(x, asymptoteUnits);
+ }
  static EngineParameters parameters(const YouKnowEngine& e) {return e.activeParameters_;}
  static void summer(YouKnowEngine& e,float& l,float& r) {e.processOutputSummer(l,r,e.activeParameters_);}
  static void wet(YouKnowEngine& e,double r) { e.chorus_.finiteMuteDriveEnabled_=true; e.chorus_.wetInputConductanceRatio_=r; e.chorus_.muteDriveMuted_=r==0; }
@@ -166,11 +173,19 @@ void stereoSpecializationParity() {
   return std::bit_cast<std::uint64_t>(a.wetRatio)==std::bit_cast<std::uint64_t>(b.wetRatio) && a.wetConnected==b.wetConnected;
  };
  const auto clip=[](float x) {return YouKnowTestAccess::clip(x);};
+ struct ClipPair {
+  float operator()(float x) const noexcept {return YouKnowTestAccess::clip(x);}
+  protocodus::dsp::math::Double2 operator()(protocodus::dsp::math::Double2 x) const noexcept {
+   return YouKnowTestAccess::clipPair(x);
+  }
+ };
+ const ClipPair clipPair{};
  std::uint32_t random=0x539a2d71;
  const auto next=[&]() {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
  unsigned compared=0;
  for(double rate:{44100.,48000.,96000.,192000.}) {
   OutputSummerAntialias candidate;
+  OutputSummerAntialias candidatePair;
   VoiceVcaAntialias oracleLeft,oracleRight;
   std::array<OutputSummerAntialias::Context,VoiceVcaAntialias::inputRingSize> ledger{};
   int ledgerWrite=0;
@@ -178,7 +193,7 @@ void stereoSpecializationParity() {
   auto kernel=VoiceVcaAntialias::prepare(rate);
   for(int frame=0;frame<4096;++frame) {
    if(frame==513 || frame==1769) {
-    candidate.reset();oracleLeft.reset();oracleRight.reset();ledger={};ledgerWrite=0;expectedFrames=0;
+    candidate.reset();candidatePair.reset();oracleLeft.reset();oracleRight.reset();ledger={};ledgerWrite=0;expectedFrames=0;
     require(candidate.frames()==0 && candidate.oversampledFrames()==0 && candidate.lastLeftInput()==0,"O(1) reset did not zero OutputSummerAntialias counters");
    }
    // Deliberately retain histories through direct/2x/4x kernel changes as
@@ -201,10 +216,39 @@ void stereoSpecializationParity() {
    const float expectedRight=oracleRight.process(r,1,kernel,clip);
    guardAllocation=true;
    const auto result=candidate.processStereo(l,r,context,kernel,clip);
+   const auto resultPair=candidatePair.processStereo(l,r,context,kernel,clipPair);
    guardAllocation=false;
    require(sameFloat(result.left,expectedLeft) && sameFloat(result.right,expectedRight),"stereo IC6 FIR changed channel arithmetic bits");
+   require(sameFloat(resultPair.left,expectedLeft) && sameFloat(resultPair.right,expectedRight),"Double2 OutputSummerClipPair changed channel arithmetic bits");
    require(sameContext(result.context,expectedContext) && candidate.writeCursor()==ledgerWrite && candidate.frames()==expectedFrames,"stereo IC6 FIR changed context chronology");
+   require(sameContext(resultPair.context,expectedContext) && candidatePair.writeCursor()==ledgerWrite && candidatePair.frames()==expectedFrames,"Double2 OutputSummerClipPair changed context chronology");
    ++compared;
+  }
+ }
+ // Direct Double2 vs scalar outputSummerClip(float) bit-exactness across edge and random inputs.
+ {
+  constexpr float asymptote=YouKnowEngine::outputSummerSwingAsymptoteVolts/YouKnowEngine::internalVoltsPerUnit;
+  const float boundary=asymptote*std::sqrt(1.0e5f);
+  const std::array<float,18> edges{{
+   0.f,-0.f,std::numeric_limits<float>::denorm_min(),-std::numeric_limits<float>::denorm_min(),
+   1.e-6f,-1.e-6f,1.f,-1.f,asymptote,-asymptote,
+   std::nextafter(boundary,-1.f),boundary,std::nextafter(boundary,boundary*2.f),
+   -std::nextafter(boundary,boundary*2.f),
+   std::numeric_limits<float>::max(),-std::numeric_limits<float>::max(),
+   std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN()
+  }};
+  for(std::size_t i=0;i<edges.size();i+=2) {
+   const float a=edges[i],b=edges[i+1];
+   const auto pair=clipPair(protocodus::dsp::math::Double2::Of(static_cast<double>(a),static_cast<double>(b)));
+   require(sameFloat(static_cast<float>(pair[0]),clip(a)) && sameFloat(static_cast<float>(pair[1]),clip(b)),
+    "Double2 AlgebraicSoftClip8 edge input diverged from scalar outputSummerClip(float)");
+  }
+  for(int i=0;i<100000;++i) {
+   const float a=static_cast<float>((double(next())/4294967295.-.5)*2000.);
+   const float b=static_cast<float>((double(next())/4294967295.-.5)*2000.);
+   const auto pair=clipPair(protocodus::dsp::math::Double2::Of(static_cast<double>(a),static_cast<double>(b)));
+   require(sameFloat(static_cast<float>(pair[0]),clip(a)) && sameFloat(static_cast<float>(pair[1]),clip(b)),
+    "Double2 AlgebraicSoftClip8 random input diverged from scalar outputSummerClip(float)");
   }
  }
  // processStereo forwards directly to process; verify stateful callback

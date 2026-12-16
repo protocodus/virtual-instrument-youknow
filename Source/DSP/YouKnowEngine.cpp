@@ -9,6 +9,7 @@
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
+#include "ProtocodusDSP/Waveshapers/SoftClip.h"
 
 #include <algorithm>
 #include <limits>

@@ -2,6 +2,8 @@
 
 #include "YouKnowVoiceVcaAntialias.h"
 
+#include <type_traits>
+
 namespace youknow
 {
 // Roland JUNO-106 jack-board IC6, TA75558S, p15. Its existing static
@@ -84,10 +86,16 @@ struct OutputSummerAntialias
                 const double g = g0 + fraction * (g1 - g0);
                 if constexpr (std::is_invocable_v<Shape&, protocodus::dsp::math::Double2>)
                 {
-                    const auto shaped = shape(sample);
+                    const auto rounded = protocodus::dsp::math::Double2::Of(
+                        static_cast<double>(static_cast<float>(sample[0])),
+                        static_cast<double>(static_cast<float>(sample[1])));
+                    const auto shaped = shape(rounded);
+                    const float sl = static_cast<float>(
+                        static_cast<double>(static_cast<float>(shaped[0])) * g);
+                    const float sr = static_cast<float>(
+                        static_cast<double>(static_cast<float>(shaped[1])) * g);
                     return protocodus::dsp::math::Double2::Of(
-                        static_cast<double>(static_cast<float>(shaped[0] * g)),
-                        static_cast<double>(static_cast<float>(shaped[1] * g)));
+                        static_cast<double>(sl), static_cast<double>(sr));
                 }
                 else
                 {
