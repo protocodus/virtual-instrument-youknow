@@ -17,6 +17,8 @@
 // search the bank for a preset where it sounds but Aging.
 
 #include "PluginProcessor.h"
+#include "DSP/YouKnowOutputJack.h"
+#include "DSP/YouKnowVoiceVcaAntialias.h"
 
 #include "ParameterMatrix.h"
 
@@ -46,6 +48,42 @@ matrix::ReachRule rule (matrix::Reach reach, std::string reason = {},
     return result;
 }
 
+// Sum of the magnitudes of a magnitude-matched one-pole low-pass's impulse
+// response (y = x + d, d = c (x - x') - a1 d'): the most it can scale a
+// bounded stream.
+double onePoleAbsoluteSum (double cornerHz, double rate)
+{
+    const auto k = youknow::OutputJackLowPass::coefficients (cornerHz, rate);
+    return std::abs (1.0 + k.correction)
+         + std::abs (k.correction) * std::abs (1.0 + k.a1) / (1.0 - std::abs (k.a1));
+}
+
+// The most the linear stages after IC6's clip can scale the stream it bounds,
+// on the LINE High route at 1x Quality (editor-only, so every case keeps
+// them): the chorus rate island's decimation FIR by the sum of its taps'
+// magnitudes, IC6's bandwidth pole and the jack's C22/C21 pole by theirs (the
+// jack's corner moves with Volume), and the C17/C20 output coupling by 2,
+// since its capacitor can hold up to the same bound with the opposite sign.
+double outputChainGain (double rate)
+{
+    double decimation = 1.0;
+    for (int factor = 2; factor <= youknow::VoiceVcaAntialias::maximumFactor; factor *= 2)
+    {
+        const auto kernel = youknow::VoiceVcaAntialias::prepareFactor (factor);
+        double sum = 0.0;
+        for (int tap = 0; tap < kernel.taps; ++tap)
+            sum += std::abs (kernel.decimation[static_cast<std::size_t> (tap)]);
+        decimation = std::max (decimation, sum);
+    }
+    using Engine = youknow::YouKnowEngine;
+    const double summer = std::max (onePoleAbsoluteSum (Engine::outputSummerBandwidthHz (true), rate),
+                                    onePoleAbsoluteSum (Engine::outputSummerBandwidthHz (false), rate));
+    double jack = 1.0;
+    for (int step = 0; step <= 128; ++step)
+        jack = std::max (jack, onePoleAbsoluteSum (Engine::outputJackCornerHz (static_cast<float> (step) / 128.0f), rate));
+    return decimation * summer * jack * 2.0;
+}
+
 class YouKnowDevice final : public matrix::JuceDevice
 {
 public:
@@ -63,6 +101,7 @@ public:
     void Prepare (double sampleRate, int maxBlockFrames) override
     {
         JuceDevice::Prepare (sampleRate, maxBlockFrames);
+        rate = sampleRate;
         timerFrames = std::max (1, static_cast<int> (std::lround (0.02 * sampleRate)));
         framesSinceTimer = 0;
         sentChannelPressure = false;
@@ -149,11 +188,16 @@ public:
     matrix::Limits LimitsFor (const matrix::Case& c) const override
     {
         matrix::Limits limits;
-        // Digital full scale is the output summer's clip asymptote; the
-        // engine's output-level policy then adds 2.5 dB after the clip, so a
-        // patch driven to that asymptote (every control at maximum, in
-        // unison) peaks up to +2.5 dBFS and no further.
-        limits.ceiling = youknow::YouKnowEngine::outputLevelPolicyGain;
+        // No limiter follows the circuit, so the ceiling is the output
+        // chain's own bound. IC6's clip keeps the summed signal inside its
+        // swing asymptote, which renders at +3.0 dBFS, not at the +2.5 dB
+        // level policy alone: the boundary also divides out the VCA service
+        // gain and the oscillator drive scale. That is a level, not a bound
+        // on samples: band-limiting a hard clip rings over it, so all-max,
+        // at full aftertouch since 1.5.0, reaches +2.86 dBFS at 44.1 kHz,
+        // block 512. Hence the chain's gain on top.
+        limits.ceiling = static_cast<float> (youKnow->getOutputSwingAsymptoteSampleForTest()
+                                             * outputChainGain (rate));
         // Output Trim is a plain -48..+48 dB gain after the circuit, so the
         // ceiling, silence floor and DC limit move with it; automation ramps
         // towards base, so the louder of the two decides.
@@ -471,6 +515,7 @@ private:
     std::vector<std::string> names; // Parameters(), then EditorOnlyParameters()
     int timerFrames = 1, framesSinceTimer = 0;
     bool sentChannelPressure = false;
+    double rate = 48000.0;
 };
 } // namespace
 
