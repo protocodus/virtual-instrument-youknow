@@ -66,6 +66,8 @@ void testStructBudget()
                   "YouKnowEngine grew beyond 660 KiB Rack budget");
     static_assert(alignof(YouKnowEngine) <= alignof(long double),
                   "YouKnowEngine alignment must not exceed long double alignment");
+    // Raised +72 B (238168 -> 238240) for ProtocodusDSP TptSvfSection<float>
+    // precomputed m0/m1/m2 mix gains replacing scalar biquad coefficients.
     static_assert(sizeof(Chorus) <= 238240 && alignof(Chorus) == 8,
                   "Chorus size or alignment exceeded Rack heap budget");
 }

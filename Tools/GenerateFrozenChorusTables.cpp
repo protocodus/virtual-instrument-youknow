@@ -7,6 +7,7 @@
 #include <vector>
 #if !defined(YOUKNOW_VERIFY_FROZEN_TABLES)
 #undef YOUKNOW_EMBEDDED_TARGET
+#define YOUKNOW_GENERATE_BBD_TABLES 1
 #endif
 #define private public
 #include "../Source/DSP/YouKnowChorus.cpp"

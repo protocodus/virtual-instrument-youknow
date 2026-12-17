@@ -785,7 +785,7 @@ if(BUILD_TESTING)
         endforeach()
         add_test(NAME YouKnow.NoLoadTimeGlobals
                  COMMAND ${YOUKNOW_CLANGXX} -std=c++17 -fsyntax-only -fno-builtin -fno-exceptions -fno-rtti
-                         -Wall -Wextra -Wpedantic -Werror -Wglobal-constructors
+                         -Wall -Wextra -Wpedantic -Werror -Wglobal-constructors -Wexit-time-destructors
                          -DYOUKNOW_EMBEDDED_TARGET=1 ${YOUKNOW_STL_MISMATCH}
                          -I${CMAKE_CURRENT_SOURCE_DIR}/Source
                          -I${CMAKE_CURRENT_SOURCE_DIR}/External/ProtocodusDSP/Source

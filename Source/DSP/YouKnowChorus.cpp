@@ -134,7 +134,6 @@ constexpr double bbdTransferHermiteLimit = 4.0;
 constexpr std::size_t bbdAsymmetricHermiteIntervals = 1024u;
 constexpr double bbdAsymmetricHermiteLimit = 4.0;
 
-#if defined(YOUKNOW_EMBEDDED_TARGET)
 struct BbdTransferHermiteNode
 {
     double value {};
@@ -199,7 +198,8 @@ double interpolatedAsymmetricBbdTransfer(double normalised) noexcept
          + (-2.0 * cubic + 3.0 * squared) * second.value
          + (cubic - squared) * width * second.slope;
 }
-#else
+
+#if defined(YOUKNOW_GENERATE_BBD_TABLES)
 using BbdHermiteTable = protocodus::dsp::math::HermiteTable<
     static_cast<int>(bbdTransferHermiteIntervals)>;
 using BbdAsymmetricHermiteTable = protocodus::dsp::math::HermiteTable<
@@ -236,48 +236,6 @@ BbdAsymmetricHermiteTable::Sample bbdAsymmetricSample(double r) noexcept
              + c2 * (1.0 - 2.0 / exponent) * r * r)
             / (base * denominator)
     };
-}
-
-const BbdHermiteTable& bbdTransferTable() noexcept
-{
-    static const auto table = [] {
-        BbdHermiteTable result;
-        const double curvature = static_cast<double>(bbdSaturationCurvature);
-        result.Build(
-            [curvature](double normalised) noexcept {
-                return bbdSymmetricSample(normalised, curvature);
-            },
-            0.0, bbdTransferHermiteLimit);
-        return result;
-    }();
-    return table;
-}
-
-const BbdHermiteTable& bbdServicedBiasTable() noexcept
-{
-    static const auto table = [] {
-        BbdHermiteTable result;
-        const double curvature = static_cast<double>(bbdServicedBiasCurvature);
-        result.Build(
-            [curvature](double normalised) noexcept {
-                return bbdSymmetricSample(normalised, curvature);
-            },
-            0.0, bbdTransferHermiteLimit);
-        return result;
-    }();
-    return table;
-}
-
-const BbdAsymmetricHermiteTable& bbdServicedBiasAsymmetricTable() noexcept
-{
-    static const auto table = [] {
-        BbdAsymmetricHermiteTable result;
-        result.Build(
-            [](double r) noexcept { return bbdAsymmetricSample(r); },
-            -bbdAsymmetricHermiteLimit, bbdAsymmetricHermiteLimit);
-        return result;
-    }();
-    return table;
 }
 #endif
 
@@ -2578,11 +2536,7 @@ float Chorus::bbdTransfer(float input) noexcept
     if (normalised < bbdTransferHermiteLimit)
         return protocodus::dsp::math::Copysign(static_cast<float>(
             static_cast<double>(bbdSaturationLevel)
-#if defined(YOUKNOW_EMBEDDED_TARGET)
                 * interpolatedBbdTransfer(normalised)), input);
-#else
-                * bbdTransferTable().Value(normalised)), input);
-#endif
     const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
         static_cast<double>(bbdSaturationLevel),
         0.0,
@@ -2601,11 +2555,7 @@ float Chorus::bbdServicedBiasTransfer(float input) noexcept
     if (normalised < bbdTransferHermiteLimit)
         return protocodus::dsp::math::Copysign(static_cast<float>(
             static_cast<double>(bbdSaturationLevel)
-#if defined(YOUKNOW_EMBEDDED_TARGET)
                 * interpolatedBbdTransfer(normalised, bbdServicedBiasHermiteTable)), input);
-#else
-                * bbdServicedBiasTable().Value(normalised)), input);
-#endif
     const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
         static_cast<double>(bbdSaturationLevel),
         0.0,
@@ -2626,11 +2576,7 @@ float Chorus::bbdServicedBiasAsymmetricTransfer(float input) noexcept
     if (normalised > -bbdAsymmetricHermiteLimit
         && normalised < bbdAsymmetricHermiteLimit)
     {
-#if defined(YOUKNOW_EMBEDDED_TARGET)
         return static_cast<float>(level * interpolatedAsymmetricBbdTransfer(normalised));
-#else
-        return static_cast<float>(level * bbdServicedBiasAsymmetricTable().Value(normalised));
-#endif
     }
     const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
         level,
