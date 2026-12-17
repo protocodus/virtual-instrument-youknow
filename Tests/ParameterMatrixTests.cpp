@@ -17,11 +17,14 @@
 // search the bank for a preset where it sounds but Aging.
 
 #include "PluginProcessor.h"
+#include "DSP/YouKnowOutputJack.h"
+#include "DSP/YouKnowVoiceVcaAntialias.h"
 
 #include "ParameterMatrix.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -45,6 +48,42 @@ matrix::ReachRule rule (matrix::Reach reach, std::string reason = {},
     return result;
 }
 
+// Sum of the magnitudes of a magnitude-matched one-pole low-pass's impulse
+// response (y = x + d, d = c (x - x') - a1 d'): the most it can scale a
+// bounded stream.
+double onePoleAbsoluteSum (double cornerHz, double rate)
+{
+    const auto k = youknow::OutputJackLowPass::coefficients (cornerHz, rate);
+    return std::abs (1.0 + k.correction)
+         + std::abs (k.correction) * std::abs (1.0 + k.a1) / (1.0 - std::abs (k.a1));
+}
+
+// The most the linear stages after IC6's clip can scale the stream it bounds,
+// on the LINE High route at 1x Quality (editor-only, so every case keeps
+// them): the chorus rate island's decimation FIR by the sum of its taps'
+// magnitudes, IC6's bandwidth pole and the jack's C22/C21 pole by theirs (the
+// jack's corner moves with Volume), and the C17/C20 output coupling by 2,
+// since its capacitor can hold up to the same bound with the opposite sign.
+double outputChainGain (double rate)
+{
+    double decimation = 1.0;
+    for (int factor = 2; factor <= youknow::VoiceVcaAntialias::maximumFactor; factor *= 2)
+    {
+        const auto kernel = youknow::VoiceVcaAntialias::prepareFactor (factor);
+        double sum = 0.0;
+        for (int tap = 0; tap < kernel.taps; ++tap)
+            sum += std::abs (kernel.decimation[static_cast<std::size_t> (tap)]);
+        decimation = std::max (decimation, sum);
+    }
+    using Engine = youknow::YouKnowEngine;
+    const double summer = std::max (onePoleAbsoluteSum (Engine::outputSummerBandwidthHz (true), rate),
+                                    onePoleAbsoluteSum (Engine::outputSummerBandwidthHz (false), rate));
+    double jack = 1.0;
+    for (int step = 0; step <= 128; ++step)
+        jack = std::max (jack, onePoleAbsoluteSum (Engine::outputJackCornerHz (static_cast<float> (step) / 128.0f), rate));
+    return decimation * summer * jack * 2.0;
+}
+
 class YouKnowDevice final : public matrix::JuceDevice
 {
 public:
@@ -62,6 +101,7 @@ public:
     void Prepare (double sampleRate, int maxBlockFrames) override
     {
         JuceDevice::Prepare (sampleRate, maxBlockFrames);
+        rate = sampleRate;
         timerFrames = std::max (1, static_cast<int> (std::lround (0.02 * sampleRate)));
         framesSinceTimer = 0;
         sentChannelPressure = false;
@@ -125,6 +165,17 @@ private:
         sub = find ("Sub");
         noise = find ("Noise");
         resonance = find ("VCF Res");
+        cutoff = find ("VCF Freq");
+        envPolarity = find ("VCF Env Polarity");
+        vcfEnv = find ("VCF Env");
+        vcfLfo = find ("VCF LFO");
+        keyFollow = find ("VCF Kybd");
+        attack = find ("Attack");
+        transpose = find ("Transpose");
+        portamento = find ("Portamento");
+        benderVcf = find ("Bender VCF");
+        velocity = find ("Velocity");
+        velocityVcf = find ("Velocity VCF");
         chorusOne = find ("Chorus I");
         chorusTwo = find ("Chorus II");
         legacyChorus = find ("Chorus (legacy)");
@@ -137,11 +188,16 @@ public:
     matrix::Limits LimitsFor (const matrix::Case& c) const override
     {
         matrix::Limits limits;
-        // Digital full scale is the output summer's clip asymptote; the
-        // engine's output-level policy then adds 2.5 dB after the clip, so a
-        // patch driven to that asymptote (every control at maximum, in
-        // unison) peaks up to +2.5 dBFS and no further.
-        limits.ceiling = youknow::YouKnowEngine::outputLevelPolicyGain;
+        // No limiter follows the circuit, so the ceiling is the output
+        // chain's own bound. IC6's clip keeps the summed signal inside its
+        // swing asymptote, which renders at +3.0 dBFS, not at the +2.5 dB
+        // level policy alone: the boundary also divides out the VCA service
+        // gain and the oscillator drive scale. That is a level, not a bound
+        // on samples: band-limiting a hard clip rings over it, so all-max,
+        // at full aftertouch since 1.5.0, reaches +2.86 dBFS at 44.1 kHz,
+        // block 512. Hence the chain's gain on top.
+        limits.ceiling = static_cast<float> (youKnow->getOutputSwingAsymptoteSampleForTest()
+                                             * outputChainGain (rate));
         // Output Trim is a plain -48..+48 dB gain after the circuit, so the
         // ceiling, silence floor and DC limit move with it; automation ramps
         // towards base, so the louder of the two decides.
@@ -179,30 +235,69 @@ public:
             return row[saw] < 0.5f && row[pulse] < 0.5f && row[sub] <= 0.0f
                 && row[noise] <= 0.0f && row[resonance] <= 0.0f;
         };
+        // And so is a chord an inverted envelope holds under the audio band.
+        // A fast attack peaks before the automation starts, and B-2 latches
+        // it (a later Attack does not restart a note past its peak), so the
+        // envelope then only falls towards its sustain and, with nothing
+        // else moving the cutoff, holds it at or below the sustain's, summed
+        // as the firmware sums it (voiceVcfTarget) for the chord's highest
+        // note. B68 OW Bass at Attack 0 holds it at 16 Hz, under its 16'
+        // fundamentals of 65-98 Hz: above 100 Hz its held chord measures
+        // -105 dBFS, and all that reaches -60 dBFS is the three filters
+        // ringing at 10-16 Hz, 3 dB lower at 96 kHz than at 48 kHz
+        // (2026-12-16).
+        const auto shutUnderInvertedEnvelope = [this] (const std::vector<float>& row)
+        {
+            using Engine = youknow::YouKnowEngine;
+            for (const auto moves : { vcfLfo, benderVcf, aftertouchVcf, velocityVcf, velocity, portamento })
+                if (row[moves] > 0.0f)
+                    return false;
+            const auto byte = [] (float travel)
+            {
+                return static_cast<std::uint8_t> (Engine::storedControlAlignedWord (travel) >> 7);
+            };
+            const int highestNote = 67 + static_cast<int> (std::lround (-12.0f + 24.0f * row[transpose]));
+            const float counts = Engine::vcfPanelCounts (row[cutoff])
+                - static_cast<float> (Engine::vcfEnvelopeCountsWord (Engine::storedControlAlignedWord (row[sustain]),
+                                                                     byte (row[vcfEnv])))
+                + static_cast<float> (Engine::vcfKeyFollowCountsWord (highestNote * 256, byte (row[keyFollow])));
+            return row[envPolarity] >= 0.5f && Engine::vcfCutoffHz (std::max (counts, 0.0f)) < 20.0f;
+        };
         if (std::min (c.values[volume], c.base[volume]) <= 0.0f
             || std::min (c.values[vcaLevel], c.base[vcaLevel]) <= 0.0f
             || std::min (c.values[outputTrim], c.base[outputTrim]) <= 0.0f
             || std::min (c.values[sustain], c.base[sustain]) < 0.25f
-            || noSource (c.values) || noSource (c.base))
+            || noSource (c.values) || noSource (c.base)
+            || (youknow::YouKnowEngine::envelopeAttackSeconds (c.values[attack]) < 0.15f
+                && shutUnderInvertedEnvelope (c.values) && shutUnderInvertedEnvelope (c.base)))
             limits.soundsWhileHeld = false;
         // With a chorus on the instrument is never silent: each MN3009 line
         // adds its hiss and, since 1.4.5, the thump of its clock at the fast
         // end of every sweep, with no key down (the processor reports an
         // infinite tail for it). On the loudest programs that idles above
-        // the -60 dBFS floor (139: -52 dBFS), so silence there means the
-        // idle output of an instrument set the same way and never played.
-        // That peak is the clock's thump, not hiss: Chorus Noise from zero
-        // to full moves it by a few tenths of a dB, and the release window,
-        // which a thump lands in, peaks within 0.05 dB of it. The held
-        // window falls between two thumps (about -75 dBFS there), so held
-        // notes that dropped out read far below the thump, while chords
-        // quiet by design sit a few dB above it: B31 Brass at Decay 0 and
-        // A54 Funky II keep the VCF nearly shut (Freq 0 and 5, the envelope
-        // at its 40 % and 31 % sustain, VCA in Gate), 5.5 dB (1.4.9) and
-        // 4.7 dB (1.4.8) above it. 3 dB clears the thump and passes them;
-        // the 6 dB this used before failed both.
+        // the -60 dBFS floor (139: -52 dBFS), so silence after the release
+        // means the idle output of an instrument set the same way and never
+        // played, 3 dB clear of its peak over a sweep. That peak is the
+        // clock's thump, not hiss: Chorus Noise from zero to full moves it
+        // by a few tenths of a dB, and the release window, which a thump
+        // lands in, peaks within 0.05 dB of it.
+        // Held notes that dropped out would leave what the idle instrument
+        // plays in the held window, so the held chord must clear that by
+        // 3 dB, and the -60 dBFS floor, rather than the thump: mode I's
+        // thumps fall either side of the window (A54 Funky II idles at
+        // -74 dBFS there), but mode II's lands in it (-50 dBFS on the
+        // default patch). Chords quiet by design sit near the thump: A54
+        // Funky II keeps the VCF nearly shut (Freq 5, the envelope at its
+        // 31 % sustain, VCA in Gate), and at VCF Freq 0, HPF 3, Transpose
+        // +12, Velocity or Aftertouch LFO at full it holds -48.5 to -58.2
+        // dBFS against a -55.6 dBFS thump (2026-12-16), which failed while
+        // the thump set both floors.
         if (c.values[chorusOne] >= 0.5f || c.values[chorusTwo] >= 0.5f || c.values[legacyChorus] > 0.0f)
-            limits.silenceFloor = std::max (limits.silenceFloor, 1.4125f * idlePeak (c));
+        {
+            const auto idle = idlePeaks (c);
+            limits.heldFloor = std::max (limits.silenceFloor, 1.4125f * idle.held);
+            limits.silenceFloor = std::max (limits.silenceFloor, 1.4125f * idle.sweep);
+        }
         return limits;
     }
 
@@ -361,10 +456,16 @@ public:
     }
 
 private:
-    // The peak of an instrument set as `c` and never played: a quarter
-    // second for the lines to fill, then one whole sweep of mode I, the
-    // slower, so each line passes its thump.
-    float idlePeak (const matrix::Case& c) const
+    // The peaks of an instrument set as `c` and never played, from the
+    // start of a render as Play() starts one: over the held window, and
+    // over one whole sweep of mode I, the slower, after a quarter second
+    // for the lines to fill, so each line passes its thump.
+    struct IdlePeaks
+    {
+        float held = 0.0f, sweep = 0.0f;
+    };
+
+    IdlePeaks idlePeaks (const matrix::Case& c) const
     {
         const double rate = processor->getSampleRate();
         const int block = processor->getBlockSize();
@@ -374,27 +475,47 @@ private:
             idle.LoadPreset (c.preset);
         for (std::size_t i = 0; i < c.values.size(); ++i)
             idle.SetParameter (i, c.values[i]);
+        // A case can set Chorus (legacy) against the Chorus I/II pair that
+        // replaced it: preset 23 Chorus (legacy)=0 keeps the preset's Chorus I
+        // on. The timer forwards the legacy id over the pair, and Play() then
+        // writes every value again on each automation step, the last at the
+        // ramp's end, so the pair's own values are what play in the release
+        // window. Settle the idle instrument the same way, or its peak is a
+        // chorus-off instrument's under a chorus-on tail.
+        idle.youKnow->forwardLegacyModeParametersForTest();
+        for (std::size_t i = 0; i < c.values.size(); ++i)
+            idle.SetParameter (i, c.values[i]);
         std::vector<float> left (static_cast<std::size_t> (block)), right (left.size());
         const auto settle = std::llround (0.25 * rate);
-        const auto total = settle + std::llround (rate / youknow::Chorus::derivedRateHz (true));
-        float peak = 0.0f;
-        for (long long done = 0; done < total; done += block)
+        const auto sweepEnd = settle + std::llround (rate / youknow::Chorus::derivedRateHz (true));
+        const auto heldFrom = std::llround (matrix::kHeldFrom * rate), noteOff = std::llround (matrix::kNoteOff * rate);
+        IdlePeaks peaks;
+        for (long long done = 0; done < std::max (sweepEnd, noteOff); done += block)
         {
             idle.Process (left.data(), right.data(), block, nullptr, 0);
-            if (done >= settle)
-                for (std::size_t i = 0; i < left.size(); ++i)
-                    peak = std::max ({ peak, std::fabs (left[i]), std::fabs (right[i]) });
+            for (std::size_t i = 0; i < left.size(); ++i)
+            {
+                const float magnitude = std::max (std::fabs (left[i]), std::fabs (right[i]));
+                if (done >= settle && done < sweepEnd)
+                    peaks.sweep = std::max (peaks.sweep, magnitude);
+                const auto at = done + static_cast<long long> (i);
+                if (at >= heldFrom && at < noteOff)
+                    peaks.held = std::max (peaks.held, magnitude);
+            }
         }
-        return peak;
+        return peaks;
     }
 
     std::size_t outputTrim = 0, volume = 0, vcaLevel = 0, vcaMode = 0, sustain = 0, release = 0, poly1 = 0, poly2 = 0;
     std::size_t saw = 0, pulse = 0, sub = 0, noise = 0, resonance = 0, chorusOne = 0, chorusTwo = 0, legacyChorus = 0;
     std::size_t aftertouchVcf = 0, aftertouchVca = 0, aftertouchLfo = 0;
+    std::size_t cutoff = 0, envPolarity = 0, vcfEnv = 0, vcfLfo = 0, keyFollow = 0, attack = 0, transpose = 0;
+    std::size_t portamento = 0, benderVcf = 0, velocity = 0, velocityVcf = 0;
     YouKnowAudioProcessor* youKnow = nullptr;
     std::vector<std::string> names; // Parameters(), then EditorOnlyParameters()
     int timerFrames = 1, framesSinceTimer = 0;
     bool sentChannelPressure = false;
+    double rate = 48000.0;
 };
 } // namespace
 
