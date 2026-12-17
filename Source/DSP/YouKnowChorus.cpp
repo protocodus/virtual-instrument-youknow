@@ -9,6 +9,7 @@
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/HermiteTable.h"
 #include "ProtocodusDSP/Math/LinearAlgebra.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Oscillators/Blep.h"
@@ -36,7 +37,7 @@ namespace
 // Shared double-precision pi. Four support-network builders below and the
 // deterministic tone/heterodyne-bleed oscillators each wrote this literal out
 // independently; one file-scope constant keeps them from drifting apart.
-constexpr double pi = 3.14159265358979323846;
+constexpr double pi = protocodus::dsp::math::kPi;
 
 // The sign bit of a float or double, as std::signbit, read from its
 // representation so that no <cmath> or libm is needed (the Rack builds with
@@ -122,17 +123,6 @@ constexpr float bbdAsymmetricBiasLinear = 0.240f;
 constexpr float bbdAsymmetricBiasQuadratic = 0.300f;
 constexpr float bbdAsymmetricExponent = 10.3f;
 
-#if !defined(YOUKNOW_EMBEDDED_TARGET)
-double bbdTransferBase(double normalised) noexcept
-{
-    return 1.0
-         + static_cast<double>(bbdSaturationCurvature)
-               * normalised * normalised
-         + protocodus::dsp::math::Pow(normalised,
-                    static_cast<double>(bbdSaturationExponent));
-}
-#endif
-
 // The fitted exponent is non-integral, so there is no multiply/root identity
 // analogous to the output summer's fixed eighth power. Sample the reference
 // normalized curve through four rails instead; beyond that already-saturated
@@ -144,69 +134,20 @@ constexpr double bbdTransferHermiteLimit = 4.0;
 constexpr std::size_t bbdAsymmetricHermiteIntervals = 1024u;
 constexpr double bbdAsymmetricHermiteLimit = 4.0;
 
+#if defined(YOUKNOW_EMBEDDED_TARGET)
 struct BbdTransferHermiteNode
 {
     double value {};
     double slope {};
 };
 
-#if defined(YOUKNOW_EMBEDDED_TARGET)
 constexpr std::array<BbdTransferHermiteNode, bbdTransferHermiteIntervals + 1u> bbdTransferHermiteTable =
 #include "FrozenTables/BbdTransfer.inc"
 ;
-#else
-const std::array<BbdTransferHermiteNode,
-                 bbdTransferHermiteIntervals + 1u> bbdTransferHermiteTable = [] {
-    std::array<BbdTransferHermiteNode,
-               bbdTransferHermiteIntervals + 1u> result {};
-    const double exponent = static_cast<double>(bbdSaturationExponent);
-    for (std::size_t index = 0; index < result.size(); ++index)
-    {
-        const double normalised = bbdTransferHermiteLimit
-            * static_cast<double>(index)
-            / static_cast<double>(bbdTransferHermiteIntervals);
-        const double squared = normalised * normalised;
-        const double base = bbdTransferBase(normalised);
-        const double denominator = protocodus::dsp::math::Pow(base, 1.0 / exponent);
-        result[index].value = normalised / denominator;
-        result[index].slope =
-            (1.0 + static_cast<double>(bbdSaturationCurvature)
-                         * (1.0 - 2.0 / exponent) * squared)
-            / (base * denominator);
-    }
-    return result;
-}();
-#endif
 
-// Fixed component candidate, built before audio processing. Both profiles
-// use the same monotone Hermite support and defensive extreme-input fallback.
-#if defined(YOUKNOW_EMBEDDED_TARGET)
 constexpr std::array<BbdTransferHermiteNode, bbdTransferHermiteIntervals + 1u> bbdServicedBiasHermiteTable =
 #include "FrozenTables/BbdServicedBias.inc"
 ;
-#else
-const std::array<BbdTransferHermiteNode,
-                 bbdTransferHermiteIntervals + 1u> bbdServicedBiasHermiteTable = [] {
-    std::array<BbdTransferHermiteNode,
-               bbdTransferHermiteIntervals + 1u> result {};
-    const double exponent = static_cast<double>(bbdSaturationExponent);
-    const double curvature = static_cast<double>(bbdServicedBiasCurvature);
-    for (std::size_t index = 0; index < result.size(); ++index)
-    {
-        const double normalised = bbdTransferHermiteLimit
-            * static_cast<double>(index)
-            / static_cast<double>(bbdTransferHermiteIntervals);
-        const double squared = normalised * normalised;
-        const double base = 1.0 + curvature * squared
-            + protocodus::dsp::math::Pow(normalised, exponent);
-        const double denominator = protocodus::dsp::math::Pow(base, 1.0 / exponent);
-        result[index].value = normalised / denominator;
-        result[index].slope = (1.0 + curvature * (1.0 - 2.0 / exponent) * squared)
-            / (base * denominator);
-    }
-    return result;
-}();
-#endif
 
 double interpolatedBbdTransfer(double normalised,
     const std::array<BbdTransferHermiteNode,
@@ -229,44 +170,10 @@ double interpolatedBbdTransfer(double normalised,
          + (cubic - squared) * width * second.slope;
 }
 
-#if defined(YOUKNOW_EMBEDDED_TARGET)
 constexpr std::array<BbdTransferHermiteNode,
                      bbdAsymmetricHermiteIntervals + 1u> bbdServicedBiasAsymmetricHermiteTable =
 #include "FrozenTables/BbdServicedBiasAsymmetric.inc"
 ;
-#else
-const std::array<BbdTransferHermiteNode,
-                 bbdAsymmetricHermiteIntervals + 1u> bbdServicedBiasAsymmetricHermiteTable = [] {
-    std::array<BbdTransferHermiteNode,
-               bbdAsymmetricHermiteIntervals + 1u> result {};
-    const double c1 = static_cast<double>(bbdAsymmetricBiasLinear);
-    const double c2 = static_cast<double>(bbdAsymmetricBiasQuadratic);
-    const double exponent = static_cast<double>(bbdAsymmetricExponent);
-    for (std::size_t index = 0; index < result.size(); ++index)
-    {
-        const double r = -bbdAsymmetricHermiteLimit
-            + (2.0 * bbdAsymmetricHermiteLimit)
-                  * static_cast<double>(index)
-                  / static_cast<double>(bbdAsymmetricHermiteIntervals);
-        if (index == bbdAsymmetricHermiteIntervals / 2u)
-        {
-            result[index].value = 0.0;
-            result[index].slope = 1.0;
-            continue;
-        }
-        const double absR = protocodus::dsp::math::Abs(r);
-        const double base = 1.0 + c1 * r + c2 * r * r
-            + protocodus::dsp::math::Pow(absR, exponent);
-        const double denominator = protocodus::dsp::math::Pow(base, 1.0 / exponent);
-        result[index].value = r / denominator;
-        result[index].slope =
-            (1.0 + c1 * (1.0 - 1.0 / exponent) * r
-                 + c2 * (1.0 - 2.0 / exponent) * r * r)
-            / (base * denominator);
-    }
-    return result;
-}();
-#endif
 
 double interpolatedAsymmetricBbdTransfer(double normalised) noexcept
 {
@@ -292,6 +199,87 @@ double interpolatedAsymmetricBbdTransfer(double normalised) noexcept
          + (-2.0 * cubic + 3.0 * squared) * second.value
          + (cubic - squared) * width * second.slope;
 }
+#else
+using BbdHermiteTable = protocodus::dsp::math::HermiteTable<
+    static_cast<int>(bbdTransferHermiteIntervals)>;
+using BbdAsymmetricHermiteTable = protocodus::dsp::math::HermiteTable<
+    static_cast<int>(bbdAsymmetricHermiteIntervals)>;
+
+BbdHermiteTable::Sample bbdSymmetricSample(double normalised, double curvature) noexcept
+{
+    const double exponent = static_cast<double>(bbdSaturationExponent);
+    const double squared = normalised * normalised;
+    const double base = 1.0 + curvature * squared
+        + protocodus::dsp::math::Pow(normalised, exponent);
+    const double denominator = protocodus::dsp::math::Pow(base, 1.0 / exponent);
+    return {
+        normalised / denominator,
+        (1.0 + curvature * (1.0 - 2.0 / exponent) * squared)
+            / (base * denominator)
+    };
+}
+
+BbdAsymmetricHermiteTable::Sample bbdAsymmetricSample(double r) noexcept
+{
+    if (r == 0.0)
+        return { 0.0, 1.0 };
+    const double c1 = static_cast<double>(bbdAsymmetricBiasLinear);
+    const double c2 = static_cast<double>(bbdAsymmetricBiasQuadratic);
+    const double exponent = static_cast<double>(bbdAsymmetricExponent);
+    const double absR = protocodus::dsp::math::Abs(r);
+    const double base = 1.0 + c1 * r + c2 * r * r
+        + protocodus::dsp::math::Pow(absR, exponent);
+    const double denominator = protocodus::dsp::math::Pow(base, 1.0 / exponent);
+    return {
+        r / denominator,
+        (1.0 + c1 * (1.0 - 1.0 / exponent) * r
+             + c2 * (1.0 - 2.0 / exponent) * r * r)
+            / (base * denominator)
+    };
+}
+
+const BbdHermiteTable& bbdTransferTable() noexcept
+{
+    static const auto table = [] {
+        BbdHermiteTable result;
+        const double curvature = static_cast<double>(bbdSaturationCurvature);
+        result.Build(
+            [curvature](double normalised) noexcept {
+                return bbdSymmetricSample(normalised, curvature);
+            },
+            0.0, bbdTransferHermiteLimit);
+        return result;
+    }();
+    return table;
+}
+
+const BbdHermiteTable& bbdServicedBiasTable() noexcept
+{
+    static const auto table = [] {
+        BbdHermiteTable result;
+        const double curvature = static_cast<double>(bbdServicedBiasCurvature);
+        result.Build(
+            [curvature](double normalised) noexcept {
+                return bbdSymmetricSample(normalised, curvature);
+            },
+            0.0, bbdTransferHermiteLimit);
+        return result;
+    }();
+    return table;
+}
+
+const BbdAsymmetricHermiteTable& bbdServicedBiasAsymmetricTable() noexcept
+{
+    static const auto table = [] {
+        BbdAsymmetricHermiteTable result;
+        result.Build(
+            [](double r) noexcept { return bbdAsymmetricSample(r); },
+            -bbdAsymmetricHermiteLimit, bbdAsymmetricHermiteLimit);
+        return result;
+    }();
+    return table;
+}
+#endif
 
 // There is no divider ahead of the line. A previous revision put one here --
 // 33 kOhm against 12 kOhm -- on a reading of the schematic that the schematic
@@ -424,22 +412,21 @@ template <std::size_t Size>
 bool matrixSolve(const FixedMatrix<Size>& left, const FixedMatrix<Size>& right,
                  FixedMatrix<Size>& result) noexcept
 {
-    double a[Size][Size];
-    for (std::size_t row = 0; row < Size; ++row)
-        for (std::size_t column = 0; column < Size; ++column)
-            a[row][column] = left[row][column];
+    FixedMatrix<Size> inverse {};
+    if (!protocodus::dsp::math::Inverse<double, Size>(left, inverse, 1.0e-30))
+        return false;
 
     FixedMatrix<Size> solved {};
-    for (std::size_t column = 0; column < Size; ++column)
+    for (std::size_t row = 0; row < Size; ++row)
     {
-        double rhs[Size];
-        double solution[Size];
-        for (std::size_t row = 0; row < Size; ++row)
-            rhs[row] = right[row][column];
-        if (!protocodus::dsp::math::SolveLinearSystem<Size>(a, rhs, solution, 1.0e-30))
-            return false;
-        for (std::size_t row = 0; row < Size; ++row)
-            solved[row][column] = solution[row];
+        for (std::size_t index = 0; index < Size; ++index)
+        {
+            const double scale = inverse[row][index];
+            if (scale == 0.0)
+                continue;
+            for (std::size_t column = 0; column < Size; ++column)
+                solved[row][column] += scale * right[index][column];
+        }
     }
     result = solved;
     return true;
@@ -2591,7 +2578,11 @@ float Chorus::bbdTransfer(float input) noexcept
     if (normalised < bbdTransferHermiteLimit)
         return protocodus::dsp::math::Copysign(static_cast<float>(
             static_cast<double>(bbdSaturationLevel)
+#if defined(YOUKNOW_EMBEDDED_TARGET)
                 * interpolatedBbdTransfer(normalised)), input);
+#else
+                * bbdTransferTable().Value(normalised)), input);
+#endif
     const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
         static_cast<double>(bbdSaturationLevel),
         0.0,
@@ -2610,7 +2601,11 @@ float Chorus::bbdServicedBiasTransfer(float input) noexcept
     if (normalised < bbdTransferHermiteLimit)
         return protocodus::dsp::math::Copysign(static_cast<float>(
             static_cast<double>(bbdSaturationLevel)
+#if defined(YOUKNOW_EMBEDDED_TARGET)
                 * interpolatedBbdTransfer(normalised, bbdServicedBiasHermiteTable)), input);
+#else
+                * bbdServicedBiasTable().Value(normalised)), input);
+#endif
     const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
         static_cast<double>(bbdSaturationLevel),
         0.0,
@@ -2631,7 +2626,11 @@ float Chorus::bbdServicedBiasAsymmetricTransfer(float input) noexcept
     if (normalised > -bbdAsymmetricHermiteLimit
         && normalised < bbdAsymmetricHermiteLimit)
     {
+#if defined(YOUKNOW_EMBEDDED_TARGET)
         return static_cast<float>(level * interpolatedAsymmetricBbdTransfer(normalised));
+#else
+        return static_cast<float>(level * bbdServicedBiasAsymmetricTable().Value(normalised));
+#endif
     }
     const protocodus::dsp::effects::BbdAsymmetricTransfer transfer {
         level,
@@ -2744,26 +2743,16 @@ Chorus::BiquadCoefficients Chorus::sallenKeyCoefficients(float cutoffHz, float q
 {
     if (!finiteValue(sampleRate) || !(sampleRate > 0.0f)
         || !finiteValue(cutoffHz) || !finiteValue(q))
-        return BiquadCoefficients::FromPrewarped(0.0f, 1.0f);
+        return BiquadCoefficients::FromPrewarped(
+            protocodus::dsp::filters::TptSvfMode::LowPass, 0.0f, 1.0f);
     const float hi = sampleRate * 0.45f;
     const float lo = std::min(20.0f, hi);
     const float limited = std::clamp(cutoffHz, lo, hi);
     const float g = static_cast<float>(
-        protocodus::dsp::math::Tan(3.14159265358979324 * static_cast<double>(limited)
+        protocodus::dsp::math::Tan(protocodus::dsp::math::kPi * static_cast<double>(limited)
                                    / static_cast<double>(sampleRate)));
-    const float k = 1.0f / std::max(q, 0.05f);
-    return BiquadCoefficients::FromPrewarped(g, k);
-}
-
-// Zavalishin's topology-preserving state-variable form, lowpass output. The
-// prewarped `g` puts the corner where it was asked for at any host rate, which
-// a direct-form biquad with bilinear coefficients would not do as cleanly at
-// the engine's 192 kHz internal rate.
-float Chorus::biquadStep(BiquadState& state, float input,
-                         const BiquadCoefficients& coefficients) noexcept
-{
-    return coefficients.Process(
-        input, state.s1, state.s2, [](float sample) noexcept { return sample; }).low;
+    return BiquadCoefficients::FromPrewarped(
+        protocodus::dsp::filters::TptSvfMode::LowPass, g, std::max(q, 0.05f));
 }
 
 Chorus::SupportChain Chorus::supportChainFor(
@@ -2987,8 +2976,8 @@ void Chorus::InputSupport::reset() noexcept
 {
     couplingState = 0.0f;
     passiveState = 0.0f;
-    antiAliasFirst.reset();
-    antiAliasSecond.reset();
+    antiAliasFirst = {};
+    antiAliasSecond = {};
     exactState.fill(0.0);
     nonlinear = {};
     exactPrevious = 0.0;
@@ -3122,10 +3111,12 @@ float Chorus::advanceInputSupport(float input, bool prepareCapture) noexcept
 #if defined(YOUKNOW_WORK_AUDIT)
     YOUKNOW_COUNT_DOMAIN_WORK(bbdLegacyInputSupportFrames, 1);
 #endif
-    float limited = Chorus::biquadStep(
-        inputSupport_.antiAliasFirst, supportInput, support_.antiAliasFirst);
-    limited = Chorus::biquadStep(
-        inputSupport_.antiAliasSecond, limited, support_.antiAliasSecond);
+    float limited = support_.antiAliasFirst.Process(
+        supportInput, inputSupport_.antiAliasFirst[0], inputSupport_.antiAliasFirst[1],
+        [](float sample) noexcept { return sample; });
+    limited = support_.antiAliasSecond.Process(
+        limited, inputSupport_.antiAliasSecond[0], inputSupport_.antiAliasSecond[1],
+        [](float sample) noexcept { return sample; });
     const auto& inverse = support_.inputCouplingInverse;
     const auto& drive = support_.inputCouplingDrive;
     const double coupling = inverse[0][0] * inputSupport_.couplingState

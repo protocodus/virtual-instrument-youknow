@@ -66,7 +66,7 @@ void testStructBudget()
                   "YouKnowEngine grew beyond 660 KiB Rack budget");
     static_assert(alignof(YouKnowEngine) <= alignof(long double),
                   "YouKnowEngine alignment must not exceed long double alignment");
-    static_assert(sizeof(Chorus) <= 238168 && alignof(Chorus) == 8,
+    static_assert(sizeof(Chorus) <= 238240 && alignof(Chorus) == 8,
                   "Chorus size or alignment exceeded Rack heap budget");
 }
 
@@ -195,15 +195,15 @@ void testChorusAdversarial()
         const float g = YouKnowTestAccess::chorusOnePoleG(100.0f, badRate);
         require(std::isfinite(g), "Chorus::onePoleG non-finite on hostile rate");
         const auto sk = YouKnowTestAccess::chorusSallenKey(100.0f, 0.707f, badRate);
-        require(std::isfinite(sk.damping) && std::isfinite(sk.a1)
-                    && std::isfinite(sk.a2) && std::isfinite(sk.a3),
+        require(std::isfinite(sk.a1) && std::isfinite(sk.a2) && std::isfinite(sk.a3)
+                    && std::isfinite(sk.m0) && std::isfinite(sk.m1) && std::isfinite(sk.m2),
                 "Chorus::sallenKeyCoefficients non-finite on hostile rate");
     }
     require(std::isfinite(YouKnowTestAccess::chorusOnePoleG(kNaNf, 48000.0f)),
             "Chorus::onePoleG non-finite on NaN cutoff");
     const auto skNaN = YouKnowTestAccess::chorusSallenKey(kNaNf, kNaNf, 48000.0f);
-    require(std::isfinite(skNaN.damping) && std::isfinite(skNaN.a1)
-                && std::isfinite(skNaN.a2) && std::isfinite(skNaN.a3),
+    require(std::isfinite(skNaN.a1) && std::isfinite(skNaN.a2) && std::isfinite(skNaN.a3)
+                && std::isfinite(skNaN.m0) && std::isfinite(skNaN.m1) && std::isfinite(skNaN.m2),
             "Chorus::sallenKeyCoefficients non-finite on NaN cutoff/q");
 
     // Chorus::prepare(NaN / 0 / -1 / +Inf) & prepareSupportRates(NaN).

@@ -879,23 +879,11 @@ public:
     // One of the emitter-follower two-pole sections either side of the line.
     // Each is an equal-resistor Sallen-Key, so its Q is fixed by the ratio of
     // its two capacitors alone: Q = 0.5 * sqrt(C_feedback / C_shunt).
-    using BiquadCoefficients = protocodus::dsp::filters::TptSvfCoefficients<float>;
+    using BiquadCoefficients = protocodus::dsp::filters::TptSvfSection<float>;
     [[nodiscard]] static BiquadCoefficients sallenKeyCoefficients(
         float cutoffHz, float q, float sampleRate) noexcept;
     [[nodiscard]] static float sallenKeyQ(float feedbackFarads,
                                           float shuntFarads) noexcept;
-
-    // Legacy topology-preserving input section, taken at its lowpass output.
-    // Two states advance together; the exact continuous support uses physical
-    // six-state coordinates instead.
-    struct BiquadState
-    {
-        float s1 { 0.0f };
-        float s2 { 0.0f };
-        void reset() noexcept { s1 = 0.0f; s2 = 0.0f; }
-    };
-    static float biquadStep(BiquadState&, float input,
-                            const BiquadCoefficients&) noexcept;
 
     // Every coefficient the two chains need, built once per prepare(). The
     // sections are fixed networks -- nothing on the panel reaches them -- so
@@ -1230,8 +1218,8 @@ private:
         // input cannot park a float-rounding remainder at the wet BBD node.
         double couplingState { 0.0 };
         double passiveState { 0.0 };
-        BiquadState antiAliasFirst {};
-        BiquadState antiAliasSecond {};
+        std::array<float, 2> antiAliasFirst {};
+        std::array<float, 2> antiAliasSecond {};
         std::array<double, 6> exactState {};
         SupportChain::NonlinearState nonlinear {};
         double exactPrevious { 0.0 };

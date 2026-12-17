@@ -1,0 +1,11 @@
+string(REPLACE "|" ";" file_list "${FILES}")
+set(fingerprint_input "")
+foreach(source IN LISTS file_list)
+    file(SHA256 "${SOURCE_DIR}/${source}" source_hash)
+    string(APPEND fingerprint_input "${source}:${source_hash}\n")
+endforeach()
+string(SHA256 dsp_source_sha256 "${fingerprint_input}")
+
+get_filename_component(output_dir "${OUTPUT_HEADER}" DIRECTORY)
+file(MAKE_DIRECTORY "${output_dir}")
+file(WRITE "${OUTPUT_HEADER}" "#pragma once\n#define YOUKNOW_DSP_SOURCE_SHA256 \"${dsp_source_sha256}\"\n")

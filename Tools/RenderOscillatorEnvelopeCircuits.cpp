@@ -10,6 +10,7 @@
 #include "DSP/YouKnowEngine.h"
 #include "DSP/YouKnowProductFidelity.h"
 #include "RealismComparisonSupport.h"
+#include "YouKnowDspSourceHash.h"
 
 #include <iostream>
 #include <memory>

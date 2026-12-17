@@ -30,8 +30,8 @@ struct YouKnowTestAccess
         const auto& s=c.inputSupport_;
         return {s.exactState[0],s.exactState[1],s.exactState[2],s.exactState[3],
                 s.exactState[4],s.exactState[5],s.couplingState,s.passiveState,
-                s.antiAliasFirst.s1,s.antiAliasFirst.s2,
-                s.antiAliasSecond.s1,s.antiAliasSecond.s2};
+                s.antiAliasFirst[0],s.antiAliasFirst[1],
+                s.antiAliasSecond[0],s.antiAliasSecond[1]};
     }
     static auto runningMode(const Chorus& c) { return c.runningMode_; }
     static auto rate(const Chorus& c) { return c.rateHz_; }

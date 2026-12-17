@@ -417,10 +417,10 @@ struct YouKnowTestAccess
         const auto& shared = chorus.inputSupport_;
         const auto sharedIsClear = shared.couplingState == 0.0f
             && shared.passiveState == 0.0f
-            && shared.antiAliasFirst.s1 == 0.0f
-            && shared.antiAliasFirst.s2 == 0.0f
-            && shared.antiAliasSecond.s1 == 0.0f
-            && shared.antiAliasSecond.s2 == 0.0f
+            && shared.antiAliasFirst[0] == 0.0f
+            && shared.antiAliasFirst[1] == 0.0f
+            && shared.antiAliasSecond[0] == 0.0f
+            && shared.antiAliasSecond[1] == 0.0f
             && std::all_of(shared.exactState.begin(), shared.exactState.end(),
                            [](double value) { return value == 0.0; })
             && shared.exactPrevious == 0.0
@@ -6330,13 +6330,14 @@ void testSupportFilterCornersLandWhereAsked()
         constexpr int settle = 4096;
         const int window = static_cast<int>(
             std::llround(cycles * static_cast<double>(sampleRate) / frequency));
-        Chorus::BiquadState state {};
+        float s1 = 0.0f, s2 = 0.0f;
         std::complex<double> accumulator {};
         for (int index = 0; index < settle + window; ++index)
         {
             const double phase = 2.0 * pi * frequency * index / sampleRate;
-            const float output = Chorus::biquadStep(
-                state, static_cast<float>(std::sin(phase)), c);
+            const float output = c.Process(
+                static_cast<float>(std::sin(phase)), s1, s2,
+                [](float sample) noexcept { return sample; });
             if (index >= settle)
                 accumulator += static_cast<double>(output)
                              * std::exp(std::complex<double>(0.0, -phase));
@@ -6370,10 +6371,10 @@ void testSupportFilterCornersLandWhereAsked()
     // And a two-pole section passes DC like any other lowpass.
     {
         const auto c = Chorus::sallenKeyCoefficients(9688.0f, 0.5494f, 192000.0f);
-        Chorus::BiquadState state {};
+        float s1 = 0.0f, s2 = 0.0f;
         float settled = 0.0f;
         for (int index = 0; index < 8192; ++index)
-            settled = Chorus::biquadStep(state, 1.0f, c);
+            settled = c.Process(1.0f, s1, s2, [](float sample) noexcept { return sample; });
         expectNear(settled, 1.0, 1.0e-5, "a two-pole section does not pass DC");
     }
 }

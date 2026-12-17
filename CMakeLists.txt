@@ -61,8 +61,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # The DSP is split across static-library translation units, so the plug-in's
 # own LTO flags cannot optimise through that archive unless the library was
 # compiled for IPO too.  Release IPO keeps the equations unchanged while
-# allowing the linker to optimise the complete audio path.  Respect an
-# explicit caller choice, and fall back cleanly on toolchains without IPO.
+# allowing the linker to optimise the complete audio path.  Scope it to the
+# shipping library and plug-in targets (not all test/tool executables), respect
+# an explicit caller choice, and fall back cleanly on toolchains without IPO.
+set(YOUKNOW_ENABLE_RELEASE_IPO OFF)
 if(NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION
    AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE)
     include(CheckIPOSupported)
@@ -70,7 +72,7 @@ if(NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION
                         OUTPUT YOUKNOW_IPO_ERROR
                         LANGUAGES C CXX)
     if(YOUKNOW_IPO_SUPPORTED)
-        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        set(YOUKNOW_ENABLE_RELEASE_IPO ON)
     else()
         message(STATUS "Release IPO unavailable: ${YOUKNOW_IPO_ERROR}")
     endif()
@@ -170,6 +172,15 @@ target_include_directories(YouKnowDSP
 target_link_libraries(YouKnowDSP PUBLIC Protocodus::DSP)
 target_compile_features(YouKnowDSP PUBLIC cxx_std_20)
 set_target_properties(YouKnowDSP PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(YOUKNOW_ENABLE_RELEASE_IPO)
+    set_target_properties(YouKnowDSP PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    # Fat LTO objects on GCC allow non-LTO test/tool executables to link
+    # against YouKnowDSP without enabling LTO across all 146 test targets.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(YouKnowDSP PRIVATE
+            $<$<CONFIG:Release>:-ffat-lto-objects>)
+    endif()
+endif()
 
 if(MSVC)
     target_compile_options(YouKnowDSP PRIVATE /W4 /permissive-)
@@ -341,6 +352,22 @@ if(YOUKNOW_BUILD_PLUGIN)
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
             JUCE_VST3_CAN_REPLACE_VST2=0)
+
+    if(YOUKNOW_ENABLE_RELEASE_IPO)
+        set(youknow_ipo_targets YouKnow YouKnowAssets YouKnow_Standalone YouKnow_VST3)
+        if(APPLE)
+            list(APPEND youknow_ipo_targets YouKnow_AU)
+        endif()
+        if(YOUKNOW_BUILD_CLAP)
+            list(APPEND youknow_ipo_targets YouKnow_CLAP)
+        endif()
+        foreach(target IN LISTS youknow_ipo_targets)
+            if(TARGET "${target}")
+                set_target_properties("${target}" PROPERTIES
+                    INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+            endif()
+        endforeach()
+    endif()
 endif()
 
 # The README's demos and the local listening renders come from these tools,
@@ -460,21 +487,30 @@ if(YOUKNOW_BUILD_TOOLS)
     target_compile_features(YouKnowChorusNoiseAudit PRIVATE cxx_std_20)
 
     # Circuit comparison renders identify the exact DSP sources used to
-    # compile them. Reconfigure when a fingerprinted source changes so a
-    # normal build cannot leave stale source metadata in a rendered report.
-    set(YOUKNOW_DSP_FINGERPRINT_INPUT "")
+    # compile them. Hash at build time only when this offline tool is built
+    # instead of forcing a CMake reconfigure on every DSP source edit.
     set(YOUKNOW_DSP_FINGERPRINT_FILES
         ${YOUKNOW_DSP_SOURCES}
         ${YOUKNOW_DSP_HEADERS})
+    string(JOIN "|" YOUKNOW_DSP_FINGERPRINT_JOINED ${YOUKNOW_DSP_FINGERPRINT_FILES})
+    set(YOUKNOW_DSP_FINGERPRINT_PATHS "")
     foreach(source IN LISTS YOUKNOW_DSP_FINGERPRINT_FILES)
-        file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${source}" source_hash)
-        string(APPEND YOUKNOW_DSP_FINGERPRINT_INPUT
-            "${source}:${source_hash}\n")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        list(APPEND YOUKNOW_DSP_FINGERPRINT_PATHS
             "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
     endforeach()
-    string(SHA256 YOUKNOW_DSP_SOURCE_SHA256
-        "${YOUKNOW_DSP_FINGERPRINT_INPUT}")
+    set(YOUKNOW_DSP_SOURCE_HASH_HEADER
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/YouKnowDspSourceHash.h")
+    add_custom_command(
+        OUTPUT "${YOUKNOW_DSP_SOURCE_HASH_HEADER}"
+        COMMAND ${CMAKE_COMMAND}
+            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DOUTPUT_HEADER=${YOUKNOW_DSP_SOURCE_HASH_HEADER}"
+            "-DFILES=${YOUKNOW_DSP_FINGERPRINT_JOINED}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/Tools/WriteDspSourceHash.cmake"
+        DEPENDS ${YOUKNOW_DSP_FINGERPRINT_PATHS}
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tools/WriteDspSourceHash.cmake"
+        COMMENT "Hashing DSP sources for YouKnowRenderOscillatorEnvelopeCircuits"
+        VERBATIM)
 
     add_executable(YouKnowRenderPresetScore Tools/RenderPresetScore.cpp)
     target_link_libraries(YouKnowRenderPresetScore
@@ -486,11 +522,12 @@ if(YOUKNOW_BUILD_TOOLS)
     target_compile_features(YouKnowRenderControlDacProbe PRIVATE cxx_std_20)
 
     add_executable(YouKnowRenderOscillatorEnvelopeCircuits
-        Tools/RenderOscillatorEnvelopeCircuits.cpp)
+        Tools/RenderOscillatorEnvelopeCircuits.cpp
+        "${YOUKNOW_DSP_SOURCE_HASH_HEADER}")
     target_link_libraries(YouKnowRenderOscillatorEnvelopeCircuits PRIVATE YouKnowDSP)
+    target_include_directories(YouKnowRenderOscillatorEnvelopeCircuits PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_features(YouKnowRenderOscillatorEnvelopeCircuits PRIVATE cxx_std_20)
-    target_compile_definitions(YouKnowRenderOscillatorEnvelopeCircuits PRIVATE
-        "YOUKNOW_DSP_SOURCE_SHA256=\"${YOUKNOW_DSP_SOURCE_SHA256}\"")
 
     add_executable(YouKnowMakeCalibrationTakes Tools/MakeCalibrationTakes.cpp)
     target_link_libraries(YouKnowMakeCalibrationTakes
@@ -714,14 +751,45 @@ if(BUILD_TESTING)
     target_include_directories(YouKnowDSPCxx17 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
     target_link_libraries(YouKnowDSPCxx17 PUBLIC Protocodus::DSP)
     target_compile_definitions(YouKnowDSPCxx17 PUBLIC YOUKNOW_EMBEDDED_TARGET=1)
-    set_target_properties(YouKnowDSPCxx17 PROPERTIES CXX_STANDARD 17)
+    set_target_properties(YouKnowDSPCxx17 PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
     if(NOT MSVC)
         target_compile_options(YouKnowDSPCxx17 PRIVATE
-            -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti)
+            -Wall -Wextra -Wpedantic -Werror -fno-builtin -fno-exceptions -fno-rtti)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(YouKnowDSPCxx17 PRIVATE
+                -fnew-alignment=8 -fno-aligned-allocation -Wover-aligned)
+        endif()
     else()
         # MSVC's legacy C++17 lambda processor rejects constexpr locals used as
         # constants inside lambdas; its C++20 mode already uses the conforming one.
         target_compile_options(YouKnowDSPCxx17 PUBLIC /Zc:lambda)
+    endif()
+    if(CMAKE_GENERATOR_INSTANCE)
+        set(YOUKNOW_CLANG_HINTS
+            "${CMAKE_GENERATOR_INSTANCE}/VC/Tools/Llvm/x64/bin"
+            "${CMAKE_GENERATOR_INSTANCE}/VC/Tools/Llvm/bin")
+    endif()
+    find_program(YOUKNOW_CLANGXX NAMES clang++ HINTS ${YOUKNOW_CLANG_HINTS})
+    if(YOUKNOW_CLANGXX)
+        set(YOUKNOW_STL_MISMATCH "")
+        if(WIN32)
+            set(YOUKNOW_STL_MISMATCH -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH)
+        endif()
+        set(YOUKNOW_EMBEDDED_DSP_FILES "")
+        foreach(source IN LISTS YOUKNOW_EMBEDDED_DSP_SOURCES)
+            list(APPEND YOUKNOW_EMBEDDED_DSP_FILES
+                "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+        endforeach()
+        add_test(NAME YouKnow.NoLoadTimeGlobals
+                 COMMAND ${YOUKNOW_CLANGXX} -std=c++17 -fsyntax-only -fno-builtin -fno-exceptions -fno-rtti
+                         -Wall -Wextra -Wpedantic -Werror -Wglobal-constructors
+                         -DYOUKNOW_EMBEDDED_TARGET=1 ${YOUKNOW_STL_MISMATCH}
+                         -I${CMAKE_CURRENT_SOURCE_DIR}/Source
+                         -I${CMAKE_CURRENT_SOURCE_DIR}/External/ProtocodusDSP/Source
+                         ${YOUKNOW_EMBEDDED_DSP_FILES})
     endif()
     add_executable(YouKnowEngineRegressionTests Tests/YouKnowEngineRegressionTests.cpp)
     target_link_libraries(YouKnowEngineRegressionTests PRIVATE YouKnowDSPCxx17)
@@ -1394,7 +1462,7 @@ if(BUILD_TESTING)
         # Selected circuit refinements measured about 2.4x whole-engine CPU.
         # Windows completed 12/30 full-score rows in the former 480-second
         # budget. Retain the scores, meters and gates, with shared-runner margin.
-        set_tests_properties(YouKnow.PresetLevels PROPERTIES TIMEOUT 1800)
+        set_tests_properties(YouKnow.PresetLevels PROPERTIES TIMEOUT 1800 COST 100)
 
         # Wall-clock/CPU measurements are informational and intentionally not
         # gated. CI checks deterministic work algebra and raw-float parity
@@ -1424,9 +1492,11 @@ if(BUILD_TESTING)
            OR CMAKE_GENERATOR_PLATFORM STREQUAL "x64")
             set(YOUKNOW_BBD_DYNAMIC_TEST_ARGUMENT --shipping-self-test)
             set(YOUKNOW_BBD_DYNAMIC_TEST_TIMEOUT 60)
+            set(YOUKNOW_BBD_DYNAMIC_TEST_COST 10)
         else()
             set(YOUKNOW_BBD_DYNAMIC_TEST_ARGUMENT --self-test)
             set(YOUKNOW_BBD_DYNAMIC_TEST_TIMEOUT 900)
+            set(YOUKNOW_BBD_DYNAMIC_TEST_COST 70)
         endif()
         add_test(NAME YouKnow.BbdDynamicQualityContract
                  COMMAND YouKnowBbdDynamicQualityAudit
@@ -1448,7 +1518,9 @@ if(BUILD_TESTING)
                              PROPERTIES TIMEOUT 300)
         set_tests_properties(YouKnow.BbdDynamicQualityContract
                              PROPERTIES TIMEOUT
-                                        ${YOUKNOW_BBD_DYNAMIC_TEST_TIMEOUT})
+                                        ${YOUKNOW_BBD_DYNAMIC_TEST_TIMEOUT}
+                                        COST
+                                        ${YOUKNOW_BBD_DYNAMIC_TEST_COST})
     endif()
     # The engine suite renders the complete factory-balance corpus, while the
     # circuit suite re-solves reference ODE models at high internal rates.
@@ -1525,7 +1597,8 @@ if(BUILD_TESTING)
     set(YOUKNOW_ENGINE_TEST_TIMEOUT 1800)
     set(YOUKNOW_CIRCUIT_TEST_TIMEOUT 90)
     set_tests_properties(YouKnow.Engine PROPERTIES
-        TIMEOUT ${YOUKNOW_ENGINE_TEST_TIMEOUT})
+        TIMEOUT ${YOUKNOW_ENGINE_TEST_TIMEOUT}
+        COST 90)
     set_tests_properties(YouKnow.Circuit PROPERTIES
         TIMEOUT ${YOUKNOW_CIRCUIT_TEST_TIMEOUT})
     # The integrator bound was 60 s. The solver-ladder fixtures added in the
@@ -1622,7 +1695,7 @@ if(BUILD_TESTING)
             add_test(NAME YouKnow.ParameterReach
                 COMMAND YouKnowParameterMatrixTests --reach --jobs 4)
         endif()
-        set_tests_properties(YouKnow.ParameterReach PROPERTIES TIMEOUT 3600)
+        set_tests_properties(YouKnow.ParameterReach PROPERTIES TIMEOUT 3600 COST 80)
 
         if(YOUKNOW_BUILD_CLAP)
             find_package(Threads REQUIRED)
